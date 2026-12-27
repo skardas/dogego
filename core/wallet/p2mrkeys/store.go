@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"dogego/consensus/p2mr"
@@ -121,8 +122,12 @@ func (s *Store) saveLocked() error {
 	return syncDir(filepath.Dir(s.path))
 }
 
-// syncDir makes a rename in dir durable.
+// syncDir makes a rename in dir durable. Windows cannot sync a directory
+// handle (and NTFS renames are journaled), so it is skipped there.
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
