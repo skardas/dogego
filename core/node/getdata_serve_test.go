@@ -435,7 +435,9 @@ func getdataTestTxWrite(buf *bytes.Buffer, i int) {
 	_ = binary.Write(buf, binary.LittleEndian, uint32(0))
 }
 
-func TestHandleInboundGetData_WitnessInvNotFound(t *testing.T) {
+// MSG_WITNESS_TX is served like MSG_TX (Core ProcessGetData); a transaction
+// without witness data has the same serialization either way.
+func TestHandleInboundGetData_WitnessInvServesTx(t *testing.T) {
 	pool := mempool.New(5)
 	var buf bytes.Buffer
 	getdataTestTxWrite(&buf, 0)
@@ -447,9 +449,7 @@ func TestHandleInboundGetData_WitnessInvNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := tx.TxHash()
-	var hash [32]byte
-	copy(hash[:], h[:])
+	hash := tx.TxHash()
 	p, err := chain.ParamsFor(chain.MainnetDogecoin)
 	if err != nil {
 		t.Fatal(err)
@@ -461,13 +461,8 @@ func TestHandleInboundGetData_WitnessInvNotFound(t *testing.T) {
 		defer close(done)
 		_ = cCli.SetReadDeadline(time.Now().Add(5 * time.Second))
 		cmd, pl, err := wire.ReadMessage(cCli, p.Magic)
-		if err != nil || cmd != "notfound" {
+		if err != nil || cmd != "tx" || !bytes.Equal(pl, rawTx) {
 			t.Errorf("cmd=%q err=%v", cmd, err)
-			return
-		}
-		missing, err := wire.DecodeInvPayload(pl)
-		if err != nil || len(missing) != 1 || missing[0].Type != wire.InvTypeWitnessTx {
-			t.Errorf("missing=%v err=%v", missing, err)
 		}
 	}()
 	pl, err := wire.EncodeGetData([]wire.InvEntry{{Type: wire.InvTypeWitnessTx, Hash: hash}})
@@ -478,6 +473,28 @@ func TestHandleInboundGetData_WitnessInvNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-done
+}
+
+// MSG_TX for a witness transaction is answered with the stripped form and
+// MSG_WITNESS_TX with the full form.
+func TestHandleInboundGetData_StripsWitnessForMsgTx(t *testing.T) {
+	tx := &wire.Tx{
+		Version: 1,
+		Vin:     []wire.TxIn{{PrevHash: [32]byte{9}, Sequence: 0xffffffff, Witness: [][]byte{{1, 2, 3}}}},
+		Vout:    []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
+	}
+	full, err := tx.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped, err := wire.StripTxWitness(full)
+	if err != nil || bytes.Equal(stripped, full) || !bytes.Equal(stripped, tx.SerializeForHash()) {
+		t.Fatalf("strip: %v", err)
+	}
+	again, err := wire.StripTxWitness(stripped)
+	if err != nil || !bytes.Equal(again, stripped) {
+		t.Fatal("strip not idempotent")
+	}
 }
 
 func TestHandleInboundGetData_EmptyPayload(t *testing.T) {

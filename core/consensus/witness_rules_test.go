@@ -437,3 +437,36 @@ func TestPolicySizeUsesVsize(t *testing.T) {
 		t.Fatalf("vsize %d", TxPolicySize(tx))
 	}
 }
+
+func TestAddWitnessCommitment(t *testing.T) {
+	withP2MRHeight(t, 10)
+	f := fixture(t)
+	spend, _ := p2mrSpend(t, []p2mr.KeySigner{f.falcon}, witnessTestNet)
+	cb := coinbaseWith(false, nil)
+	txs := []*wire.Tx{cb, spend}
+	if AddWitnessCommitment(txs, 9, witnessTestNet) {
+		t.Fatal("commitment before activation")
+	}
+	if !AddWitnessCommitment(txs, 10, witnessTestNet) {
+		t.Fatal("no commitment")
+	}
+	if err := CheckBlockWitness(txs, 10, witnessTestNet); err != nil {
+		t.Fatal(err)
+	}
+	// Idempotent: a second call replaces the commitment.
+	AddWitnessCommitment(txs, 10, witnessTestNet)
+	if len(cb.Vout) != 2 {
+		t.Fatalf("outputs %d", len(cb.Vout))
+	}
+	if err := CheckBlockWitness(txs, 10, witnessTestNet); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(DefaultWitnessCommitmentScript(txs[1:]), cb.Vout[1].PkScript) {
+		t.Fatal("default_witness_commitment mismatch")
+	}
+	// Legacy-only block: no commitment, coinbase unchanged.
+	cb2 := coinbaseWith(false, nil)
+	if AddWitnessCommitment([]*wire.Tx{cb2, legacyTx([32]byte{1})}, 10, witnessTestNet) || cb2.HasWitness() {
+		t.Fatal("commitment on legacy block")
+	}
+}

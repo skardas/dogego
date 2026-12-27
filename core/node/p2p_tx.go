@@ -35,13 +35,28 @@ func RejectWitnessTxIfPresent(mw *MsgWriter, peerAddr string, mb *MisbehaviorTra
 	return true
 }
 
+// witnessAcceptedForNextBlock reports whether the next block enforces
+// DIP-P2MR, so witness transactions are relayed instead of punished.
+func witnessAcceptedForNextBlock(j consensus.HeaderChain, net chain.Network) bool {
+	if !chain.IsWitnessScheduled(net) {
+		return false
+	}
+	next := int64(0)
+	if j != nil {
+		if tip, err := j.TipHeight(); err == nil {
+			next = tip + 1
+		}
+	}
+	return consensus.P2MRActive(next, net)
+}
+
 // AdmitInboundTx decodes and admits a legacy tx from P2P (witness rejected before mempool policy).
 func AdmitInboundTx(pl []byte, peerAddr string, mw *MsgWriter, mb *MisbehaviorTracker, pool *mempool.Pool, orphans *mempool.OrphanPool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, raw *store.RawBlockStore, j consensus.HeaderChain, net chain.Network, peerFeeFilter uint64, fullRBF bool, standard consensus.StandardPolicy, limits consensus.MempoolRelayLimits) error {
 	tx, err := wire.DeserializeTx(pl)
 	if err != nil {
 		return err
 	}
-	if RejectWitnessTxIfPresent(mw, peerAddr, mb, tx) {
+	if !witnessAcceptedForNextBlock(j, net) && RejectWitnessTxIfPresent(mw, peerAddr, mb, tx) {
 		return ErrWitnessTxRejected
 	}
 	adm := consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxo, txIx, raw, j, net)

@@ -38,7 +38,7 @@ func requestCmpctFullBlock(mw *MsgWriter, blockID [32]byte) {
 	if mw == nil {
 		return
 	}
-	pl, err := wire.EncodeGetData([]wire.InvEntry{{Type: wire.InvTypeBlock, Hash: blockID}})
+	pl, err := wire.EncodeGetData([]wire.InvEntry{{Type: blockInvType(), Hash: blockID}})
 	if err != nil {
 		return
 	}

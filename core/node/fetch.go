@@ -538,7 +538,7 @@ func requestInvBlockBody(w *MsgWriter, want [32]byte, invType uint32) error {
 		return nil
 	}
 	if invType == 0 {
-		invType = wire.InvTypeBlock
+		invType = blockInvType()
 	}
 	pl, err := wire.EncodeGetData([]wire.InvEntry{{Type: invType, Hash: want}})
 	if err != nil {
@@ -560,7 +560,7 @@ func fetchAndStoreRawBlock(ctx context.Context, w *MsgWriter, p chain.Params, wa
 	if bs.rawBodyPresent(want, height) {
 		return nil
 	}
-	return fetchAndStoreRawBlockInv(ctx, w, p, want, bs, wire.InvTypeBlock, 500, 60*time.Second, height)
+	return fetchAndStoreRawBlockInv(ctx, w, p, want, bs, blockFetchInvTypes(p)[0], 500, 60*time.Second, height)
 }
 
 // resolveFetchHeight prefers the height the caller already knows. The journal fallback is a

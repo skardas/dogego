@@ -195,7 +195,7 @@ func sendBlockGetData(w *MsgWriter, claim rawBatchClaim) error {
 	}
 	entries := make([]wire.InvEntry, len(claim.hashes))
 	for i, h := range claim.hashes {
-		entries[i] = wire.InvEntry{Type: wire.InvTypeBlock, Hash: h}
+		entries[i] = wire.InvEntry{Type: blockInvType(), Hash: h}
 	}
 	pl, err := wire.EncodeGetData(entries)
 	if err != nil {

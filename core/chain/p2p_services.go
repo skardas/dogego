@@ -10,16 +10,34 @@ const (
 	ServiceNetwork        uint64 = 1 << 0 // NODE_NETWORK
 	ServiceGetUTXO        uint64 = 1 << 1 // NODE_GETUTXO
 	ServiceBloom          uint64 = 1 << 2 // NODE_BLOOM
-	ServiceWitness        uint64 = 1 << 3 // NODE_WITNESS (not used on Dogecoin)
+	ServiceWitness        uint64 = 1 << 3 // NODE_WITNESS (advertised once DIP-P2MR is scheduled)
 	ServiceCompactFilters uint64 = 1 << 6 // NODE_COMPACT_FILTERS (BIP157)
 	ServiceNetworkLimited uint64 = 1 << 10
 	// ServiceDogeGoRelayCGNAT marks a public DogeGo QUIC reachability relay (rdogego).
 	ServiceDogeGoRelayCGNAT uint64 = 1 << 29 // NODE_DOGEGO_RELAY_CGNAT
 )
 
+// WitnessScheduled reports whether SegWit/P2MR is scheduled on a network. The
+// consensus package installs it; nil means never.
+var WitnessScheduled func(Network) bool
+
+// IsWitnessScheduled reports whether this node enforces witness rules on n at
+// some height, and therefore serves and requests witness data.
+func IsWitnessScheduled(n Network) bool {
+	return WitnessScheduled != nil && WitnessScheduled(n)
+}
+
+// HasWitness reports NODE_WITNESS on a peer version/addr.
+func HasWitness(services uint64) bool {
+	return services&ServiceWitness != 0
+}
+
 // EffectiveP2PServices returns service bits advertised on version/addr for this run.
 func EffectiveP2PServices(p Params, advertiseCompactFilters, advertiseRelayCGNAT, advertiseBloom bool) uint64 {
 	s := p.NodeNetwork
+	if IsWitnessScheduled(p.Net) {
+		s |= ServiceWitness
+	}
 	if advertiseCompactFilters {
 		s |= ServiceCompactFilters
 	}

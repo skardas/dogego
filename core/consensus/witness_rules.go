@@ -33,6 +33,9 @@ var regtestP2MRHeight atomic.Int64
 
 func init() {
 	regtestP2MRHeight.Store(NoActivationHeight)
+	chain.WitnessScheduled = func(n chain.Network) bool {
+		return P2MRActivationHeight(n) != NoActivationHeight
+	}
 }
 
 func isRegtestNetwork(net chain.Network) bool {
@@ -558,4 +561,43 @@ func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error 
 		}
 	}
 	return nil
+}
+
+// AddWitnessCommitment completes a block's coinbase for DIP-P2MR: when the
+// block at height enforces witness rules and any transaction carries witness
+// data, it sets the coinbase reserved value (32 zero bytes) and appends the
+// BIP141 commitment output. txs[0] must be the coinbase; it is modified in
+// place. It reports whether a commitment was added. Call it after the
+// transaction list is final and before computing the merkle root.
+func AddWitnessCommitment(txs []*wire.Tx, height int64, net chain.Network) bool {
+	if len(txs) == 0 || !IsWitnessEnabledAt(height, net) {
+		return false
+	}
+	cb := txs[0]
+	hasWitness := false
+	for _, tx := range txs[1:] {
+		if tx.HasWitness() {
+			hasWitness = true
+			break
+		}
+	}
+	if !hasWitness || len(cb.Vin) == 0 {
+		return false
+	}
+	reserved := make([]byte, 32)
+	cb.Vin[0].Witness = [][]byte{reserved}
+	if i := WitnessCommitmentIndex(cb); i >= 0 {
+		cb.Vout = append(cb.Vout[:i], cb.Vout[i+1:]...)
+	}
+	c := WitnessCommitment(WitnessMerkleRoot(txs), reserved)
+	cb.Vout = append(cb.Vout, wire.TxOut{Value: 0, PkScript: WitnessCommitmentScript(c)})
+	return true
+}
+
+// DefaultWitnessCommitmentScript returns the commitment output script for a
+// template's non-coinbase transactions (getblocktemplate
+// default_witness_commitment), assuming the zero reserved value.
+func DefaultWitnessCommitmentScript(txs []*wire.Tx) []byte {
+	all := append([]*wire.Tx{{}}, txs...)
+	return WitnessCommitmentScript(WitnessCommitment(WitnessMerkleRoot(all), make([]byte, 32)))
 }
