@@ -1162,11 +1162,11 @@ func (c *BlockStoreCtx) connectBlockPayloadLocked(raw []byte, height int64, wind
 	if !c.hasAncestorBlockBodies(height) {
 		return fmt.Errorf("missing ancestor raw blocks through height %d", height-1)
 	}
-	var chainView consensus.PrevOutView = &consensus.ChainPrevOutView{Index: c.TxIndex, Raw: c.Raw}
+	var chainView consensus.PrevOutView = &consensus.ChainPrevOutView{Index: c.TxIndex, Raw: c.Raw, Headers: c.headersOrNil()}
 	if c.Utxo != nil && c.Utxo.TipHeight() >= height-1 {
 		chainView = consensus.MultiPrevOutView{
 			consensus.UtxoPrevOutView{Source: c.Utxo},
-			&consensus.ChainPrevOutView{Index: c.TxIndex, Raw: c.Raw},
+			&consensus.ChainPrevOutView{Index: c.TxIndex, Raw: c.Raw, Headers: c.headersOrNil()},
 		}
 	}
 	hdr, err := wire.BlockHeaderFromPayload(raw)
@@ -1181,7 +1181,7 @@ func (c *BlockStoreCtx) connectBlockPayloadLocked(raw []byte, height int64, wind
 	if c.Utxo != nil && c.Utxo.TipHeight() >= height-1 {
 		views := []consensus.PrevOutView{
 			consensus.UtxoPrevOutView{Source: c.Utxo},
-			&consensus.ChainPrevOutView{Index: c.TxIndex, Raw: c.Raw},
+			&consensus.ChainPrevOutView{Index: c.TxIndex, Raw: c.Raw, Headers: c.headersOrNil()},
 		}
 		pre := utxoPrefetchView{}
 		if len(window) > 0 {
@@ -1862,4 +1862,15 @@ func (c *BlockStoreCtx) tryReconnectAround(height int64) {
 		}
 		c.noteBlockStoredAt(h)
 	}
+}
+
+// headersOrNil returns the header journal for the tx-index prevout
+// fallback where DMB is scheduled (sweeps need the first coin's birth
+// height), or a true nil interface. Elsewhere the fallback keeps reporting
+// unknown heights and does no header lookups on the connect path.
+func (c *BlockStoreCtx) headersOrNil() consensus.HeaderChain {
+	if c == nil || c.Journal == nil || consensus.DMBActivationHeight(c.chainNet()) == consensus.NoActivationHeight {
+		return nil
+	}
+	return c.Journal
 }

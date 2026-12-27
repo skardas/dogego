@@ -3,13 +3,16 @@
 package consensus
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"dogego/chain"
 	"dogego/consensus/dmb"
 	"dogego/consensus/p2mr"
+	"dogego/pow"
 	"dogego/wire"
 )
 
@@ -132,6 +135,9 @@ func checkDMBInputs(tx *wire.Tx, spent []PrevOut) (bool, error) {
 // input zero against the input limit, plus the joint and legacy hashing
 // cost at transaction level.
 func dmbSweepCost(tx *wire.Tx) (int64, error) {
+	if !DMSReservationFramingOK(tx) {
+		return 0, ErrBadDMSReservation
+	}
 	w, err := dmb.ParseWitness(tx.Vin[0].Witness[0])
 	if err != nil {
 		return 0, err
@@ -153,32 +159,118 @@ func dmbSweepCost(tx *wire.Tx) (int64, error) {
 // DMBEnv is the chain context a sweep check needs: the height of the block
 // being validated (or the next block, for the mempool) and the header chain
 // of that block's branch, which supplies the anchor Merkle roots.
+//
+// For a block, use NewBlockDMBEnv: anchor roots are then read on the connect
+// thread (Resolve) and script workers see only those snapshots, and Confirm
+// checks that the snapshots still belong to the block's own branch. A header reorg racing the connect cannot hand a worker
+// a root from another branch.
 type DMBEnv struct {
 	Height  int64
 	Journal HeaderChain
+
+	header []byte   // the block's 80-byte header (block mode only)
+	roots  sync.Map // int64 -> [32]byte anchor roots resolved for the block
+}
+
+// NewBlockDMBEnv returns the DMB context for connecting the block whose
+// header is header80 at height.
+func NewBlockDMBEnv(height int64, journal HeaderChain, header80 []byte) *DMBEnv {
+	return &DMBEnv{Height: height, Journal: journal, header: append([]byte(nil), header80...)}
+}
+
+func (e *DMBEnv) readRoot(h int64) ([32]byte, bool) {
+	var r [32]byte
+	if e == nil || e.Journal == nil || isNilIface(e.Journal) || h < 0 || h >= e.Height {
+		return r, false
+	}
+	raw, err := e.Journal.ReadHeaderAt(h)
+	if err != nil || len(raw) < 68 {
+		return r, false
+	}
+	copy(r[:], raw[36:68])
+	return r, true
+}
+
+// Resolve snapshots the anchor root a sweep's proof names. Call it on the
+// connect thread before the transaction's script check is queued.
+func (e *DMBEnv) Resolve(tx *wire.Tx) {
+	if e == nil || e.header == nil {
+		return
+	}
+	h, ok := DMBRecordHeight(tx)
+	if !ok {
+		return
+	}
+	if _, done := e.roots.Load(h); done {
+		return
+	}
+	if r, ok := e.readRoot(h); ok {
+		e.roots.Store(h, r)
+	}
+}
+
+// Confirm checks that every resolved anchor root still belongs to the
+// block's branch: the block's parent is on the header chain at Height-1
+// both before and after the roots are re-read. Headers are hash-linked, so
+// the parent fixes all of the block's ancestors. (No lock is taken: header
+// truncation holds the header lock while waiting on chainstate, so waiting
+// for it from a connect could deadlock.)
+func (e *DMBEnv) Confirm() error {
+	if e == nil || e.header == nil {
+		return nil
+	}
+	if err := e.parentOnChain(); err != nil {
+		return err
+	}
+	var bad error
+	e.roots.Range(func(k, v any) bool {
+		if r, ok := e.readRoot(k.(int64)); !ok || r != v.([32]byte) {
+			bad = fmt.Errorf("%w: anchor at height %d changed during validation", ErrDMBContext, k.(int64))
+			return false
+		}
+		return true
+	})
+	if bad != nil {
+		return bad
+	}
+	return e.parentOnChain()
+}
+
+// parentOnChain reports whether the header chain holds the block's parent
+// at Height-1 (a proposal's block is not appended yet, so check the parent).
+func (e *DMBEnv) parentOnChain() error {
+	if e.Journal == nil || isNilIface(e.Journal) {
+		return ErrDMBContext
+	}
+	parent, err := e.Journal.ReadHeaderAt(e.Height - 1)
+	if err != nil || len(parent) != 80 {
+		return fmt.Errorf("%w: header chain moved while the block was validated", ErrDMBContext)
+	}
+	if ph := pow.BlockHashLE(parent); !bytes.Equal(ph[:], e.header[4:36]) {
+		return fmt.Errorf("%w: header chain moved while the block was validated", ErrDMBContext)
+	}
+	return nil
 }
 
 func (e *DMBEnv) context(net chain.Network) (dmb.Context, error) {
-	if e == nil || e.Journal == nil {
+	if e == nil || e.Journal == nil || isNilIface(e.Journal) {
 		return dmb.Context{}, ErrDMBContext
 	}
-	j := e.Journal
 	return dmb.Context{
 		Genesis:          GenesisWire(net),
 		Height:           e.Height,
 		ActivationHeight: DMBActivationHeight(net),
 		Delay:            DMBDelay(net),
 		MerkleRootAt: func(h int64) ([32]byte, bool) {
-			var r [32]byte
-			if h < 0 || h >= e.Height {
-				return r, false
+			if e.header != nil {
+				// Block mode: only roots resolved on the connect thread.
+				v, ok := e.roots.Load(h)
+				if !ok {
+					return [32]byte{}, false
+				}
+				return v.([32]byte), true
 			}
-			raw, err := j.ReadHeaderAt(h)
-			if err != nil || len(raw) < 68 {
-				return r, false
-			}
-			copy(r[:], raw[36:68])
-			return r, true
+			return e.readRoot(h)
 		},
 	}, nil
 }
@@ -213,7 +305,14 @@ func verifyDMBSweep(tx *wire.Tx, w *witnessTxContext) error {
 	for i, p := range w.spent {
 		spent[i] = dmb.SpentOutput{Value: p.Value, PkScript: p.PkScript}
 	}
-	_, err = dmb.VerifySweep(ctx, tx, spent, keys, w.spent[0].Height)
+	// Height 0 means the view did not know the coin's confirmation height
+	// (a height-0 coin is unspendable). Without it the record cannot be
+	// checked, so the sweep fails instead of being judged with birth 0.
+	birth := w.spent[0].Height
+	if birth <= 0 {
+		return fmt.Errorf("%w: birth height of the first coin unknown", ErrDMBContext)
+	}
+	_, err = dmb.VerifySweep(ctx, tx, spent, keys, birth)
 	return err
 }
 

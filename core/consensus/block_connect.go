@@ -244,7 +244,8 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 
 	var dmbEnv *DMBEnv
 	if flags&ScriptVerifyDMB != 0 {
-		dmbEnv = &DMBEnv{Height: height, Journal: journal}
+		h80 := hdr.EncodeWire80()
+		dmbEnv = NewBlockDMBEnv(height, journal, h80[:])
 	}
 
 	sameBlock := make(map[[32]byte]struct{})
@@ -306,6 +307,7 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
 		if scriptChecks {
+			dmbEnv.Resolve(tx)
 			if scripts != nil {
 				// Snapshot prevout scripts before addTx. Workers never read the live view.
 				if err := scripts.enqueueTx(i, tx, view, flags, net, dmbEnv); err != nil {
@@ -327,6 +329,9 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if err := scripts.wait(); err != nil {
 			return err
 		}
+	}
+	if err := dmbEnv.Confirm(); err != nil {
+		return err
 	}
 	if nTx == 0 {
 		return fmt.Errorf("bad-blk-length")

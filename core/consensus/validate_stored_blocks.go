@@ -31,7 +31,9 @@ func validateStoredBlockBodies(j *store.HeaderJournal, raw *store.RawBlockStore,
 	if startHeight < 0 || endHeight < startHeight {
 		return fmt.Errorf("invalid height range %d..%d", startHeight, endHeight)
 	}
-	chainView := ConnectBlockPrevOutView(index, raw, utxo)
+	// Heights from headers: a historical sweep needs its first coin's birth
+	// height even though the coin is long spent at the tip.
+	chainView := ConnectBlockPrevOutViewHeaders(index, raw, utxo, j)
 	span := endHeight - startHeight + 1
 	verbose := os.Getenv("DOGEGO_FIELD_DISK_CONNECT_VERBOSE") == "1"
 	// Incremental ancestor frontier - storedBodiesThrough is O(h) per height; avoid O(n²) on deep tiers.

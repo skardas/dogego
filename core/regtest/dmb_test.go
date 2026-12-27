@@ -494,6 +494,16 @@ func TestDMBEndToEnd(t *testing.T) {
 	relayBlocks(t, n, old)
 	_ = rec2
 	_ = proof2
+
+	// verifychain level 4 replays every stored block body, sweeps included.
+	// The swept first coins are long spent at the tip, so their birth
+	// heights must come from the tx index and headers.
+	for _, node := range []*Node{n, old} {
+		var ok bool
+		if err := node.RPC.Call(&ok, "verifychain", 4, 0, true); err != nil || !ok {
+			t.Fatalf("node%d verifychain 4: %v %v", node.Index, ok, err)
+		}
+	}
 }
 
 // TestDMBOlderRecordPreference checks the optional relay rule in both
