@@ -78,7 +78,7 @@ func blockHas(b blockVerbose, txid string) bool {
 
 // disconnectPair drops one connection a -> b without requiring either node
 // to end up with no peers.
-func disconnectPair(f *Framework, a, b *Node) {
+func disconnectPeerPair(f *Framework, a, b *Node) {
 	f.T.Helper()
 	ac, bc := a.PeerCount(), b.PeerCount()
 	_ = a.RPC.Call(nil, "addnode", b.P2PAddr(), "remove")
@@ -485,7 +485,7 @@ func TestP2MREdgeUTXOAndRBF(t *testing.T) {
 
 	// Partition: a (with l) mines a P2MR spend, b mines a longer branch
 	// with a different P2MR spend.
-	disconnectPair(f, a, b)
+	disconnectPeerPair(f, a, b)
 	pay := func(k *Key) []Output { return []Output{{Value: 9 * coin, PkScript: k.PkScript()}} }
 	x := spendP2MR(t, []Prev{prevOf(fund, 1)}, []*P2MRKey{kC}, pay(miner))
 	mineOK(t, a, []*wire.Tx{x}, BlockOptions{})
@@ -496,7 +496,7 @@ func TestP2MREdgeUTXOAndRBF(t *testing.T) {
 	// The legacy node reorganizes from a's branch to b's longer one with a
 	// direct peer: a DogeGo node that itself reorganized does not pass the
 	// new branch on to a follower (not P2MR-specific; see report).
-	disconnectPair(f, a, l)
+	disconnectPeerPair(f, a, l)
 	f.ConnectNodes(l, b)
 	f.SyncBlocks(b, l)
 	f.ConnectNodes(a, b)
