@@ -147,13 +147,15 @@ func TestReservedWitnessVersions(t *testing.T) {
 		script  []byte
 		want    error
 	}{
-		{"v0 keyhash", append([]byte{0x00, 0x14}, make([]byte, 20)...), [][]byte{{1}}, nil, ErrWitnessV0},
-		{"v0 scripthash", append([]byte{0x00, 0x20}, make([]byte, 32)...), [][]byte{{1}}, nil, ErrWitnessV0},
-		{"v1 reserved", append([]byte{0x51, 0x20}, make([]byte, 32)...), [][]byte{{1}}, nil, nil},
-		{"v3 reserved", append([]byte{0x53, 0x10}, make([]byte, 16)...), nil, nil, nil},
+		{"v0 keyhash", append([]byte{0x00, 0x14}, bytes.Repeat([]byte{7}, 20)...), [][]byte{{1}}, nil, ErrWitnessV0},
+		{"v0 scripthash", append([]byte{0x00, 0x20}, bytes.Repeat([]byte{7}, 32)...), [][]byte{{1}}, nil, ErrWitnessV0},
+		{"v1 reserved", append([]byte{0x51, 0x20}, bytes.Repeat([]byte{7}, 32)...), [][]byte{{1}}, nil, nil},
+		{"v3 reserved", append([]byte{0x53, 0x10}, bytes.Repeat([]byte{7}, 16)...), nil, nil, nil},
 		{"v16 reserved", append([]byte{0x60, 0x02}, 1, 2), [][]byte{{9}}, nil, nil},
-		{"v2 wrong length", append([]byte{0x52, 0x14}, make([]byte, 20)...), [][]byte{{1}}, nil, ErrWitnessProgramSize},
-		{"v1 with scriptSig", append([]byte{0x51, 0x20}, make([]byte, 32)...), [][]byte{{1}}, []byte{0x51}, ErrWitnessMalleated},
+		{"v2 wrong length", append([]byte{0x52, 0x14}, bytes.Repeat([]byte{7}, 20)...), [][]byte{{1}}, nil, ErrWitnessProgramSize},
+		{"v1 all-zero program", append([]byte{0x51, 0x20}, make([]byte, 32)...), nil, nil, errAny},
+		{"v1 negative-zero program", append(append([]byte{0x51, 0x02}, 0x00), 0x80), nil, nil, errAny},
+		{"v1 with scriptSig", append([]byte{0x51, 0x20}, bytes.Repeat([]byte{7}, 32)...), [][]byte{{1}}, []byte{0x51}, ErrWitnessMalleated},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -165,34 +167,65 @@ func TestReservedWitnessVersions(t *testing.T) {
 			if c.want == nil && err != nil {
 				t.Fatalf("got %v", err)
 			}
-			if c.want != nil && !errors.Is(err, c.want) {
+			if c.want == errAny && err == nil {
+				t.Fatal("accepted")
+			}
+			if c.want != nil && c.want != errAny && !errors.Is(err, c.want) {
 				t.Fatalf("got %v, want %v", err, c.want)
 			}
 		})
 	}
 }
 
+var errAny = errors.New("any error")
+
 func TestP2SHWrappedPrograms(t *testing.T) {
 	withP2MRHeight(t, 1)
-	fl := flagsAt(5)
 	prev := [32]byte{4}
+	push := func(b []byte) []byte { return append([]byte{byte(len(b))}, b...) }
+	p2mrRedeem := p2mr.ScriptPubKey([32]byte{5})
+	v0 := append([]byte{0x00, 0x14}, bytes.Repeat([]byte{7}, 20)...)
+	v1 := append([]byte{0x51, 0x20}, bytes.Repeat([]byte{7}, 32)...)
+	v1zero := append([]byte{0x51, 0x20}, make([]byte, 32)...)
 	for _, c := range []struct {
-		redeem []byte
-		want   error
+		name      string
+		redeem    []byte
+		scriptSig []byte
+		want      error
 	}{
-		{p2mr.ScriptPubKey([32]byte{5}), ErrWrappedP2MR},
-		{append([]byte{0x00, 0x14}, make([]byte, 20)...), ErrWitnessV0},
-		{append([]byte{0x51, 0x20}, make([]byte, 32)...), nil},
+		{"p2mr", p2mrRedeem, push(p2mrRedeem), ErrWrappedP2MR},
+		{"v0", v0, push(v0), ErrWitnessV0},
+		{"v1 reserved", v1, push(v1), nil},
+		{"v1 zero program", v1zero, push(v1zero), errAny},
+		// Core WITNESS_MALLEATED_P2SH: anything but the exact single push.
+		{"p2mr with OP_0 prefix", p2mrRedeem, append([]byte{0x00}, push(p2mrRedeem)...), ErrWitnessMalleatedSH},
+		{"p2mr with OP_1 prefix", p2mrRedeem, append([]byte{0x51}, push(p2mrRedeem)...), ErrWitnessMalleatedSH},
+		{"v0 with OP_0 prefix", v0, append([]byte{0x00}, push(v0)...), ErrWitnessMalleatedSH},
+		{"v1 non-minimal push", v1, append([]byte{0x4c, byte(len(v1))}, v1...), ErrWitnessMalleatedSH},
+		{"v1 two pushes", v1, append(push([]byte{1}), push(v1)...), ErrWitnessMalleatedSH},
 	} {
-		h := hash160(c.redeem)
-		spk := append(append([]byte{0xa9, 0x14}, h[:]...), 0x87)
-		tx := legacyTx(prev)
-		tx.Vin[0].Script = append([]byte{byte(len(c.redeem))}, c.redeem...)
-		view := mapView{outpointKey(prev, 0): {Value: 10, PkScript: spk}}
-		err := VerifyScriptFlagsNet(tx, view, fl, witnessTestNet)
-		if (c.want == nil) != (err == nil) || (c.want != nil && !errors.Is(err, c.want)) {
-			t.Fatalf("redeem %x: got %v want %v", c.redeem[:2], err, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			h := hash160(c.redeem)
+			spk := append(append([]byte{0xa9, 0x14}, h[:]...), 0x87)
+			tx := legacyTx(prev)
+			tx.Vin[0].Script = c.scriptSig
+			view := mapView{outpointKey(prev, 0): {Value: 10, PkScript: spk}}
+			for _, fl := range []ScriptVerifyFlags{flagsAt(5), flagsAt(5) &^ ScriptVerifyMinimalData} {
+				err := VerifyScriptFlagsNet(tx, view, fl, witnessTestNet)
+				switch {
+				case c.want == nil && err != nil:
+					t.Fatalf("got %v", err)
+				case c.want == errAny && err == nil:
+					t.Fatal("accepted")
+				case c.want != nil && c.want != errAny && !errors.Is(err, c.want):
+					t.Fatalf("got %v want %v", err, c.want)
+				}
+			}
+			// Spending a wrapped witness program is never standard.
+			if err := IsWitnessStandard(tx, view, DefaultStandardPolicy()); err == nil {
+				t.Fatal("wrapped witness program spend is standard")
+			}
+		})
 	}
 }
 
