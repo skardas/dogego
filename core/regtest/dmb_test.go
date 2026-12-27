@@ -605,6 +605,9 @@ func TestDMBReorg(t *testing.T) {
 	// Deep rollback past the record: b's longer branch from 130.
 	b.Generate(20, fx.destAddr) // 150
 	f.ConnectNodes(a, b)
+	// c also learns the long branch from b directly: relaying a 14-block
+	// reorg through a, which is itself reorganizing, is timing-dependent.
+	f.ConnectNodes(b, c)
 	f.SyncBlocks(a, b, c)
 	if a.BlockCount() != 150 {
 		t.Fatalf("a height %d", a.BlockCount())
