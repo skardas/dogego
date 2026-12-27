@@ -202,6 +202,23 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		}
 	}
 
+	// DIP-P2MR: block witness rules and the block-wide verification budget
+	// precheck run before any signature check is started or queued.
+	{
+		var txs []*wire.Tx
+		if err := walk(func(_ uint32, tx *wire.Tx) error { txs = append(txs, tx); return nil }); err != nil {
+			return err
+		}
+		if err := CheckBlockWitness(txs, height, net); err != nil {
+			return err
+		}
+		if P2MRActive(height, net) {
+			if err := PrecheckBlockBudget(txs, height, net, chainView); err != nil {
+				return err
+			}
+		}
+	}
+
 	intra := &blockUndoView{}
 	view := MultiPrevOutView{intra, chainView}
 	scriptChecks := ScriptChecksEnabledAtHeight(height)
@@ -271,7 +288,7 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 				return fmt.Errorf("tx %d: %w", i, err)
 			}
 		}
-		if err := CheckTransaction(tx, true); err != nil {
+		if err := CheckTransactionFlags(tx, true, consensusWitnessFlags(height, net)); err != nil {
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
 		// CheckTxInputs already summed the fee. A second TxFee walk looked up every
@@ -283,10 +300,10 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if scriptChecks {
 			if scripts != nil {
 				// Snapshot prevout scripts before addTx. Workers never read the live view.
-				if err := scripts.enqueueTx(i, tx, view, flags); err != nil {
+				if err := scripts.enqueueTx(i, tx, view, flags, net); err != nil {
 					return fmt.Errorf("tx %d: %w", i, err)
 				}
-			} else if err := VerifyScriptFlags(tx, view, flags); err != nil {
+			} else if err := VerifyScriptFlagsNet(tx, view, flags, net); err != nil {
 				return fmt.Errorf("tx %d: %w", i, err)
 			}
 		}

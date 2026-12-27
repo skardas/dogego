@@ -91,7 +91,7 @@ func TxFeeRateKoinuPerKB(tx *wire.Tx, raw []byte, view PrevOutView) (uint64, boo
 	}
 	sz := len(raw)
 	if sz <= 0 {
-		sz = len(tx.SerializeForHash())
+		sz = TxPolicySize(tx)
 	}
 	if sz <= 0 {
 		return 0, false
@@ -116,9 +116,9 @@ func CheckMinRelayFee(tx *wire.Tx, view PrevOutView, feePerKB uint64) error {
 	if err != nil {
 		return err
 	}
-	need := FeeForSize(feePerKB, len(tx.SerializeForHash()))
+	need := FeeForSize(feePerKB, TxPolicySize(tx))
 	if fee < need {
-		return fmt.Errorf("%w: have %d need %d for %d bytes", ErrMinRelayFee, fee, need, len(tx.SerializeForHash()))
+		return fmt.Errorf("%w: have %d need %d for %d bytes", ErrMinRelayFee, fee, need, TxPolicySize(tx))
 	}
 	return nil
 }

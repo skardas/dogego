@@ -52,10 +52,10 @@ type MempoolAdmission struct {
 	AcceptNonStandard bool
 	MaxAbsurdFeeKoinu int64 // 0 uses DefaultMaxAbsurdTxFeeKoinu; negative disables absurd-fee check
 	// Package limits (0 = Core defaults).
-	MaxMempoolAncestors         int
-	MaxMempoolDescendants       int
-	MaxMempoolAncestorSizeKB    int
-	MaxMempoolDescendantSizeKB  int
+	MaxMempoolAncestors        int
+	MaxMempoolDescendants      int
+	MaxMempoolAncestorSizeKB   int
+	MaxMempoolDescendantSizeKB int
 }
 
 // NewMempoolAdmission builds full-node admission policy: mempool + chain prevouts and conflict checks.
@@ -130,12 +130,17 @@ func (a MempoolAdmission) checkSpendConflictsOnce(tx *wire.Tx) error {
 }
 
 func (a MempoolAdmission) standardPolicy() StandardPolicy {
+	var pol StandardPolicy
 	if a.Standard == (StandardPolicy{}) {
-		return DefaultStandardPolicy()
+		pol = DefaultStandardPolicy()
+	} else {
+		pol = a.Standard
+		if pol.HardDustLimitKoinu == 0 {
+			pol.HardDustLimitKoinu = ConfiguredHardDustLimitKoinu()
+		}
 	}
-	pol := a.Standard
-	if pol.HardDustLimitKoinu == 0 {
-		pol.HardDustLimitKoinu = ConfiguredHardDustLimitKoinu()
+	if P2MRActive(a.nextBlockHeight(), a.Net) {
+		pol.P2MR = true
 	}
 	return pol
 }
@@ -158,5 +163,18 @@ func (a MempoolAdmission) CheckStandard(tx *wire.Tx) error {
 	if a.View == nil {
 		return nil
 	}
-	return AreInputsStandard(tx, a.View)
+	if err := AreInputsStandard(tx, a.View); err != nil {
+		return err
+	}
+	return IsWitnessStandard(tx, a.View, pol)
+}
+
+// nextBlockHeight is the height of the block the mempool builds on (tip+1).
+func (a MempoolAdmission) nextBlockHeight() int64 {
+	if a.Journal != nil {
+		if tip, err := a.Journal.TipHeight(); err == nil {
+			return tip + 1
+		}
+	}
+	return 0
 }

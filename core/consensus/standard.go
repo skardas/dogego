@@ -6,6 +6,7 @@
 package consensus
 
 import (
+	"dogego/consensus/p2mr"
 	"errors"
 	"fmt"
 
@@ -17,14 +18,14 @@ var ErrNonStandardTx = errors.New("consensus: non-standard transaction")
 
 // Core policy defaults (policy.h / policy.cpp).
 const (
-	MaxStandardTxVersion   = 2
-	MaxStandardTxWeight    = 400_000
-	MaxStandardScriptSig   = 1650
-	MaxP2SHSigOps          = 15
-	MaxDatacarrierBytes           = 83
-	HardDustLimitKoinu            = 100_000 // DEFAULT_HARD_DUST_LIMIT = RECOMMENDED_MIN_TX_FEE/10 (0.001 DOGE)
-	RecommendedMinTxFee           = 1_000_000
-	MinStandardTxNonWitnessSize   = 82 // policy.h MIN_STANDARD_TX_NONWITNESS_SIZE
+	MaxStandardTxVersion        = 2
+	MaxStandardTxWeight         = 400_000
+	MaxStandardScriptSig        = 1650
+	MaxP2SHSigOps               = 15
+	MaxDatacarrierBytes         = 83
+	HardDustLimitKoinu          = 100_000 // DEFAULT_HARD_DUST_LIMIT = RECOMMENDED_MIN_TX_FEE/10 (0.001 DOGE)
+	RecommendedMinTxFee         = 1_000_000
+	MinStandardTxNonWitnessSize = 82 // policy.h MIN_STANDARD_TX_NONWITNESS_SIZE
 )
 
 // StandardPolicy configures mempool standardness (Core node policy).
@@ -33,6 +34,11 @@ type StandardPolicy struct {
 	AllowBareMultisig   bool
 	AcceptDataCarrier   bool
 	MaxDatacarrierBytes int // 0 uses MaxDatacarrierBytes default
+	// P2MR makes native P2MR outputs and spends standard (set from the next
+	// block's DIP-P2MR state; wallets must not pay P2MR before activation).
+	P2MR bool
+	// AllowDMSReservation relays the reserved P2PKH witness (enabled by DMB).
+	AllowDMSReservation bool
 }
 
 // DefaultStandardPolicy returns Dogecoin Core defaults (hard dust follows -harddustlimit).
@@ -111,7 +117,8 @@ func isNullDataScript(script []byte) bool {
 func IsStandardScript(script []byte, pol StandardPolicy) bool {
 	typ := ClassifyScriptPubKey(script)
 	if typ == ScriptWitnessProgram {
-		return false
+		_, isP2MR := p2mr.ParseScriptPubKey(script)
+		return pol.P2MR && isP2MR
 	}
 	switch typ {
 	case ScriptPubKeyHash, ScriptScriptHash, ScriptMultisig:
@@ -173,11 +180,7 @@ func IsStandardTx(tx *wire.Tx, pol StandardPolicy, dustRelayPerKB uint64) error 
 	if wt >= MaxStandardTxWeight {
 		return fmt.Errorf("%w: tx-size", ErrNonStandardTx)
 	}
-	raw, err := tx.Serialize()
-	if err != nil {
-		return err
-	}
-	if len(raw) < MinStandardTxNonWitnessSize {
+	if len(tx.SerializeForHash()) < MinStandardTxNonWitnessSize {
 		return fmt.Errorf("%w: tx-size-small", ErrNonStandardTx)
 	}
 	for i := range tx.Vin {

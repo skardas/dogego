@@ -6,6 +6,7 @@
 package consensus
 
 import (
+	"dogego/chain"
 	"fmt"
 	"runtime"
 	"sync"
@@ -34,6 +35,7 @@ type scriptCheckJob struct {
 	tx      *wire.Tx
 	pk      []byte
 	flags   ScriptVerifyFlags
+	wctx    *witnessTxContext
 }
 
 // scriptCheckQueue is the process-wide CCheckQueue. Workers stay up across
@@ -102,7 +104,7 @@ func (q *scriptCheckQueue) runJob(job scriptCheckJob) {
 		job.batch.fail(job.txIndex, job.input, err)
 		return
 	}
-	if err := verifyInput(job.tx, job.input, job.pk, job.flags); err != nil {
+	if err := verifyWitnessAwareInput(job.tx, job.input, job.pk, job.flags, job.wctx); err != nil {
 		job.batch.fail(job.txIndex, job.input, err)
 	}
 }
@@ -136,16 +138,30 @@ func (b *scriptBatch) finishIfIdle() {
 
 // enqueueTx snapshots every input script and hands the checks to the pool.
 // Lookup failures stay on the connect thread, in input order.
-func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags) error {
-	if tx.HasWitness() {
+func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network) error {
+	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return ErrWitnessNotSupported
 	}
-	for i := range tx.Vin {
-		prev, ok := view.Lookup(tx.Vin[i].PrevHash, tx.Vin[i].PrevIdx)
-		if !ok {
-			return fmt.Errorf("%w (input %d)", ErrMissingPrevout, i)
+	spent, err := resolveSpent(tx, view)
+	if err != nil {
+		return err
+	}
+	for i := range spent {
+		spent[i].PkScript = append([]byte(nil), spent[i].PkScript...)
+	}
+	var wctx *witnessTxContext
+	if flags&ScriptVerifyP2MR != 0 {
+		// Framing and budget were checked by the block precheck; the witness
+		// container is cheap and rechecked here on the connect thread.
+		if err := CheckWitnessContainer(tx, spent, flags); err != nil {
+			return err
 		}
-		pk := append([]byte(nil), prev.PkScript...)
+		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
+			return err
+		}
+	}
+	for i := range tx.Vin {
+		pk := spent[i].PkScript
 		b.added++
 		b.left.Add(1)
 		b.q.jobs <- scriptCheckJob{
@@ -155,6 +171,7 @@ func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, f
 			tx:      tx,
 			pk:      pk,
 			flags:   flags,
+			wctx:    wctx,
 		}
 	}
 	return nil

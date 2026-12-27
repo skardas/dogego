@@ -40,7 +40,7 @@ func acceptMempoolTx(tx *wire.Tx, adm MempoolAdmission, verifyScript bool) error
 			return ErrTxAlreadyInBlock
 		}
 	}
-	if err := CheckTransaction(tx, true); err != nil {
+	if err := CheckTransactionFlags(tx, true, consensusWitnessFlags(adm.nextBlockHeight(), adm.Net)); err != nil {
 		return err
 	}
 	if err := adm.CheckStandard(tx); err != nil {
@@ -109,7 +109,7 @@ func acceptMempoolTx(tx *wire.Tx, adm MempoolAdmission, verifyScript bool) error
 			spendHeight = tip + 1
 		}
 	}
-	return VerifyScriptFlags(tx, adm.View, ScriptFlagsForMempool(spendHeight, adm.Net, adm.Journal))
+	return VerifyScriptFlagsNet(tx, adm.View, ScriptFlagsForMempool(spendHeight, adm.Net, adm.Journal), adm.Net)
 }
 
 // CheckFinal rejects transactions not final for the next block (Core CheckFinalTx / non-final).

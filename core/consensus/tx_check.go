@@ -18,7 +18,15 @@ const MaxMoney = 10_000_000_000 * KoinuPerCoin
 const MaxBlockBaseSize = 1_000_000
 
 // CheckTransaction applies context-free checks from Core CheckTransaction.
+// Witness data is rejected; use CheckTransactionFlags with ScriptVerifyP2MR
+// from the first block enforcing DIP-P2MR.
 func CheckTransaction(tx *wire.Tx, checkDuplicateInputs bool) error {
+	return CheckTransactionFlags(tx, checkDuplicateInputs, 0)
+}
+
+// CheckTransactionFlags is CheckTransaction with witness data allowed when
+// flags contains ScriptVerifyP2MR.
+func CheckTransactionFlags(tx *wire.Tx, checkDuplicateInputs bool, flags ScriptVerifyFlags) error {
 	if tx == nil {
 		return fmt.Errorf("bad-txns: nil transaction")
 	}
@@ -31,7 +39,7 @@ func CheckTransaction(tx *wire.Tx, checkDuplicateInputs bool) error {
 	if len(tx.SerializeForHash()) > MaxBlockBaseSize {
 		return fmt.Errorf("bad-txns-oversize")
 	}
-	if tx.HasWitness() {
+	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return fmt.Errorf("bad-txns-witness-not-supported")
 	}
 	var totalOut int64

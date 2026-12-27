@@ -76,7 +76,7 @@ func CheckMempoolPackageSizeLimits(tx *wire.Tx, pool MempoolAncestorPackagePool,
 		}
 	}
 	id := txidDisplayFromLE(tx.TxHash())
-	ancSize := len(tx.SerializeForHash())
+	ancSize := TxPolicySize(tx)
 	descSize := ancSize
 	if a, d, err := pool.AncestorPackageSizes(id, fees, sizes); err == nil {
 		ancSize, descSize = a, d
