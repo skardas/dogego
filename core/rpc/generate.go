@@ -78,13 +78,14 @@ func execGenerateToAddress(
 		_ = json.Unmarshal(params[3], &a)
 		mineAuxPow = a != 0
 	}
-	h160, err := p2pkhScriptFromAddress(chainName, addr)
+	payout, err := coinbasePayoutScript(chainName, addr)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid") {
 			return nil, -5, "Error: Invalid address"
 		}
 		return nil, -8, "generatetoaddress: " + err.Error()
 	}
+	h160, legacyErr := p2pkhScriptFromAddress(chainName, addr)
 	hj, ok := j.(*store.HeaderJournal)
 	if !ok || hj == nil {
 		return nil, -1, "generatetoaddress: header journal not available"
@@ -102,8 +103,16 @@ func execGenerateToAddress(
 		var display string
 		var payload []byte
 		if net == chain.Regtest {
-			display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, mineAuxPow)
+			if tip, terr := hj.TipHeight(); terr == nil {
+				if err := consensus.CheckDMBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: payout}}}, consensusFlagsForNext(tip+1, net)); err != nil {
+					return nil, -8, "generatetoaddress: P2PKH coinbase payouts are invalid once DIP-DMB is active; use a P2SH or P2MR address"
+				}
+			}
+			display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, payout, maxTries, mineAuxPow)
 		} else {
+			if legacyErr != nil {
+				return nil, -5, "Error: Invalid address"
+			}
 			display, payload, err = mineLegacyBlockToAddress(hj, raw, paths, pool, txIndex, p, net, h160, maxTries)
 		}
 		if err != nil {

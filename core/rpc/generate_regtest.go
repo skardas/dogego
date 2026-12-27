@@ -79,7 +79,7 @@ func InitCoreAuxPow(child80 []byte) (*wire.AuxPow, error) {
 // the header nonce, or with auxpow initAuxPow and grind the parent nonce.
 // Without auxpow the block is neither legacy nor auxpow, which Core accepts
 // at every regtest height (including >= 20 where legacy blocks are refused).
-func mineRegtestBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, paths *DataPaths, pool *mempool.Pool, ix *store.TxIndex, net chain.Network, h160 [20]byte, maxTries uint64, auxpow bool) (display string, payload []byte, err error) {
+func mineRegtestBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, paths *DataPaths, pool *mempool.Pool, ix *store.TxIndex, net chain.Network, payout []byte, maxTries uint64, auxpow bool) (display string, payload []byte, err error) {
 	if net != chain.Regtest {
 		return "", nil, fmt.Errorf("regtest block assembly on %s", net.Slug())
 	}
@@ -101,7 +101,7 @@ func mineRegtestBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore,
 	prevLE := pow.BlockHashLE(h80tip)
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
 	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths)
-	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, consensus.P2PKHPkScript(h160))
+	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, payout)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)

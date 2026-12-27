@@ -75,7 +75,7 @@ func MineAndSubmitSoloBlock(
 		// Trivial regtest PoW: assemble like Core regtest generate (the
 		// main/test scrypt search uses the main/test pow limit).
 		info = mining.DeviceInfo{Backend: "cpu", Name: "regtest"}
-		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, !dc.AllowLegacyBlocks)
+		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, consensus.P2PKHPkScript(h160), maxTries, !dc.AllowLegacyBlocks)
 	} else if dc.AllowLegacyBlocks {
 		display, payload, info, err = mineLegacyBlockInProcess(hj, raw, paths, pool, txIndex, p, net, h160, ctx, opts.PreferGPU, maxTries)
 	} else {
