@@ -19,6 +19,11 @@ import (
 const (
 	coinbaseTemplateWeight = 4000
 	coinbaseTemplateSigops = int64(400)
+	// prefixTemplateWeight reserves room for what block size and weight
+	// count besides the transactions: the 80-byte header, the tx count and
+	// a merge-mined AuxPoW (parent coinbase, branches, parent header). A
+	// full template must still fit once the miner attaches its AuxPoW.
+	prefixTemplateWeight = 4 * (80 + 9 + 2000)
 )
 
 // BlockTemplateTx is one non-coinbase transaction for BIP22 getblocktemplate.
@@ -93,7 +98,7 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	if maxBlockWeight <= 0 {
 		maxBlockWeight = MaxBlockWeight
 	}
-	if maxBlockWeight <= coinbaseTemplateWeight {
+	if maxBlockWeight <= coinbaseTemplateWeight+prefixTemplateWeight {
 		return out, nil
 	}
 	fullView := MultiPrevOutView{&MempoolPrevOutView{Pool: pool}, view}
@@ -155,7 +160,7 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	pool.ApplyFeeDeltas(graph.Fees)
 
 	vtxIndex := make(map[string]int) // coinbase is 0; first selected tx is 1
-	curWeight := coinbaseTemplateWeight
+	curWeight := coinbaseTemplateWeight + prefixTemplateWeight
 	curSigOps := coinbaseTemplateSigops
 	var curCost int64
 	intra := &blockUndoView{}
