@@ -60,6 +60,9 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 type TemplateTarget struct {
 	Height int64
 	Net    chain.Network
+	// Journal is the header chain the block extends; it supplies DMB
+	// anchor roots. Without it, DMB sweeps are left out once DMB is active.
+	Journal HeaderChain
 }
 
 // SelectBlockTemplateTxsAt is SelectBlockTemplateTxs for a block at t.Height:
@@ -81,6 +84,28 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 	}
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return false
+	}
+	if flags&ScriptVerifyDMB != 0 {
+		// The pool may have admitted a sweep for another next block (an
+		// activation edge, a reorg not yet rechecked): check the input
+		// rules and the sweep itself (record, anchor, delay) again here.
+		sweep, err := checkDMBInputs(tx, spent)
+		if err != nil {
+			return false
+		}
+		if sweep {
+			if t.Journal == nil || isNilIface(t.Journal) {
+				return false
+			}
+			w, err := newWitnessTxContext(tx, spent, t.Net)
+			if err != nil {
+				return false
+			}
+			w.dmbEnv = &DMBEnv{Height: t.Height, Journal: t.Journal}
+			if err := verifyDMBSweep(tx, w); err != nil {
+				return false
+			}
+		}
 	}
 	return true
 }
