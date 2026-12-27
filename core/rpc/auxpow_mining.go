@@ -173,6 +173,9 @@ func buildAuxBlockTemplate(
 	if err := consensus.CheckDMBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: pkScript}}}, consensusFlagsForNext(next, net)); err != nil {
 		return nil, -8, "createauxblock: P2PKH payouts are invalid once DIP-DMB is active; use a P2SH or P2MR address"
 	}
+	if msg := p2mrPayoutInactive(pkScript, next, net); msg != "" {
+		return nil, -8, "createauxblock: " + msg
+	}
 	scriptKey := hex.EncodeToString(pkScript)
 	var mempoolSeq uint64
 	if pool != nil {

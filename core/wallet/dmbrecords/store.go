@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
 )
@@ -100,6 +101,9 @@ func (s *Store) saveLocked() error {
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil // directory handles cannot be synced; NTFS journals renames
 	}
 	d, err := os.Open(filepath.Dir(s.path))
 	if err != nil {

@@ -219,6 +219,12 @@ func (e *DMBEnv) Confirm() error {
 	if e == nil || e.header == nil {
 		return nil
 	}
+	// Nothing was read from the header chain: no sweep, nothing to confirm.
+	resolved := false
+	e.roots.Range(func(any, any) bool { resolved = true; return false })
+	if !resolved {
+		return nil
+	}
 	if err := e.parentOnChain(); err != nil {
 		return err
 	}

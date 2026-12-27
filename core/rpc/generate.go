@@ -15,6 +15,7 @@ import (
 	"dogego/chain"
 	"dogego/clock"
 	"dogego/consensus"
+	"dogego/consensus/p2mr"
 	"dogego/mempool"
 	"dogego/pow"
 	"dogego/store"
@@ -106,6 +107,9 @@ func execGenerateToAddress(
 			if tip, terr := hj.TipHeight(); terr == nil {
 				if err := consensus.CheckDMBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: payout}}}, consensusFlagsForNext(tip+1, net)); err != nil {
 					return nil, -8, "generatetoaddress: P2PKH coinbase payouts are invalid once DIP-DMB is active; use a P2SH or P2MR address"
+				}
+				if msg := p2mrPayoutInactive(payout, tip+1, net); msg != "" {
+					return nil, -8, "generatetoaddress: " + msg
 				}
 			}
 			display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, payout, maxTries, mineAuxPow)
@@ -250,4 +254,13 @@ func templateJournal(j HeaderJournal) consensus.HeaderChain {
 		return nil
 	}
 	return j
+}
+
+// p2mrPayoutInactive refuses a P2MR coinbase payout in a block where P2MR
+// is not active yet: the output would be anyone-can-spend.
+func p2mrPayoutInactive(payout []byte, next int64, net chain.Network) string {
+	if _, ok := p2mr.ParseScriptPubKey(payout); ok && !consensus.P2MRActive(next, net) {
+		return fmt.Sprintf("P2MR payouts are not valid before P2MR activates (next block %d)", next)
+	}
+	return ""
 }

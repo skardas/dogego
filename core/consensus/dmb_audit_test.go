@@ -63,6 +63,10 @@ func TestDMBEnvBlockSnapshot(t *testing.T) {
 	if _, ok := ctx.MerkleRootAt(105); ok {
 		t.Fatal("worker read the journal directly")
 	}
+	// A block without sweeps resolves nothing and needs no header chain.
+	if err := NewBlockDMBEnv(130, nil, block).Confirm(); err != nil {
+		t.Fatalf("no sweeps: %v", err)
+	}
 	r, _ := env.readRoot(105)
 	env.roots.Store(int64(105), r)
 	if got, ok := ctx.MerkleRootAt(105); !ok || got != r {
