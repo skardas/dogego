@@ -2332,9 +2332,7 @@ func Run(ctx context.Context, cfg Config) error {
 		})
 		blockStore.SetOnChainActiveAdvance(func(h int64) {
 			if pool != nil {
-				if dmbReorg.active() {
-					dmbReorg.schedule(nil)
-				} else {
+				if !dmbReorg.deferIfPending() {
 					RecheckMempoolDMB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, false)
 				}
 			}

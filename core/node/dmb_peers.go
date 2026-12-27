@@ -67,5 +67,7 @@ func (pm *PeerMgr) preferDMBForLastSlot(addrs []string, want int) []string {
 		}
 		sample = append(sample, a)
 	}
-	return []string{chooseDMBCandidate(addrs[0], sample, book.ServicesOf)}
+	// Only service bits a peer reported itself in a past handshake count;
+	// gossiped NODE_DMB bits would let an addr flood win this slot.
+	return []string{chooseDMBCandidate(addrs[0], sample, book.VerifiedServicesOf)}
 }

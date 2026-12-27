@@ -47,6 +47,9 @@ type AddrRecord struct {
 	Tried bool `json:"tried,omitempty"`
 	// Services is the last known NODE_* bits from an addr gossip (Core CAddress nServices).
 	Services uint64 `json:"services,omitempty"`
+	// VerifiedServices are the NODE_* bits this node saw in the peer's own
+	// version message on a successful outbound handshake (not gossip).
+	VerifiedServices uint64 `json:"verified_services,omitempty"`
 	// Group16 is the IPv4/IPv6 /16 group for new-table diversity (Core addrman source groups).
 	Group16 string `json:"group16,omitempty"`
 	// TriedBucket / NewBucket are Core addrman hash buckets (256 tried, 1024 new).
@@ -324,6 +327,7 @@ func RecordOutboundPeerHandshake(book *AddrBook, scorer *BlockPeerScorer, addr s
 	}
 	if book != nil {
 		book.NoteServices(addr, dv.Services)
+		book.NoteVerifiedServices(addr, dv.Services)
 	}
 	if scorer != nil {
 		scorer.NotePeerHandshake(addr, dv.Services, dv.StartHeight)
@@ -417,6 +421,19 @@ func (b *AddrBook) NoteServices(addr string, services uint64) {
 	defer b.mu.Unlock()
 	r := b.record(addr)
 	r.Services = services
+	b.dirty = true
+}
+
+// NoteVerifiedServices records the services a peer reported in its own
+// version message during a successful outbound handshake.
+func (b *AddrBook) NoteVerifiedServices(addr string, services uint64) {
+	if b == nil || addr == "" || !IsHostPortRoutable(addr) || services == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.record(addr)
+	r.VerifiedServices = services
 	b.dirty = true
 }
 
@@ -1170,16 +1187,18 @@ func (b *AddrBook) loadRecords(recs []AddrRecord) {
 	b.dirty = false
 }
 
-// ServicesOf returns the last known NODE_* bits of addr.
-func (b *AddrBook) ServicesOf(addr string) (uint64, bool) {
+// VerifiedServicesOf returns the services addr reported in its own version
+// message on a past successful outbound handshake. Gossiped service bits
+// are not trusted: anyone can flood addr messages claiming any bits.
+func (b *AddrBook) VerifiedServicesOf(addr string) (uint64, bool) {
 	if b == nil || addr == "" {
 		return 0, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r, ok := b.by[addr]
-	if !ok || r == nil {
+	if !ok || r == nil || !r.Tried || r.VerifiedServices == 0 {
 		return 0, false
 	}
-	return r.Services, true
+	return r.VerifiedServices, true
 }

@@ -85,12 +85,20 @@ func RecheckMempoolDMB(pool *mempool.Pool, utxo consensus.UtxoOutpointSource, tx
 // a reorganization can drop a sweep that is valid on the final branch.
 var dmbReorgSettle = 750 * time.Millisecond
 
+// dmbReorgMaxDefer caps how long new blocks can push a pending step back:
+// during a fast catch-up the recheck still runs at least this often.
+var dmbReorgMaxDefer = 5 * time.Second
+
 // dmbReorgScheduler runs one deferred reorg step (resurrect disconnected
-// transactions, then RecheckMempoolDMB) once the tip settles.
+// transactions, then RecheckMempoolDMB) once the tip settles. Runs are
+// serialized, and a pending step runs at most dmbReorgMaxDefer after it was
+// first queued however often the deadline is pushed back.
 type dmbReorgScheduler struct {
 	mu      sync.Mutex
+	runMu   sync.Mutex
 	timer   *time.Timer
 	pending []func()
+	first   time.Time // when the oldest pending step was queued
 }
 
 var dmbReorg dmbReorgScheduler
@@ -100,16 +108,45 @@ func (s *dmbReorgScheduler) schedule(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if fn != nil {
+		if len(s.pending) == 0 {
+			s.first = time.Now()
+		}
 		s.pending = append(s.pending, fn)
+	}
+	s.armLocked()
+}
+
+// deferIfPending pushes a pending step's deadline back and reports whether
+// one was pending; checking and re-arming happen under one lock, so a step
+// that fires in between is never mistaken for a pending one.
+func (s *dmbReorgScheduler) deferIfPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) == 0 {
+		return false
+	}
+	s.armLocked()
+	return true
+}
+
+func (s *dmbReorgScheduler) armLocked() {
+	if len(s.pending) == 0 {
+		return
+	}
+	d := dmbReorgSettle
+	if left := dmbReorgMaxDefer - time.Since(s.first); left < d {
+		d = left
+	}
+	if d < 0 {
+		d = 0
 	}
 	if s.timer != nil {
 		s.timer.Stop()
 	}
-	s.timer = time.AfterFunc(dmbReorgSettle, s.run)
+	s.timer = time.AfterFunc(d, s.run)
 }
 
-// active reports whether a deferred reorg step is waiting; advances during
-// a reorganization only push the deadline back.
+// active reports whether a deferred reorg step is waiting.
 func (s *dmbReorgScheduler) active() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -117,6 +154,8 @@ func (s *dmbReorgScheduler) active() bool {
 }
 
 func (s *dmbReorgScheduler) run() {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
 	s.mu.Lock()
 	fns := s.pending
 	s.pending = nil
