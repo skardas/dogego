@@ -100,7 +100,7 @@ func mineRegtestBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore,
 	}
 	prevLE := pow.BlockHashLE(h80tip)
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, consensus.P2PKHPkScript(h160))
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)

@@ -159,7 +159,7 @@ func buildAuxBlockTemplate(
 		weightLimit = paths.BlockMaxWeight
 	}
 	view := blockTemplatePrevOutView(pool, txIndex, rawBlocks, paths)
-	sel, _ := consensus.SelectBlockTemplateTxs(pool, view, weightLimit)
+	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, weightLimit, consensus.TemplateTarget{Height: next, Net: net})
 	var feeTotal int64
 	for _, ent := range sel.Txs {
 		feeTotal += ent.Fee
