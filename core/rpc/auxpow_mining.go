@@ -48,6 +48,10 @@ func coinbasePayoutScript(chainName, addr string) ([]byte, error) {
 		return append(append([]byte{0xa9, 0x14}, h[:]...), 0x87), nil
 	}
 	if spk, err := chain.P2MRScriptFromAddress(net, addr); err == nil {
+		// Where P2MR is not scheduled a v2 output is anyone-can-spend.
+		if consensus.P2MRActivationHeight(net) == consensus.NoActivationHeight {
+			return nil, fmt.Errorf("P2MR payouts are not enabled on this network")
+		}
 		return spk, nil
 	}
 	return nil, fmt.Errorf("invalid coinbase payout address")
@@ -185,7 +189,7 @@ func buildAuxBlockTemplate(
 		weightLimit = paths.BlockMaxWeight
 	}
 	view := blockTemplatePrevOutView(pool, txIndex, rawBlocks, paths)
-	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, weightLimit, consensus.TemplateTarget{Height: next, Net: net})
+	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, weightLimit, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
 	var feeTotal int64
 	for _, ent := range sel.Txs {
 		feeTotal += ent.Fee

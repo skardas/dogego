@@ -583,7 +583,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		case "createdmbrecord":
 			res, code, msg = execCreateDMBRecord(chainName, paths, j, params)
 		case "getdmbproof":
-			res, code, msg = execGetDMBProof(paths, txIndex, raw, j, params)
+			res, code, msg = execGetDMBProof(chainName, paths, txIndex, raw, j, params)
 		case "createdmbsweep":
 			res, code, msg = execCreateDMBSweep(chainName, paths, j, params)
 		case "listdmbrecords":

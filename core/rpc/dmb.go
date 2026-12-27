@@ -149,6 +149,9 @@ func execCreateDMBRecord(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if err != nil {
 		return nil, -8, err.Error()
 	}
+	if consensus.DMBActivationHeight(net) == consensus.NoActivationHeight {
+		return nil, -8, "createdmbrecord: DMB is not scheduled on this network"
+	}
 	coins, code, msg := dmbResolveCoins(paths, net, params[0], params[1])
 	if code != 0 {
 		return nil, code, "createdmbrecord: " + msg
@@ -221,7 +224,7 @@ func execCreateDMBRecord(chainName string, paths *DataPaths, j HeaderJournal, pa
 	}, 0, ""
 }
 
-func execGetDMBProof(paths *DataPaths, ix *store.TxIndex, raw *store.RawBlockStore, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
+func execGetDMBProof(chainName string, paths *DataPaths, ix *store.TxIndex, raw *store.RawBlockStore, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
 	if len(params) < 1 {
 		return nil, -8, "getdmbproof: carrier txid required"
 	}
@@ -276,7 +279,6 @@ func execGetDMBProof(paths *DataPaths, ix *store.TxIndex, raw *store.RawBlockSto
 	if dmb.AnchorRoot(proof) != wire.BlockMerkleRoot(txs) {
 		return nil, -1, "getdmbproof: internal error: branch does not match the block"
 	}
-	net, _ := networkFromRPCChainName(paths.ChainName)
 	return map[string]interface{}{
 		"record":     hex.EncodeToString(c[:]),
 		"height":     height,
@@ -285,7 +287,7 @@ func execGetDMBProof(paths *DataPaths, ix *store.TxIndex, raw *store.RawBlockSto
 		"depth":      len(proof.Branch),
 		"proof":      hex.EncodeToString(dmb.EncodeProof(proof)),
 		"proof_size": len(dmb.EncodeProof(proof)),
-		"matures_at": dmbFirstQualifying(net, height),
+		"matures_at": dmbFirstQualifying(networkFromChainName(chainName), height),
 	}, 0, ""
 }
 
@@ -342,6 +344,9 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 	if err != nil {
 		return nil, -8, err.Error()
 	}
+	if consensus.DMBActivationHeight(net) == consensus.NoActivationHeight {
+		return nil, -8, "createdmbsweep: DMB is not scheduled on this network"
+	}
 	var opts struct {
 		Stateless   bool   `json:"stateless"`
 		LockTime    uint32 `json:"locktime"`
@@ -375,6 +380,20 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 	c, ok := dmb.ParseRecordScript(carrier.Vout[proof.Vout].PkScript)
 	if !ok {
 		return nil, -8, "createdmbsweep: proof output is not a DMBU record"
+	}
+	// Check the proof against the local chain before a stateful SHRINCS
+	// position is spent on a sweep that cannot verify.
+	if j == nil {
+		return nil, -4, "createdmbsweep: header chain unavailable"
+	}
+	h80, err := j.ReadHeaderAt(int64(proof.Height))
+	if err != nil || len(h80) != 80 {
+		return nil, -8, fmt.Sprintf("createdmbsweep: proof height %d is not on the local chain", proof.Height)
+	}
+	var mr [32]byte
+	copy(mr[:], h80[36:68])
+	if dmb.AnchorRoot(proof) != mr {
+		return nil, -8, fmt.Sprintf("createdmbsweep: proof does not match the block at height %d", proof.Height)
 	}
 	st, err := dmbRecordStore(paths)
 	if err != nil {
