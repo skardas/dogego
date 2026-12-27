@@ -1169,3 +1169,17 @@ func (b *AddrBook) loadRecords(recs []AddrRecord) {
 	b.enforceTriedCapLocked()
 	b.dirty = false
 }
+
+// ServicesOf returns the last known NODE_* bits of addr.
+func (b *AddrBook) ServicesOf(addr string) (uint64, bool) {
+	if b == nil || addr == "" {
+		return 0, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r, ok := b.by[addr]
+	if !ok || r == nil {
+		return 0, false
+	}
+	return r.Services, true
+}

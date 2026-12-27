@@ -2308,15 +2308,36 @@ func Run(ctx context.Context, cfg Config) error {
 			raws := pendingDisconnected
 			pendingDisconnected = nil
 			pendingDisconnectedMu.Unlock()
-			if pool == nil || len(raws) == 0 {
+			if pool == nil {
 				return
 			}
 			admit := func(raw []byte) error {
 				return AdmitInboundTx(raw, "reorg", nil, nil, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, peerFeeFilters.Max(), cfg.FullRBF, cfg.Standard, cfg.MempoolLimits)
 			}
+			if consensus.DMBActivationHeight(cfg.Network) != consensus.NoActivationHeight {
+				// DIP-DMB: resurrect and recheck on the selected branch once
+				// the reorganization settles, not at the temporary tip.
+				dmbReorg.schedule(func() {
+					if len(raws) > 0 {
+						ResurrectDisconnectedMempoolTxs(pool, orphans, raws, admit)
+					}
+					RecheckMempoolDMB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, true)
+				})
+				return
+			}
+			if len(raws) == 0 {
+				return
+			}
 			ResurrectDisconnectedMempoolTxs(pool, orphans, raws, admit)
 		})
 		blockStore.SetOnChainActiveAdvance(func(h int64) {
+			if pool != nil {
+				if dmbReorg.active() {
+					dmbReorg.schedule(nil)
+				} else {
+					RecheckMempoolDMB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, false)
+				}
+			}
 			NotifyRPCTip(j, rbStore, utxoCache, tipWait)
 			if zmqHub != nil {
 				zmqHub.NotifyBlockAt(j, rbStore, h)
@@ -3238,6 +3259,7 @@ func Run(ctx context.Context, cfg Config) error {
 			if txKeep != nil {
 				txKeep.NoteLocal(raw)
 			}
+			localSweeps.NoteLocalTx(raw)
 			cp := append([]byte(nil), raw...)
 			select {
 			case walletRelayQ <- cp:
