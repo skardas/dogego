@@ -72,6 +72,20 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 	}
 	display := pow.BlockHashHex(payload[:80])
 	height, err := j.HeightByDisplayHash(display)
+	// A header appended by this call is removed again when the block fails
+	// validation, so an invalid block does not become the header tip and
+	// block the next valid block at the same height.
+	extendedFrom := int64(-1)
+	defer func() {
+		if extendedFrom < 0 {
+			return
+		}
+		if paths != nil && paths.TruncateToHeight != nil {
+			_ = paths.TruncateToHeight(extendedFrom)
+		} else if hj, ok := j.(*store.HeaderJournal); ok {
+			_ = hj.TruncateToHeight(extendedFrom)
+		}
+	}()
 	if err != nil {
 		hj, ok := j.(*store.HeaderJournal)
 		if !ok {
@@ -87,6 +101,7 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 		if err != nil {
 			return "rejected: " + err.Error(), 0, ""
 		}
+		extendedFrom = parentH
 	} else {
 		h80, err := j.ReadHeaderAt(height)
 		if err != nil || len(h80) != 80 {
@@ -105,9 +120,11 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 			return "rejected: " + err.Error(), 0, ""
 		}
 	}
+	extendedFrom = -1 // the block passed validation: keep its header
 	if err := raw.Put(want, payload); err != nil {
 		return "rejected: " + err.Error(), 0, ""
 	}
+
 	if paths != nil && paths.RelayBlock != nil {
 		if err := paths.RelayBlock(payload); err != nil {
 			return "rejected: relay failed: " + err.Error(), 0, ""
