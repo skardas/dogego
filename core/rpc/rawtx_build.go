@@ -117,6 +117,10 @@ func buildUnsignedTxFromRPC(chainName string, rawInputs []json.RawMessage, rawOu
 		if v <= 0 {
 			return nil, -8, "amount must be positive"
 		}
+		if wpk, werr := chain.P2MRScriptFromAddress(p.Net, key); werr == nil {
+			tx.Vout = append(tx.Vout, wire.TxOut{Value: v, PkScript: wpk})
+			continue
+		}
 		ver, h160, err := chain.Base58CheckDecode(key)
 		if err != nil {
 			return nil, -8, "invalid output address " + key

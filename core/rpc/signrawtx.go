@@ -48,9 +48,8 @@ func execSignRawTransaction(chainName string, paths *DataPaths, params []json.Ra
 	if err != nil {
 		return nil, -8, "signrawtransaction: TX decode failed: " + err.Error()
 	}
-	if tx.HasWitness() {
-		return nil, -8, "signrawtransaction: witness transactions are not supported in this build"
-	}
+	// Witness stacks (DIP-P2MR inputs) are kept: legacy signature hashes do
+	// not cover witness data, and P2MR inputs are signed by signp2mrtransaction.
 
 	var prevJSON []json.RawMessage
 	if len(params) >= 2 && string(params[1]) != "null" {

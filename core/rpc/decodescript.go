@@ -100,6 +100,12 @@ func scriptPubKeyDecode(script []byte, p chain.Params) map[string]interface{} {
 		if addr != "" {
 			addrs = append(addrs, addr)
 		}
+	} else if waddr := chain.WitnessAddressFromScript(p.Net, script); waddr != "" {
+		typ = "witness_unknown"
+		if len(script) == 34 && script[0] == 0x52 {
+			typ = "witness_v2_p2mr"
+		}
+		addrs = append(addrs, waddr)
 	} else if len(script) >= 1 && script[0] == 0x6a {
 		typ = "nulldata"
 		reqSigs = 0
