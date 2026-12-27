@@ -169,7 +169,7 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	copy(tipHdr[:], h80tip)
 	prevLE := pow.BlockHashLE(tipHdr[:])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
@@ -216,12 +216,12 @@ func blockTemplatePrevOutView(pool *mempool.Pool, ix *store.TxIndex, raw *store.
 }
 
 // legacyBlockMempoolTxs selects mempool transactions for a legacy block (same greedy policy as getblocktemplate).
-func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.RawBlockStore, paths *DataPaths) ([]*wire.Tx, int64) {
+func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.RawBlockStore, paths *DataPaths, next int64, net chain.Network) ([]*wire.Tx, int64) {
 	if pool == nil {
 		return nil, 0
 	}
 	view := blockTemplatePrevOutView(pool, ix, raw, paths)
-	sel, err := consensus.SelectBlockTemplateTxs(pool, view, consensus.MaxBlockWeight)
+	sel, err := consensus.SelectBlockTemplateTxsAt(pool, view, consensus.MaxBlockWeight, consensus.TemplateTarget{Height: next, Net: net})
 	if err != nil || len(sel.Txs) == 0 {
 		return nil, sel.TotalFees
 	}

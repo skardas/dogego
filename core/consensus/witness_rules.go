@@ -246,15 +246,30 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 		if len(in.Script) != 0 {
 			return ErrWitnessMalleated
 		}
+		// Core evaluates the scriptPubKey first: OP_n <program> must leave a
+		// true value, so an all-zero (or negative zero) program fails.
+		if !scriptCastToBool(prog) {
+			return fmt.Errorf("script-verify: witness program evaluates false")
+		}
 		return verifyWitnessProgram(tx, idx, ver, prog, w)
 	}
 	if isP2SHScript(pk) {
-		if redeem, single := singlePush(in.Script); single {
+		// Core VerifyScript: when the P2SH redeem script (the last push of a
+		// push-only scriptSig) is a witness program, the scriptSig must be
+		// exactly the canonical single push of it (WITNESS_MALLEATED_P2SH),
+		// and the program must leave a true value as the redeem result.
+		if redeem, err := LastScriptPush(in.Script); err == nil && isPushOnly(in.Script) {
 			if ver, prog, ok := witnessProgram(redeem); ok {
 				var want [20]byte
 				copy(want[:], pk[2:22])
 				if hash160(redeem) != want {
 					return fmt.Errorf("script-verify: p2sh hash mismatch")
+				}
+				if !bytes.Equal(in.Script, buildSinglePushScript(redeem)) {
+					return ErrWitnessMalleatedSH
+				}
+				if !scriptCastToBool(prog) {
+					return fmt.Errorf("script-verify: p2sh witness program evaluates false")
 				}
 				if ver == p2mr.WitnessVersion {
 					return ErrWrappedP2MR
@@ -262,7 +277,6 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 				if ver == 0 {
 					return ErrWitnessV0
 				}
-				_ = prog
 				return nil // reserved upgrade semantics
 			}
 		}
@@ -305,18 +319,6 @@ func verifyWitnessProgram(tx *wire.Tx, idx, ver int, prog []byte, w *witnessTxCo
 		// nonstandard for relay).
 		return nil
 	}
-}
-
-// singlePush returns the data of a scriptSig consisting of exactly one push.
-func singlePush(script []byte) ([]byte, bool) {
-	if len(script) == 0 {
-		return nil, false
-	}
-	data, n, err := ReadScriptPush(script, 0)
-	if err != nil || n != len(script) {
-		return nil, false
-	}
-	return data, true
 }
 
 // resolveSpent looks up every input's prevout.
@@ -574,6 +576,13 @@ func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error 
 		if !ok {
 			if len(tx.Vin[i].Witness) != 0 {
 				return fmt.Errorf("%w: input %d", ErrNonStandardWitness, i)
+			}
+			if isP2SHScript(p.PkScript) {
+				if redeem, err := LastScriptPush(tx.Vin[i].Script); err == nil {
+					if _, _, wp := witnessProgram(redeem); wp {
+						return fmt.Errorf("%w: input %d spends a P2SH-wrapped witness program", ErrNonStandardWitness, i)
+					}
+				}
 			}
 			continue
 		}

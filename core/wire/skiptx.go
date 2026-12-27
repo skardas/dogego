@@ -166,6 +166,9 @@ func readVarIntAt(data []byte, off *int) (uint64, error) {
 		}
 		v := binary.LittleEndian.Uint16(data[*off:])
 		*off += 2
+		if v < 0xfd {
+			return 0, ErrNonCanonicalCompactSize
+		}
 		return uint64(v), nil
 	case 0xfe:
 		if *off+4 > len(data) {
@@ -173,6 +176,9 @@ func readVarIntAt(data []byte, off *int) (uint64, error) {
 		}
 		v := binary.LittleEndian.Uint32(data[*off:])
 		*off += 4
+		if v <= 0xffff {
+			return 0, ErrNonCanonicalCompactSize
+		}
 		return uint64(v), nil
 	default:
 		if *off+8 > len(data) {
@@ -180,6 +186,9 @@ func readVarIntAt(data []byte, off *int) (uint64, error) {
 		}
 		v := binary.LittleEndian.Uint64(data[*off:])
 		*off += 8
+		if v <= 0xffffffff {
+			return 0, ErrNonCanonicalCompactSize
+		}
 		return v, nil
 	}
 }

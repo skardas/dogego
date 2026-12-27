@@ -16,8 +16,13 @@ const MaxBlockWeight = 4_000_000
 
 // BlockWeightRaw returns total block weight by scanning serialized block bytes (no full ParsedBlock).
 func BlockWeightRaw(blockRaw []byte) (int, error) {
-	var total int
-	err := wire.ForEachBlockTx(blockRaw, func(_ uint32, tx *wire.Tx) error {
+	// The header, AuxPoW and tx count carry no witness: 4 WU per byte.
+	pre, err := wire.BlockPrefixLen(blockRaw)
+	if err != nil {
+		return 0, err
+	}
+	total := pre * WitnessScaleFactor
+	err = wire.ForEachBlockTx(blockRaw, func(_ uint32, tx *wire.Tx) error {
 		w, err := TransactionWeight(tx)
 		if err != nil {
 			return err
@@ -45,7 +50,7 @@ func BlockWeight(pb *wire.ParsedBlock) (int, error) {
 	if pb == nil {
 		return 0, nil
 	}
-	var total int
+	total := pb.PrefixSize() * WitnessScaleFactor
 	for _, tx := range pb.Txs {
 		w, err := TransactionWeight(tx)
 		if err != nil {

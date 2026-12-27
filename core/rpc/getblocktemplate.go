@@ -105,7 +105,7 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	}
 	lpID := fmt.Sprintf("%s/%d/%d", prevHash, next, mempoolSeq)
 	view := blockTemplatePrevOutView(pool, txIndex, rawBlocks, paths)
-	sel, _ := consensus.SelectBlockTemplateTxs(pool, view, blockMaxWeight)
+	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, blockMaxWeight, consensus.TemplateTarget{Height: next, Net: net})
 	txEntries := make([]interface{}, 0, len(sel.Txs))
 	for _, tx := range sel.Txs {
 		deps := make([]interface{}, len(tx.Depends))
@@ -161,11 +161,17 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 		out["rules"] = append(append([]string(nil), vbBits.Rules...), "!segwit", "p2mr")
 		var wtxs []*wire.Tx
 		for _, t := range sel.Txs {
-			if b, err := hex.DecodeString(t.Data); err == nil {
-				if tx, err := wire.DeserializeTx(b); err == nil {
-					wtxs = append(wtxs, tx)
-				}
+			// Every selected tx must enter the witness commitment; a
+			// silently skipped one would yield an invalid block.
+			b, err := hex.DecodeString(t.Data)
+			if err != nil {
+				return nil, -1, "getblocktemplate: template tx " + t.TxID + ": " + err.Error()
 			}
+			tx, err := wire.DeserializeTx(b)
+			if err != nil {
+				return nil, -1, "getblocktemplate: template tx " + t.TxID + ": " + err.Error()
+			}
+			wtxs = append(wtxs, tx)
 		}
 		hasWitness := false
 		for _, tx := range wtxs {

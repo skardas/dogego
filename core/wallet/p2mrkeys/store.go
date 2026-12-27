@@ -53,6 +53,11 @@ type Store struct {
 	mu      sync.Mutex
 	path    string
 	entries []*Entry
+	// states holds the one StatefulSigner of each stateful SHRINCS key
+	// (keyed by root and key index). shrincs requires a single signer per
+	// key: two signers built from the same persisted position would sign
+	// two messages at one position.
+	states map[string]*shrincs.StatefulSigner
 }
 
 var (
@@ -110,7 +115,38 @@ func (s *Store) saveLocked() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(s.path))
+}
+
+// syncDir makes a rename in dir durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+		return err
+	}
+	return nil
+}
+
+func copyEntry(e *Entry) *Entry {
+	c := *e
+	c.Keys = append([]Key(nil), e.Keys...)
+	return &c
+}
+
+func (s *Store) liveLocked(root string) *Entry {
+	for _, e := range s.entries {
+		if e.Root == root {
+			return e
+		}
+	}
+	return nil
 }
 
 // New generates keys for policy ("A".."D") and stores the entry. stateful
@@ -155,7 +191,7 @@ func (s *Store) New(policy string, stateful bool, label string) (*Entry, error) 
 		s.entries = s.entries[:len(s.entries)-1]
 		return nil, err
 	}
-	return e, nil
+	return copyEntry(e), nil
 }
 
 // Entries returns a snapshot of all entries.
@@ -170,15 +206,12 @@ func (s *Store) Entries() []Entry {
 	return out
 }
 
-// Lookup returns the entry committing to root.
+// Lookup returns a copy of the entry committing to root.
 func (s *Store) Lookup(root [32]byte) (*Entry, bool) {
-	want := hex.EncodeToString(root[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, e := range s.entries {
-		if e.Root == want {
-			return e, true
-		}
+	if e := s.liveLocked(hex.EncodeToString(root[:])); e != nil {
+		return copyEntry(e), true
 	}
 	return nil, false
 }
@@ -230,18 +263,11 @@ func (s *Store) signersLocked(e *Entry, withState bool) ([]p2mr.KeySigner, error
 			}
 			sg := &p2mr.SHRINCSSigner{Key: sk, Rand: rand.Reader}
 			if withState && e.Stateful {
-				idx := i
-				sg.State = shrincs.NewStatefulSigner(sk, k.Next, func(next uint64) error {
-					s.mu.Lock()
-					defer s.mu.Unlock()
-					old := e.Keys[idx].Next
-					e.Keys[idx].Next = next
-					if err := s.saveLocked(); err != nil {
-						e.Keys[idx].Next = old
-						return err
-					}
-					return nil
-				})
+				st, err := s.statefulSigner(e.Root, i, sk)
+				if err != nil {
+					return nil, err
+				}
+				sg.State = st
 			}
 			out = append(out, sg)
 		default:
@@ -249,4 +275,44 @@ func (s *Store) signersLocked(e *Entry, withState bool) ([]p2mr.KeySigner, error
 		}
 	}
 	return out, nil
+}
+
+// statefulSigner returns the single shared signer for key idx of the entry
+// committing to root, starting from the persisted position.
+func (s *Store) statefulSigner(root string, idx int, sk *shrincs.PrivateKey) (*shrincs.StatefulSigner, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := fmt.Sprintf("%s:%d", root, idx)
+	if st, ok := s.states[id]; ok {
+		return st, nil
+	}
+	live := s.liveLocked(root)
+	if live == nil || idx >= len(live.Keys) {
+		return nil, errors.New("p2mr wallet: entry not in the keystore")
+	}
+	st := shrincs.NewStatefulSigner(sk, live.Keys[idx].Next, func(next uint64) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		e := s.liveLocked(root)
+		if e == nil {
+			return errors.New("p2mr wallet: entry not in the keystore")
+		}
+		old := e.Keys[idx].Next
+		// Positions only move forward; anything else means a second
+		// writer and would plant a reuse.
+		if next <= old {
+			return fmt.Errorf("p2mr wallet: stateful position %d already used (stored %d)", next-1, old)
+		}
+		e.Keys[idx].Next = next
+		if err := s.saveLocked(); err != nil {
+			e.Keys[idx].Next = old
+			return err
+		}
+		return nil
+	})
+	if s.states == nil {
+		s.states = map[string]*shrincs.StatefulSigner{}
+	}
+	s.states[id] = st
+	return st, nil
 }

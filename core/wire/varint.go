@@ -7,6 +7,7 @@ package wire
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 )
 
@@ -34,7 +35,12 @@ func WriteCompactSize(w io.Writer, n uint64) error {
 	return binary.Write(w, binary.LittleEndian, n)
 }
 
-// ReadCompactSize reads Bitcoin compact size from r.
+// ErrNonCanonicalCompactSize reports a CompactSize that is not minimally
+// encoded. Core's ReadCompactSize throws "non-canonical ReadCompactSize()",
+// so such transactions and blocks are invalid.
+var ErrNonCanonicalCompactSize = errors.New("non-canonical ReadCompactSize()")
+
+// ReadCompactSize reads a canonical Bitcoin compact size from r.
 func ReadCompactSize(r io.Reader) (uint64, error) {
 	var b [8]byte
 	if _, err := io.ReadFull(r, b[:1]); err != nil {
@@ -45,17 +51,29 @@ func ReadCompactSize(r io.Reader) (uint64, error) {
 		if _, err := io.ReadFull(r, b[:8]); err != nil {
 			return 0, err
 		}
-		return binary.LittleEndian.Uint64(b[:8]), nil
+		v := binary.LittleEndian.Uint64(b[:8])
+		if v <= 0xffffffff {
+			return 0, ErrNonCanonicalCompactSize
+		}
+		return v, nil
 	case 0xfe:
 		if _, err := io.ReadFull(r, b[:4]); err != nil {
 			return 0, err
 		}
-		return uint64(binary.LittleEndian.Uint32(b[:4])), nil
+		v := uint64(binary.LittleEndian.Uint32(b[:4]))
+		if v <= 0xffff {
+			return 0, ErrNonCanonicalCompactSize
+		}
+		return v, nil
 	case 0xfd:
 		if _, err := io.ReadFull(r, b[:2]); err != nil {
 			return 0, err
 		}
-		return uint64(binary.LittleEndian.Uint16(b[:2])), nil
+		v := uint64(binary.LittleEndian.Uint16(b[:2]))
+		if v < 0xfd {
+			return 0, ErrNonCanonicalCompactSize
+		}
+		return v, nil
 	default:
 		return uint64(b[0]), nil
 	}

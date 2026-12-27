@@ -80,6 +80,14 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 		if extendedFrom < 0 {
 			return
 		}
+		// Only undo our own append: if P2P sync moved the header tip in the
+		// meantime (more headers on top, or a reorg), leave the chain alone.
+		if tip, err := j.TipHeight(); err != nil || tip != extendedFrom+1 {
+			return
+		}
+		if h80, err := j.ReadHeaderAt(extendedFrom + 1); err != nil || string(h80) != string(payload[:80]) {
+			return
+		}
 		if paths != nil && paths.TruncateToHeight != nil {
 			_ = paths.TruncateToHeight(extendedFrom)
 		} else if hj, ok := j.(*store.HeaderJournal); ok {

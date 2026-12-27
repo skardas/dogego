@@ -20,6 +20,9 @@ type ParsedBlock struct {
 	Header primitives.BlockHeader
 	Aux    *AuxPow // set when header has auxpow version bit
 	Txs    []*Tx
+	// PrefixLen is the serialized length of the header, AuxPoW and tx count
+	// (set by ParseBlock; 0 when the block was built in memory).
+	PrefixLen int
 }
 
 // ParseBlock decodes a full block payload: 80-byte header, optional CAuxPow, compact tx count, txs.
@@ -50,6 +53,7 @@ func ParseBlock(raw []byte) (*ParsedBlock, error) {
 	if nTx > 200000 || CheckCountFits(r, nTx, minTxWireBytes, "block tx") != nil {
 		return nil, fmt.Errorf("excessive tx count %d", nTx)
 	}
+	prefixLen := len(raw) - r.Len()
 	txs := make([]*Tx, 0, nTx)
 	for i := uint64(0); i < nTx; i++ {
 		tx, err := ReadTx(r)
@@ -61,7 +65,7 @@ func ParseBlock(raw []byte) (*ParsedBlock, error) {
 	if r.Len() != 0 {
 		return nil, fmt.Errorf("trailing %d bytes after txs", r.Len())
 	}
-	return &ParsedBlock{Header: hdr, Aux: aux, Txs: txs}, nil
+	return &ParsedBlock{Header: hdr, Aux: aux, Txs: txs, PrefixLen: prefixLen}, nil
 }
 
 // BlockTxCount returns the transaction count in a block payload without decoding txs.
