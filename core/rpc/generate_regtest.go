@@ -105,6 +105,7 @@ func mineRegtestBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore,
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	ver := consensus.ComputeBlockVersion(j, net, tip)
 	if auxpow {

@@ -178,6 +178,7 @@ func buildAuxBlockTemplate(
 		}
 		txs = append(txs, tx)
 	}
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	mtp, err := medianTimePastAfterPrev(j, tip)
 	if err != nil {

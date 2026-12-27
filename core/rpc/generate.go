@@ -165,6 +165,7 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	var h80 [80]byte
 	binary.LittleEndian.PutUint32(h80[0:4], consensus.ComputeBlockVersion(j, net, tip))

@@ -39,7 +39,7 @@ func init() {
 }
 
 func isRegtestNetwork(net chain.Network) bool {
-	return net != chain.MainnetDogecoin && net != chain.RebootTestnet
+	return net == chain.Regtest
 }
 
 // SetRegtestP2MRHeight schedules P2MR on regtest at height h (the first block

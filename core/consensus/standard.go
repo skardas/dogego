@@ -223,6 +223,9 @@ func AreInputsStandard(tx *wire.Tx, view PrevOutView) error {
 		return nil
 	}
 	pol := DefaultStandardPolicy()
+	// Spending a P2MR output is judged by IsWitnessStandard (activation,
+	// annex, leaf version); the output type itself is a standard input.
+	pol.P2MR = true
 	for i := range tx.Vin {
 		prev, ok := view.Lookup(tx.Vin[i].PrevHash, tx.Vin[i].PrevIdx)
 		if !ok {

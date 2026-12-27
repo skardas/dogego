@@ -6,6 +6,7 @@
 package consensus
 
 import (
+	"dogego/consensus/p2mr"
 	"encoding/hex"
 	"slices"
 
@@ -118,6 +119,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	vtxIndex := make(map[string]int) // coinbase is 0; first selected tx is 1
 	curWeight := coinbaseTemplateWeight
 	curSigOps := coinbaseTemplateSigops
+	var curCost int64
 	intra := &blockUndoView{}
 	chainView := MultiPrevOutView{intra, fullView}
 	var selected []string
@@ -125,7 +127,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 
 	SelectMinerPackages(graph, BlockMinTxFeePerKB(), func(pkg []string) bool {
 		pkgWeight := 0
-		var pkgSigOps int64
+		var pkgSigOps, pkgCost int64
 		raws := make([][]byte, len(pkg))
 		for i, id := range pkg {
 			raw, err := pool.GetRawByTxID(id)
@@ -139,8 +141,25 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 			raws[i] = raw
 			pkgWeight += wt
 			pkgSigOps += GetTransactionSigOpCost(txs[id], chainView)
+			// DIP-P2MR shared verification budget. Witness transactions
+			// reach the pool only once P2MR is active, so the P2MR flag
+			// is assumed here.
+			if txs[id].HasWitness() {
+				spent, err := resolveSpent(txs[id], chainView)
+				if err != nil {
+					return false
+				}
+				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
+				if err != nil {
+					return false
+				}
+				pkgCost += c
+			}
 		}
 		if curWeight+pkgWeight > maxBlockWeight || curSigOps+pkgSigOps > MaxBlockSigopsCost {
+			return false
+		}
+		if curCost+pkgCost > p2mr.MaxBlockCost {
 			return false
 		}
 		for i, id := range pkg {
@@ -152,6 +171,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 		}
 		curWeight += pkgWeight
 		curSigOps += pkgSigOps
+		curCost += pkgCost
 		out.TotalWeight = curWeight
 		out.TotalSigOps = curSigOps
 		return true

@@ -6,6 +6,8 @@
 package rpc
 
 import (
+	"dogego/wire"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -42,9 +44,7 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 		return nil, -8, "getblocktemplate: Missing data String key for proposal"
 	}
 	clientRules := gbtClientRules(req)
-	if _, ok := clientRules["segwit"]; ok {
-		return nil, -8, "getblocktemplate: segwit rules are disabled on Dogecoin (matches Core IsWitnessEnabled)"
-	}
+	_, clientSegwit := clientRules["segwit"]
 
 	// BIP22 longpoll: when longpollid matches the current tip+mempool state, wait until it changes.
 	if clientLP, ok := req["longpollid"].(string); ok && strings.TrimSpace(clientLP) != "" {
@@ -64,6 +64,16 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	}
 	next := tip + 1
 	net := networkFromChainName(chainName)
+	// DIP-P2MR activates SegWit: before that height the segwit rule is
+	// refused (Core IsWitnessEnabled false); from it the client must
+	// support segwit, as in Core ("!segwit").
+	p2mrActive := consensus.P2MRActive(next, net)
+	if clientSegwit && !p2mrActive {
+		return nil, -8, "getblocktemplate: segwit rules are disabled on Dogecoin until DIP-P2MR activates (matches Core IsWitnessEnabled)"
+	}
+	if p2mrActive && !clientSegwit {
+		return nil, -8, "getblocktemplate: support for 'segwit' rule requires explicit client support (DIP-P2MR is active)"
+	}
 	prevHash := pow.BlockHashHex(h80[:])
 	mtp, err := medianTimePastAfterPrev(j, tip)
 	if err != nil {
@@ -146,6 +156,27 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	}
 	if len(vbBits.VBAvailable) > 0 {
 		out["vbavailable"] = vbBits.VBAvailable
+	}
+	if p2mrActive {
+		out["rules"] = append(append([]string(nil), vbBits.Rules...), "!segwit", "p2mr")
+		var wtxs []*wire.Tx
+		for _, t := range sel.Txs {
+			if b, err := hex.DecodeString(t.Data); err == nil {
+				if tx, err := wire.DeserializeTx(b); err == nil {
+					wtxs = append(wtxs, tx)
+				}
+			}
+		}
+		hasWitness := false
+		for _, tx := range wtxs {
+			if tx.HasWitness() {
+				hasWitness = true
+				break
+			}
+		}
+		if hasWitness {
+			out["default_witness_commitment"] = hex.EncodeToString(consensus.DefaultWitnessCommitmentScript(wtxs))
+		}
 	}
 	return out, 0, ""
 }

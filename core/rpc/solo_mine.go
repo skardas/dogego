@@ -136,6 +136,7 @@ func mineLegacyBlockInProcess(
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	var h80 [80]byte
 	binary.LittleEndian.PutUint32(h80[0:4], consensus.ComputeBlockVersion(j, net, tip))
@@ -190,6 +191,7 @@ func mineAuxPowBlockInProcess(
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	mtp, err := medianTimePastAfterPrev(j, tip)
 	if err != nil {

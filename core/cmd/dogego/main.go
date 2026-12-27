@@ -154,6 +154,7 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	netName := fs.String("network", "testnet", "testnet|mainnet|regtest")
 	dataDir := fs.String("datadir", "", "data directory (optional if dogecoinconf.json or setup wizard)")
 	p2pPort := fs.Int("port", 0, "P2P listen/advertise port (Core -port; 0 = network default 22556 mainnet, 44556 testnet, 18444 regtest)")
+	p2mrHeight := fs.Int64("p2mrheight", 0, "regtest only: first block height enforcing DIP-P2MR (SegWit + P2MR); 0 = not scheduled")
 	acceptNonStd := fs.Bool("acceptnonstdtxn", false, "relay and mine non-standard transactions (Core -acceptnonstdtxn; default true on testnet/regtest, not supported on mainnet)")
 	peer := fs.String("peer", "", "peer host:port (optional: Core-style DNS seeds then fixed seeds from chainparamsseeds.h)")
 	mode := fs.String("mode", "", "full|spv (default: full with `node`, spv with `spvnode`; dogecoinconf.json node_mode overrides when flag omitted)")
@@ -476,6 +477,16 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if visited["p2mrheight"] && *p2mrHeight != 0 {
+		if nid != chain.Regtest {
+			fmt.Fprintln(os.Stderr, "-p2mrheight is only supported on regtest (DIP-P2MR assigns no mainnet/testnet height)")
+			os.Exit(2)
+		}
+		if err := consensus.SetRegtestP2MRHeight(*p2mrHeight); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 	if visited["acceptnonstdtxn"] {
 		// Core: fRequireStandard = !GetBoolArg("-acceptnonstdtxn", !RequireStandard());
