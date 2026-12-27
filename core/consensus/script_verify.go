@@ -60,6 +60,13 @@ func VerifyScriptFlags(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags) e
 // VerifyScriptFlagsNet is VerifyScriptFlags for a given network (the P2MR
 // spend digest commits to that network's genesis hash).
 func VerifyScriptFlagsNet(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network) error {
+	return VerifyScriptFlagsEnv(tx, view, flags, net, nil)
+}
+
+// VerifyScriptFlagsEnv is VerifyScriptFlagsNet with the branch context that
+// DIP-DMB sweep checks need. A sweep checked under ScriptVerifyDMB without
+// env fails.
+func VerifyScriptFlagsEnv(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network, env *DMBEnv) error {
 	if err := CheckTransactionFlags(tx, true, flags); err != nil {
 		return err
 	}
@@ -84,6 +91,7 @@ func VerifyScriptFlagsNet(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags
 		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
 			return err
 		}
+		wctx.dmbEnv = env
 	}
 	for i := range tx.Vin {
 		pk := spent[i].PkScript

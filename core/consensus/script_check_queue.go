@@ -138,7 +138,7 @@ func (b *scriptBatch) finishIfIdle() {
 
 // enqueueTx snapshots every input script and hands the checks to the pool.
 // Lookup failures stay on the connect thread, in input order.
-func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network) error {
+func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network, env *DMBEnv) error {
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return ErrWitnessNotSupported
 	}
@@ -159,6 +159,7 @@ func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, f
 		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
 			return err
 		}
+		wctx.dmbEnv = env
 	}
 	for i := range tx.Vin {
 		pk := spent[i].PkScript

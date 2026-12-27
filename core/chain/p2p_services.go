@@ -5,6 +5,8 @@
 
 package chain
 
+import "sync/atomic"
+
 // P2P NODE_* service bits (Bitcoin Core protocol.h / BIP157).
 const (
 	ServiceNetwork        uint64 = 1 << 0 // NODE_NETWORK
@@ -13,6 +15,9 @@ const (
 	ServiceWitness        uint64 = 1 << 3 // NODE_WITNESS (advertised once DIP-P2MR is scheduled)
 	ServiceCompactFilters uint64 = 1 << 6 // NODE_COMPACT_FILTERS (BIP157)
 	ServiceNetworkLimited uint64 = 1 << 10
+	// ServiceDMB is the optional DIP-DMB relay hint (experimental bit 24; no
+	// permanent bit is assigned). It changes no consensus rule.
+	ServiceDMB uint64 = 1 << 24 // NODE_DMB
 	// ServiceDogeGoRelayCGNAT marks a public DogeGo QUIC reachability relay (rdogego).
 	ServiceDogeGoRelayCGNAT uint64 = 1 << 29 // NODE_DOGEGO_RELAY_CGNAT
 )
@@ -27,6 +32,34 @@ func IsWitnessScheduled(n Network) bool {
 	return WitnessScheduled != nil && WitnessScheduled(n)
 }
 
+// DMBScheduled reports whether DIP-DMB is scheduled on a network. The
+// consensus package installs it; nil means never.
+var DMBScheduled func(Network) bool
+
+var dmbRelay atomic.Bool
+
+func init() { dmbRelay.Store(true) }
+
+// SetDMBRelay sets -dmbrelay: false disables the NODE_DMB hint, the DMB
+// outbound peer preference and the wallet rebroadcast trigger.
+func SetDMBRelay(on bool) { dmbRelay.Store(on) }
+
+// DMBRelayEnabled reports whether this node acts as a DMB relay peer on n:
+// DMB and witness rules are scheduled and -dmbrelay is on.
+func DMBRelayEnabled(n Network) bool {
+	return dmbRelay.Load() && IsWitnessScheduled(n) && DMBScheduled != nil && DMBScheduled(n)
+}
+
+// HasDMB reports NODE_DMB on a peer version/addr.
+func HasDMB(services uint64) bool {
+	return services&ServiceDMB != 0
+}
+
+// IsDMBRelayPeer reports a peer advertising both NODE_DMB and NODE_WITNESS.
+func IsDMBRelayPeer(services uint64) bool {
+	return HasDMB(services) && HasWitness(services)
+}
+
 // HasWitness reports NODE_WITNESS on a peer version/addr.
 func HasWitness(services uint64) bool {
 	return services&ServiceWitness != 0
@@ -37,6 +70,9 @@ func EffectiveP2PServices(p Params, advertiseCompactFilters, advertiseRelayCGNAT
 	s := p.NodeNetwork
 	if IsWitnessScheduled(p.Net) {
 		s |= ServiceWitness
+	}
+	if DMBRelayEnabled(p.Net) {
+		s |= ServiceDMB
 	}
 	if advertiseCompactFilters {
 		s |= ServiceCompactFilters

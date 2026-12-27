@@ -149,7 +149,14 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 				if err != nil {
 					return false
 				}
-				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
+				// A DMB sweep is priced as one (the conservative choice when
+				// the template height is not known here); a DMS2 payload that
+				// is not a well-formed sweep stays opaque and costs nothing,
+				// as before DMB activation.
+				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR|ScriptVerifyDMB)
+				if err != nil && HasDMSReservation(txs[id], spent) {
+					c, err = TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
+				}
 				if err != nil {
 					return false
 				}

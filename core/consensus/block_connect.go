@@ -242,6 +242,11 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		}
 	}
 
+	var dmbEnv *DMBEnv
+	if flags&ScriptVerifyDMB != 0 {
+		dmbEnv = &DMBEnv{Height: height, Journal: journal}
+	}
+
 	sameBlock := make(map[[32]byte]struct{})
 	var fees, cbOut int64
 	var nTx int
@@ -264,6 +269,9 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if i == 0 || IsCoinbaseTx(tx) {
 			if i > 0 {
 				return fmt.Errorf("bad-cb-multiple")
+			}
+			if err := CheckDMBOutputs(tx, consensusWitnessFlags(height, net)); err != nil {
+				return fmt.Errorf("tx %d: %w", i, err)
 			}
 			for _, o := range tx.Vout {
 				cbOut += o.Value
@@ -300,10 +308,10 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if scriptChecks {
 			if scripts != nil {
 				// Snapshot prevout scripts before addTx. Workers never read the live view.
-				if err := scripts.enqueueTx(i, tx, view, flags, net); err != nil {
+				if err := scripts.enqueueTx(i, tx, view, flags, net, dmbEnv); err != nil {
 					return fmt.Errorf("tx %d: %w", i, err)
 				}
-			} else if err := VerifyScriptFlagsNet(tx, view, flags, net); err != nil {
+			} else if err := VerifyScriptFlagsEnv(tx, view, flags, net, dmbEnv); err != nil {
 				return fmt.Errorf("tx %d: %w", i, err)
 			}
 		}

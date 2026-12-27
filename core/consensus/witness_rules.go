@@ -174,6 +174,13 @@ func HasDMSReservation(tx *wire.Tx, spent []PrevOut) bool {
 // witness only in the reserved DMS2 framing; witnesses on other non-witness
 // inputs are rejected per input during script verification.
 func CheckWitnessContainer(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) error {
+	if flags&ScriptVerifyDMB != 0 && !IsCoinbaseTx(tx) {
+		// DIP-DMB: every P2PKH spend is a sweep; detect it from the spent
+		// outputs even when the witness is missing.
+		if _, err := checkDMBInputs(tx, spent); err != nil {
+			return err
+		}
+	}
 	if !tx.HasWitness() {
 		return nil
 	}
@@ -198,10 +205,13 @@ type witnessTxContext struct {
 	p2pkhOnly bool
 	cache     *p2mr.SigHashCache
 	genesis   [32]byte
+	net       chain.Network
+	// dmbEnv is the branch context for DIP-DMB sweep checks.
+	dmbEnv *DMBEnv
 }
 
 func newWitnessTxContext(tx *wire.Tx, spent []PrevOut, net chain.Network) (*witnessTxContext, error) {
-	w := &witnessTxContext{spent: spent, p2pkhOnly: allSpentP2PKH(spent), genesis: GenesisWire(net)}
+	w := &witnessTxContext{spent: spent, p2pkhOnly: allSpentP2PKH(spent), genesis: GenesisWire(net), net: net}
 	needCache := false
 	for _, p := range spent {
 		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok {
@@ -263,6 +273,15 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 	if len(in.Witness) != 0 && !(w.p2pkhOnly && idx == 0) {
 		return ErrUnexpectedWitness
 	}
+	if flags&ScriptVerifyDMB != 0 && w.p2pkhOnly {
+		// DIP-DMB sweep: input zero carries the proof, record, joint and
+		// SHRINCS checks; every input still passes the legacy P2PKH check.
+		if idx == 0 {
+			if err := verifyDMBSweep(tx, w); err != nil {
+				return err
+			}
+		}
+	}
 	return verifyInput(tx, idx, pk, flags)
 }
 
@@ -319,6 +338,10 @@ func resolveSpent(tx *wire.Tx, view PrevOutView) ([]PrevOut, error) {
 func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (int64, error) {
 	if flags&ScriptVerifyP2MR == 0 || IsCoinbaseTx(tx) {
 		return 0, nil
+	}
+	if flags&ScriptVerifyDMB != 0 && allSpentP2PKH(spent) && tx.HasWitness() {
+		// DIP-DMB sweep: Q on input zero plus joint and legacy hashing.
+		return dmbSweepCost(tx)
 	}
 	var total int64
 	for i := range tx.Vin {
@@ -445,6 +468,9 @@ func CheckBlockWitness(txs []*wire.Tx, height int64, net chain.Network) error {
 // consensusWitnessFlags returns ScriptVerifyP2MR when witness data is valid
 // at height, for checks that run even when script execution is skipped.
 func consensusWitnessFlags(height int64, net chain.Network) ScriptVerifyFlags {
+	if DMBActive(height, net) {
+		return ScriptVerifyWitness | ScriptVerifyP2MR | ScriptVerifyDMB
+	}
 	if P2MRActive(height, net) {
 		return ScriptVerifyWitness | ScriptVerifyP2MR
 	}

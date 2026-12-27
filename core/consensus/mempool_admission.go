@@ -142,6 +142,11 @@ func (a MempoolAdmission) standardPolicy() StandardPolicy {
 	if P2MRActive(a.nextBlockHeight(), a.Net) {
 		pol.P2MR = true
 	}
+	if DMBActive(a.nextBlockHeight(), a.Net) {
+		// DIP-DMB: a verified sweep is standard once DMB applies to the
+		// next block; before that the reserved witness stays nonstandard.
+		pol.AllowDMSReservation = true
+	}
 	return pol
 }
 
