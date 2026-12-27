@@ -118,6 +118,10 @@ func buildUnsignedTxFromRPC(chainName string, rawInputs []json.RawMessage, rawOu
 			return nil, -8, "amount must be positive"
 		}
 		if wpk, werr := chain.P2MRScriptFromAddress(p.Net, key); werr == nil {
+			// Before activation a v2 output is anyone-can-spend.
+			if consensus.P2MRActivationHeight(p.Net) == consensus.NoActivationHeight {
+				return nil, -8, "P2MR outputs are not enabled on this network: " + key
+			}
 			tx.Vout = append(tx.Vout, wire.TxOut{Value: v, PkScript: wpk})
 			continue
 		}

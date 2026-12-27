@@ -86,6 +86,11 @@ func execGetNewP2MRAddress(chainName string, paths *DataPaths, params []json.Raw
 	if err != nil {
 		return nil, -8, err.Error()
 	}
+	if consensus.P2MRActivationHeight(net) == consensus.NoActivationHeight {
+		// An address for an unactivated program would receive coins that
+		// anyone can spend.
+		return nil, -8, "getnewp2mraddress: P2MR is not scheduled on this network"
+	}
 	policy := "D"
 	stateful := false
 	label := ""
