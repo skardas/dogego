@@ -6,6 +6,7 @@
 package consensus
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -45,20 +46,22 @@ func BuildRelaxedLegacyBlockPayload(prevHeader80 []byte, height int64, net chain
 		blockTime = binary.LittleEndian.Uint32(prevHeader80[68:72]) + 1
 	}
 	binary.LittleEndian.PutUint32(h80[68:72], blockTime)
-	bits := pow.DogePowLimitCompact()
+	bits := pow.PowLimitCompactFor(net)
 	binary.LittleEndian.PutUint32(h80[72:76], bits)
 	binary.LittleEndian.PutUint32(h80[76:80], 0)
-	var buf []byte
-	buf = append(buf, h80[:]...)
-	buf = append(buf, byte(len(txs)))
+	var bb bytes.Buffer
+	_, _ = bb.Write(h80[:])
+	if err := wire.WriteCompactSize(&bb, uint64(len(txs))); err != nil {
+		return "", nil, err
+	}
 	for _, tx := range txs {
 		raw, err := tx.Serialize()
 		if err != nil {
 			return "", nil, err
 		}
-		buf = append(buf, raw...)
+		_, _ = bb.Write(raw)
 	}
-	return pow.BlockHashHex(h80[:]), buf, nil
+	return pow.BlockHashHex(h80[:]), bb.Bytes(), nil
 }
 
 // AttachSubmitBlockPrep builds a submitblock payload for templates whose prep tx cannot enter mempool (P2PK funding).

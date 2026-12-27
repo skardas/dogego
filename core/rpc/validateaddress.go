@@ -21,6 +21,8 @@ func networkFromRPCChainName(chainName string) (chain.Network, error) {
 		return chain.RebootTestnet, nil
 	case "main", "mainnet":
 		return chain.MainnetDogecoin, nil
+	case "regtest":
+		return chain.Regtest, nil
 	default:
 		return 0, fmt.Errorf("unknown chain %q", chainName)
 	}

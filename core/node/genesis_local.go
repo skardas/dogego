@@ -79,6 +79,8 @@ func networkLabel(net chain.Network) string {
 		return "mainnet"
 	case chain.RebootTestnet:
 		return "testnet"
+	case chain.Regtest:
+		return "regtest"
 	default:
 		return fmt.Sprintf("net=%d", net)
 	}

@@ -137,7 +137,7 @@ func buildAuxBlockTemplate(
 	tipHashHex := pow.BlockHashHex(h80)
 	globalAuxCache.onTipChange(tipHashHex)
 	next := tip + 1
-	net, _ := chain.ParseNetwork(chainName)
+	net := networkFromChainName(chainName)
 	dc := consensus.LookupConsensus(net, next)
 	if dc.AllowLegacyBlocks {
 		return nil, -1, "createauxblock: merge-mining is not yet active at the next block height"
@@ -188,7 +188,10 @@ func buildAuxBlockTemplate(
 	if err != nil {
 		return nil, -1, "createauxblock: next bits: " + err.Error()
 	}
-	ver := consensus.ComputeBlockVersion(j, net, tip)
+	// Core AuxpowMiner sets VERSION_AUXPOW on the template before hashing it.
+	// Mainnet/testnet already carry it at auxpow heights; regtest's
+	// CreateNewBlock version (0x00620004) does not.
+	ver := consensus.ComputeBlockVersion(j, net, tip) | versionAuxpowFlag
 	var hdr primitivesBlockHeader
 	hdr.Version = int32(ver)
 	tipHashLE := pow.BlockHashLE(h80)

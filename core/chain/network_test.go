@@ -16,6 +16,7 @@ func TestParseNetwork(t *testing.T) {
 		{"reboottestnet", RebootTestnet},
 		{"mainnet", MainnetDogecoin},
 		{"main", MainnetDogecoin},
+		{"regtest", Regtest},
 	} {
 		got, err := ParseNetwork(tc.in)
 		if err != nil {
@@ -27,5 +28,51 @@ func TestParseNetwork(t *testing.T) {
 	}
 	if _, err := ParseNetwork("bogus"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestRegtestNetworkNames(t *testing.T) {
+	if MainnetDogecoin != 1 || RebootTestnet != 0 || Regtest != 2 {
+		t.Fatalf("network enum values changed")
+	}
+	if Regtest.Slug() != "regtest" || Regtest.RPCChainName() != "regtest" {
+		t.Fatalf("regtest names %q %q", Regtest.Slug(), Regtest.RPCChainName())
+	}
+	if MainnetDogecoin.RPCChainName() != "main" || RebootTestnet.RPCChainName() != "test" {
+		t.Fatalf("main/test rpc names changed")
+	}
+	if d, err := ChainDataDirName(Regtest); err != nil || d != "regtest" {
+		t.Fatalf("regtest datadir %q %v", d, err)
+	}
+	if cps := HeaderCheckpointsFor(Regtest); len(cps) != 1 || cps[0].Height != 0 {
+		t.Fatalf("regtest checkpoints %v", cps)
+	}
+	if MinimumChainWork(Regtest) != nil {
+		t.Fatalf("regtest minimum chain work must be zero")
+	}
+}
+
+func TestAcceptNonStdTxn(t *testing.T) {
+	defer ResetAcceptNonStdTxn()
+	if err := SetAcceptNonStdTxn(MainnetDogecoin, true); err == nil {
+		t.Fatal("mainnet accepted -acceptnonstdtxn=1")
+	}
+	if !MainnetDogecoin.RequireStandard() {
+		t.Fatal("mainnet relaxed")
+	}
+	if Regtest.RequireStandard() || RebootTestnet.RequireStandard() {
+		t.Fatal("regtest/testnet must default to fRequireStandard=false")
+	}
+	if err := SetAcceptNonStdTxn(Regtest, false); err != nil {
+		t.Fatal(err)
+	}
+	if !Regtest.RequireStandard() {
+		t.Fatal("-acceptnonstdtxn=0 not applied")
+	}
+	if err := SetAcceptNonStdTxn(Regtest, true); err != nil {
+		t.Fatal(err)
+	}
+	if Regtest.RequireStandard() || !MainnetDogecoin.RequireStandard() {
+		t.Fatal("-acceptnonstdtxn=1 wrong")
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"dogego/chain"
 	"dogego/consensus"
 	"dogego/mempool"
 	"dogego/pow"
@@ -64,7 +63,7 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 		return nil, -1, "getblocktemplate: " + err.Error()
 	}
 	next := tip + 1
-	net, _ := chain.ParseNetwork(chainName)
+	net := networkFromChainName(chainName)
 	prevHash := pow.BlockHashHex(h80[:])
 	mtp, err := medianTimePastAfterPrev(j, tip)
 	if err != nil {

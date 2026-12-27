@@ -5,6 +5,7 @@
 # make package  build installers for this OS into dist/<platform>/ (see docs/PACKAGING.md)
 # make release  clean dist/, package, then write checksums.txt and manifest.json
 # make clean    remove dist/
+# make regtest  run the process-based regtest functional tests (core/regtest, build tag regtest)
 #
 # Installers need the native OS: Inno Setup on Windows, hdiutil/iconutil on macOS,
 # nfpm (and optionally appimagetool) on Linux. Official CGO (Raccoon-G) release
@@ -23,7 +24,13 @@ EXE     = dogego-$(GOOS)-$(GOARCH)
 LDFLAGS = -s -w
 endif
 
-.PHONY: build package release clean version
+.PHONY: build package release clean version regtest
+
+# REGTEST_RUN selects tests (go test -run), e.g. make regtest REGTEST_RUN=Reorg
+REGTEST_RUN ?= .
+
+regtest:
+	go test -tags regtest ./regtest/ -count=1 -v -timeout 20m -run '$(REGTEST_RUN)'
 
 version:
 	@$(PKGTOOL) version

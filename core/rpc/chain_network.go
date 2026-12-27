@@ -7,10 +7,15 @@ package rpc
 
 import "dogego/chain"
 
+// networkFromChainName maps an RPC chain name ("main", "test", "regtest" or
+// a CLI slug) to its network. Unknown names keep the historical testnet
+// fallback; regtest is always recognised explicitly.
 func networkFromChainName(chainName string) chain.Network {
-	n, err := chain.ParseNetwork(chainName)
-	if err != nil {
-		return chain.RebootTestnet
+	if n, err := networkFromRPCChainName(chainName); err == nil {
+		return n
 	}
-	return n
+	if n, err := chain.ParseNetwork(chainName); err == nil {
+		return n
+	}
+	return chain.RebootTestnet
 }

@@ -14,6 +14,9 @@ func DefaultRPCListenAddr(network string) string {
 	switch strings.ToLower(strings.TrimSpace(network)) {
 	case "testnet", "reboottestnet":
 		return "127.0.0.1:44555"
+	case "regtest":
+		// Core CBaseRegTestParams nRPCPort 18332.
+		return "127.0.0.1:18332"
 	default:
 		return "127.0.0.1:22555"
 	}
@@ -24,6 +27,8 @@ func DefaultP2PPort(network string) int {
 	switch strings.ToLower(strings.TrimSpace(network)) {
 	case "testnet", "reboottestnet":
 		return 44556
+	case "regtest":
+		return 18444
 	default:
 		return 22556
 	}
@@ -53,6 +58,10 @@ func NormalizeRPCListenAddr(network, addr string) string {
 	}
 	want := DefaultRPCListenAddr(network)
 	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "regtest":
+		// Regtest listeners are always explicit (tests pick free ports); never
+		// rewrite them to another network's default.
+		return strings.TrimSpace(addr)
 	case "testnet", "reboottestnet":
 		switch a {
 		case "127.0.0.1:22555", "127.0.0.1:22557":

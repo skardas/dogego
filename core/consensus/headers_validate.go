@@ -44,6 +44,8 @@ func networkLabel(net chain.Network) string {
 		return "mainnet"
 	case chain.RebootTestnet:
 		return "testnet"
+	case chain.Regtest:
+		return "regtest"
 	default:
 		return fmt.Sprintf("network(%d)", int(net))
 	}
@@ -130,7 +132,7 @@ func validateHeadersFrom(j *store.HeaderJournal, p chain.Params, decoded []wire.
 			bits := binary.LittleEndian.Uint32(h80[72:76])
 			if !p.RelaxedPoW {
 				ph := pow.ScryptHashLE(h80)
-				if err := pow.CheckProofOfWorkLE(ph, bits, PowLimitHex); err != nil {
+				if err := pow.CheckProofOfWorkLE(ph, bits, dc.PowLimit()); err != nil {
 					return fmt.Errorf("header %d pow: %w", i, err)
 				}
 			}
@@ -191,11 +193,11 @@ func checkAuxPow(child80 []byte, a *wire.AuxPow, dc DogeConsensus) error {
 	// Core CAuxPow::check does not require the parent header to clear VERSION_AUXPOW.
 	// Mainnet has valid merge-mined parents with that bit set (e.g. height 2579219).
 	var zero32 [32]byte
-	if bytes.Equal(a.ParentHeader80[4:36], zero32[:]) {
+	if !dc.CoreAuxpowParentRules && bytes.Equal(a.ParentHeader80[4:36], zero32[:]) {
 		return fmt.Errorf("aux parent has zero prev block hash")
 	}
 	parentTime := binary.LittleEndian.Uint32(a.ParentHeader80[68:72])
-	if parentTime == 0 {
+	if !dc.CoreAuxpowParentRules && parentTime == 0 {
 		return fmt.Errorf("aux parent has zero timestamp")
 	}
 	// Core CAuxPow::check does not compare parent nTime to the child header (mainnet has
@@ -240,7 +242,7 @@ func checkAuxPow(child80 []byte, a *wire.AuxPow, dc DogeConsensus) error {
 		return fmt.Errorf("aux child has zero nBits")
 	}
 	parentBits := binary.LittleEndian.Uint32(a.ParentHeader80[72:76])
-	if parentBits == 0 {
+	if !dc.CoreAuxpowParentRules && parentBits == 0 {
 		return fmt.Errorf("aux parent has zero nBits")
 	}
 	if bytes.Equal(a.ParentHeader80[36:68], zero32[:]) {
@@ -306,7 +308,7 @@ func checkAuxPow(child80 []byte, a *wire.AuxPow, dc DogeConsensus) error {
 	}
 	// Core CheckAuxPowProofOfWork: parent scrypt hash must meet the child header nBits target.
 	parentPow := pow.ScryptHashLE(a.ParentHeader80[:])
-	if err := pow.CheckProofOfWorkLE(parentPow, childBits, PowLimitHex); err != nil {
+	if err := pow.CheckProofOfWorkLE(parentPow, childBits, dc.PowLimit()); err != nil {
 		return fmt.Errorf("aux parent pow: %w", err)
 	}
 	return nil

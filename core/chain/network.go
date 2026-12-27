@@ -16,7 +16,34 @@ func ParseNetwork(s string) (Network, error) {
 		return RebootTestnet, nil
 	case "mainnet", "main":
 		return MainnetDogecoin, nil
+	case "regtest":
+		return Regtest, nil
 	default:
-		return 0, fmt.Errorf("unknown network %q (use testnet|mainnet)", s)
+		return 0, fmt.Errorf("unknown network %q (use testnet|mainnet|regtest)", s)
+	}
+}
+
+// Slug is the CLI / datadir name for n: "mainnet", "testnet" or "regtest".
+func (n Network) Slug() string {
+	switch n {
+	case MainnetDogecoin:
+		return "mainnet"
+	case Regtest:
+		return "regtest"
+	default:
+		return "testnet"
+	}
+}
+
+// RPCChainName is the BIP70-style chain name reported by getblockchaininfo
+// and getmininginfo (Core strNetworkID: "main", "test", "regtest").
+func (n Network) RPCChainName() string {
+	switch n {
+	case MainnetDogecoin:
+		return "main"
+	case Regtest:
+		return "regtest"
+	default:
+		return "test"
 	}
 }
