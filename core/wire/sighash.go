@@ -33,7 +33,7 @@ func CalcSignatureHashLegacy(subScript []byte, hashType uint32, tx *Tx, idx int)
 	// Witness stacks are not part of the legacy digest (Core SignatureHash
 	// for SigVersion BASE serializes inputs without witness). Legacy inputs
 	// of a DIP-P2MR transaction, and the P2PKH inputs of a transaction with
-	// the reserved DMS2 witness, are signed and verified this way.
+	// the reserved PMKB witness, are signed and verified this way.
 
 	ht := hashType
 	if ht&sigHashMask == SigHashSingle && idx >= len(tx.Vout) {
