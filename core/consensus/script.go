@@ -66,7 +66,13 @@ func checkMempoolTx(tx *wire.Tx, adm MempoolAdmission, verifyScript bool) error 
 	if err := CheckTransactionFlags(tx, true, consensusWitnessFlags(adm.nextBlockHeight(), adm.Net)); err != nil {
 		return err
 	}
+	if err := adm.CheckPMKBInputs(tx); err != nil {
+		return err
+	}
 	if err := adm.CheckStandard(tx); err != nil {
+		return err
+	}
+	if err := adm.CheckOlderRecordPreference(tx); err != nil {
 		return err
 	}
 	if err := adm.CheckSpendConflicts(tx); err != nil {
@@ -133,7 +139,7 @@ func checkMempoolTx(tx *wire.Tx, adm MempoolAdmission, verifyScript bool) error 
 			spendHeight = tip + 1
 		}
 	}
-	return VerifyScriptFlagsNet(tx, adm.View, ScriptFlagsForMempool(spendHeight, adm.Net, adm.Journal), adm.Net)
+	return VerifyScriptFlagsEnv(tx, adm.View, ScriptFlagsForMempool(spendHeight, adm.Net, adm.Journal), adm.Net, &PMKBEnv{Height: spendHeight, Journal: adm.Journal})
 }
 
 // CheckFinal rejects transactions not final for the next block (Core CheckFinalTx / non-final).

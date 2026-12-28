@@ -5,6 +5,8 @@
 
 package chain
 
+import "sync/atomic"
+
 // P2P NODE_* service bits (Bitcoin Core protocol.h / BIP157).
 const (
 	ServiceNetwork        uint64 = 1 << 0 // NODE_NETWORK
@@ -13,6 +15,9 @@ const (
 	ServiceWitness        uint64 = 1 << 3 // NODE_WITNESS (advertised once DIP-P2MR is scheduled)
 	ServiceCompactFilters uint64 = 1 << 6 // NODE_COMPACT_FILTERS (BIP157)
 	ServiceNetworkLimited uint64 = 1 << 10
+	// ServicePMKB is the optional DIP-PMKB relay hint (experimental bit 24; no
+	// permanent bit is assigned). It changes no consensus rule.
+	ServicePMKB uint64 = 1 << 24 // NODE_PMKB
 	// ServiceDogeGoRelayCGNAT marks a public DogeGo QUIC reachability relay (rdogego).
 	ServiceDogeGoRelayCGNAT uint64 = 1 << 29 // NODE_DOGEGO_RELAY_CGNAT
 )
@@ -27,6 +32,34 @@ func IsWitnessScheduled(n Network) bool {
 	return WitnessScheduled != nil && WitnessScheduled(n)
 }
 
+// PMKBScheduled reports whether DIP-PMKB is scheduled on a network. The
+// consensus package installs it; nil means never.
+var PMKBScheduled func(Network) bool
+
+var pmkbRelay atomic.Bool
+
+func init() { pmkbRelay.Store(true) }
+
+// SetPMKBRelay sets -pmkbrelay: false disables the NODE_PMKB hint, the PMKB
+// outbound peer preference and the wallet rebroadcast trigger.
+func SetPMKBRelay(on bool) { pmkbRelay.Store(on) }
+
+// PMKBRelayEnabled reports whether this node acts as a PMKB relay peer on n:
+// PMKB and witness rules are scheduled and -pmkbrelay is on.
+func PMKBRelayEnabled(n Network) bool {
+	return pmkbRelay.Load() && IsWitnessScheduled(n) && PMKBScheduled != nil && PMKBScheduled(n)
+}
+
+// HasPMKB reports NODE_PMKB on a peer version/addr.
+func HasPMKB(services uint64) bool {
+	return services&ServicePMKB != 0
+}
+
+// IsPMKBRelayPeer reports a peer advertising both NODE_PMKB and NODE_WITNESS.
+func IsPMKBRelayPeer(services uint64) bool {
+	return HasPMKB(services) && HasWitness(services)
+}
+
 // HasWitness reports NODE_WITNESS on a peer version/addr.
 func HasWitness(services uint64) bool {
 	return services&ServiceWitness != 0
@@ -37,6 +70,9 @@ func EffectiveP2PServices(p Params, advertiseCompactFilters, advertiseRelayCGNAT
 	s := p.NodeNetwork
 	if IsWitnessScheduled(p.Net) {
 		s |= ServiceWitness
+	}
+	if PMKBRelayEnabled(p.Net) {
+		s |= ServicePMKB
 	}
 	if advertiseCompactFilters {
 		s |= ServiceCompactFilters

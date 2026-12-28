@@ -1,0 +1,7 @@
+Test vectors copied verbatim from https://github.com/bitcoin/bips
+commit 79c931ea252c154f3afee2e2ca2c174f329e97cc (2026-12-22)
+
+bip340_test_vectors.csv  <- bip-0340/test-vectors.csv
+*.json                   <- bip-0327/vectors/*.json
+
+Do not edit these files; refresh them from upstream instead.

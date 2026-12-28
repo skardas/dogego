@@ -8,6 +8,7 @@ package consensus
 import (
 	"reflect"
 
+	"dogego/pow"
 	"dogego/store"
 	"dogego/wire"
 )
@@ -26,6 +27,29 @@ type RawBlockGetter interface {
 type ChainPrevOutView struct {
 	Index TxIndexer
 	Raw   RawBlockGetter
+	// Headers, when set, maps the confirming block to its height on the
+	// header chain, so resolved prevouts carry Height and Coinbase like a
+	// UTXO entry. Without it Height is 0 (unknown).
+	Headers HeaderChain
+}
+
+func (v *ChainPrevOutView) annotate(p PrevOut, blockHashLE [32]byte, pos uint32) PrevOut {
+	if v.Headers == nil || isNilIface(v.Headers) {
+		return p
+	}
+	// HeightByDisplayHash falls back to the whole-chain index: PMKB coins are
+	// dormant, usually far older than the recent hash cache covers.
+	h, err := v.Headers.HeightByDisplayHash(txidDisplayFromLE(blockHashLE))
+	if err != nil || h < 0 {
+		return p
+	}
+	// The block must be the header chain's block at that height.
+	if h80, err := v.Headers.ReadHeaderAt(h); err != nil || len(h80) != 80 || pow.BlockHashLE(h80) != blockHashLE {
+		return p
+	}
+	p.Height = h
+	p.Coinbase = pos == 0
+	return p
 }
 
 // Lookup implements PrevOutView.
@@ -35,14 +59,22 @@ func (v *ChainPrevOutView) Lookup(prevHash [32]byte, idx uint32) (PrevOut, bool)
 	}
 	txid := txidDisplayFromLE(prevHash)
 	var tx *wire.Tx
+	var blockHash [32]byte
+	var pos uint32
 	if stx, ok := v.Index.(*store.TxIndex); ok {
 		var err error
 		tx, err = store.LoadIndexedTx(stx, v.Raw, txid)
 		if err != nil {
 			return PrevOut{}, false
 		}
+		if v.Headers != nil {
+			if hit, err := stx.LookupHit(txid); err == nil {
+				blockHash, pos = hit.BlockHashLE, hit.TxIndex
+			}
+		}
 	} else {
-		blockHash, pos, err := v.Index.Lookup(txid)
+		var err error
+		blockHash, pos, err = v.Index.Lookup(txid)
 		if err != nil {
 			return PrevOut{}, false
 		}
@@ -59,7 +91,25 @@ func (v *ChainPrevOutView) Lookup(prevHash [32]byte, idx uint32) (PrevOut, bool)
 		return PrevOut{}, false
 	}
 	o := tx.Vout[idx]
-	return PrevOut{Value: o.Value, PkScript: append([]byte(nil), o.PkScript...)}, true
+	p := PrevOut{Value: o.Value, PkScript: append([]byte(nil), o.PkScript...)}
+	if blockHash != ([32]byte{}) {
+		p = v.annotate(p, blockHash, pos)
+	}
+	return p, true
+}
+
+// UnspentHeight reports the confirmation height of an output found through
+// the tx index when Headers is set (sequence locks need it for coins that
+// are no longer in the UTXO set, e.g. when re-validating stored blocks).
+func (v *ChainPrevOutView) UnspentHeight(prevHash [32]byte, idx uint32) (int64, bool) {
+	if v == nil || v.Headers == nil || isNilIface(v.Headers) {
+		return 0, false
+	}
+	p, ok := v.Lookup(prevHash, idx)
+	if !ok || p.Height <= 0 {
+		return 0, false
+	}
+	return p.Height, true
 }
 
 // MultiPrevOutView tries each view in order (mempool before chain is typical for admission).
@@ -111,6 +161,22 @@ func ConnectBlockPrevOutView(index TxIndexer, raw RawBlockGetter, utxo UtxoOutpo
 		return nil
 	}
 	return UtxoPrevOutView{Source: utxo}
+}
+
+// ConnectBlockPrevOutViewHeaders is ConnectBlockPrevOutView whose tx-index
+// fallback reports confirmation heights from headers.
+func ConnectBlockPrevOutViewHeaders(index TxIndexer, raw RawBlockGetter, utxo UtxoOutpointSource, headers HeaderChain) PrevOutView {
+	var views MultiPrevOutView
+	if utxo != nil {
+		views = append(views, UtxoPrevOutView{Source: utxo})
+	}
+	if index != nil && raw != nil {
+		views = append(views, &ChainPrevOutView{Index: index, Raw: raw, Headers: headers})
+	}
+	if len(views) == 0 {
+		return nil
+	}
+	return views
 }
 
 func admissionPrevOutView(pool MempoolPool, utxo PrevOutView, index TxIndexer, raw RawBlockGetter) PrevOutView {

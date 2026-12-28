@@ -640,7 +640,6 @@ func TestP2MREdgeRPC(t *testing.T) {
 
 	// prevtxs contradicting the UTXO set (wrong amount) on a stateful key.
 	t.Run("prevtxs wrong amount", func(t *testing.T) {
-		t.Skip("BUG: signp2mrtransaction lets prevtxs override a known UTXO's amount and signs, burning a stateful SHRINCS position on a tx that can never be valid (rpc/p2mr_wallet.go:202-206 prefer prevtxs over paths.Utxo)")
 		before := positions()
 		tx, err := UnsignedTx([]Prev{prevOf(fund, 0)}, pay)
 		if err != nil {

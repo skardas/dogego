@@ -176,7 +176,6 @@ func TestP2MRRPCSignNegatives(t *testing.T) {
 	}
 
 	t.Run("prevtxs amount above MaxMoney", func(t *testing.T) {
-		t.Skip("BUG: signp2mrtransaction accepts a prevtxs amount above MaxMoney and burns a stateful position on a tx that can never be valid (no MoneyRange check in outputAmountKoinu, rpc/rawtx_build.go:203; used at rpc/p2mr_wallet.go:190)")
 		res, code, _ := execSignP2MRTransaction("regtest", paths, p2mrRPCParams(t, unsigned, []any{p2mrRPCPrev(prev, spk, 1e12)}))
 		if code == 0 {
 			t.Fatalf("amount 1e12 DOGE accepted: %v", res)
@@ -436,5 +435,20 @@ func TestP2MRRPCCreateRawTransactionP2MROutput(t *testing.T) {
 	main, _ := chain.EncodeSegWitAddress(chain.Bech32HRP(chain.MainnetDogecoin), 2, bytes.Repeat([]byte{7}, 32))
 	if _, code, _ := buildUnsignedTxFromRPC("regtest", in, map[string]json.RawMessage{main: json.RawMessage("1")}, 0, 1, nil); code == 0 {
 		t.Fatal("mainnet P2MR address accepted on regtest")
+	}
+}
+
+func TestP2MRStatelessOverride(t *testing.T) {
+	p2mrRPCSchedule(t, p2mrRPCTestH)
+	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	spk := p2mrRPCNewKey(t, paths, "B", true)
+	before := fmt.Sprint(p2mrRPCNextPositions(t, paths))
+	prev := [32]byte{1}
+	res, code, msg := execSignP2MRTransaction("regtest", paths, p2mrRPCParams(t, p2mrRPCUnsigned(t, prev), []any{p2mrRPCPrev(prev, spk, 10)}, map[string]any{"stateless": true}))
+	if code != 0 || res.(map[string]any)["complete"] != true {
+		t.Fatalf("stateless signing failed: %s", msg)
+	}
+	if fmt.Sprint(p2mrRPCNextPositions(t, paths)) != before {
+		t.Fatal("consumed a position")
 	}
 }

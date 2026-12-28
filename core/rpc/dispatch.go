@@ -221,6 +221,11 @@ func SupportedMethods() []string {
 		"listp2mraddresses",
 		"signp2mrtransaction",
 		"getp2mrinfo",
+		"createpmkbrecord",
+		"getpmkbproof",
+		"createpmkbsweep",
+		"listpmkbrecords",
+		"getpmkbinfo",
 		"verifychain",
 		"verifymessage",
 		"descriptorprocesspsbt",
@@ -564,6 +569,28 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		return out
 	case "getp2mrinfo":
 		res, code, msg := execGetP2MRInfo(chainName, j)
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "createpmkbrecord", "getpmkbproof", "createpmkbsweep", "listpmkbrecords", "getpmkbinfo":
+		var res interface{}
+		var code int
+		var msg string
+		switch method {
+		case "createpmkbrecord":
+			res, code, msg = execCreatePMKBRecord(chainName, paths, j, params)
+		case "getpmkbproof":
+			res, code, msg = execGetPMKBProof(chainName, paths, txIndex, raw, j, params)
+		case "createpmkbsweep":
+			res, code, msg = execCreatePMKBSweep(chainName, paths, j, params)
+		case "listpmkbrecords":
+			res, code, msg = execListPMKBRecords(paths)
+		default:
+			res, code, msg = execGetPMKBInfo(chainName, j)
+		}
 		if code != 0 {
 			setErr(code, msg)
 			return out

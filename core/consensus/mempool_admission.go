@@ -145,6 +145,11 @@ func (a MempoolAdmission) standardPolicy() StandardPolicy {
 	if P2MRActive(a.nextBlockHeight(), a.Net) {
 		pol.P2MR = true
 	}
+	if PMKBActive(a.nextBlockHeight(), a.Net) {
+		// DIP-PMKB: a verified sweep is standard once PMKB applies to the
+		// next block; before that the reserved witness stays nonstandard.
+		pol.AllowPMKBReservation = true
+	}
 	return pol
 }
 

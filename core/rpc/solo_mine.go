@@ -75,7 +75,7 @@ func MineAndSubmitSoloBlock(
 		// Trivial regtest PoW: assemble like Core regtest generate (the
 		// main/test scrypt search uses the main/test pow limit).
 		info = mining.DeviceInfo{Backend: "cpu", Name: "regtest"}
-		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, !dc.AllowLegacyBlocks)
+		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, consensus.P2PKHPkScript(h160), maxTries, !dc.AllowLegacyBlocks)
 	} else if dc.AllowLegacyBlocks {
 		display, payload, info, err = mineLegacyBlockInProcess(hj, raw, paths, pool, txIndex, p, net, h160, ctx, opts.PreferGPU, maxTries)
 	} else {
@@ -131,7 +131,7 @@ func mineLegacyBlockInProcess(
 	copy(tipHdr[:], h80tip)
 	prevLE := pow.BlockHashLE(tipHdr[:])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, j, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
@@ -186,7 +186,7 @@ func mineAuxPowBlockInProcess(
 	pkScript := consensus.P2PKHPkScript(h160)
 	prevLE := pow.BlockHashLE(h80tip)
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, j, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)

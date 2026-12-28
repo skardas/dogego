@@ -159,6 +159,9 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	dataDir := fs.String("datadir", "", "data directory (optional if dogecoinconf.json or setup wizard)")
 	p2pPort := fs.Int("port", 0, "P2P listen/advertise port (Core -port; 0 = network default 22556 mainnet, 44556 testnet, 18444 regtest)")
 	p2mrHeight := fs.Int64("p2mrheight", 0, "regtest only: first block height enforcing DIP-P2MR (SegWit + P2MR); 0 = not scheduled")
+	pmkbHeight := fs.Int64("pmkbheight", 0, "regtest only: first block height enforcing DIP-PMKB (must be above -p2mrheight); 0 = not scheduled")
+	walletBroadcast := fs.Bool("walletbroadcast", true, "announce wallet transactions to peers, including pending PMKB sweeps to new PMKB relay peers")
+	pmkbRelay := fs.Bool("pmkbrelay", true, "advertise NODE_PMKB, prefer one PMKB relay outbound peer and let the wallet rebroadcast sweeps to new PMKB peers (DIP-PMKB; no consensus effect)")
 	acceptNonStd := fs.Bool("acceptnonstdtxn", false, "relay and mine non-standard transactions (Core -acceptnonstdtxn; default true on testnet/regtest, not supported on mainnet)")
 	peer := fs.String("peer", "", "peer host:port (optional: Core-style DNS seeds then fixed seeds from chainparamsseeds.h)")
 	mode := fs.String("mode", "", "full|spv (default: full with `node`, spv with `spvnode`; dogecoinconf.json node_mode overrides when flag omitted)")
@@ -493,6 +496,18 @@ func runNodeMode(args []string, defaultNodeMode string) {
 			os.Exit(2)
 		}
 	}
+	if visited["pmkbheight"] && *pmkbHeight != 0 {
+		if nid != chain.Regtest {
+			fmt.Fprintln(os.Stderr, "-pmkbheight is only supported on regtest (DIP-PMKB assigns no mainnet/testnet height)")
+			os.Exit(2)
+		}
+		if err := consensus.SetRegtestPMKBHeight(*pmkbHeight); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	chain.SetPMKBRelay(*pmkbRelay)
+	node.SetWalletBroadcast(*walletBroadcast)
 	if visited["acceptnonstdtxn"] {
 		// Core: fRequireStandard = !GetBoolArg("-acceptnonstdtxn", !RequireStandard());
 		// a chain that requires standardness (mainnet) cannot be relaxed.

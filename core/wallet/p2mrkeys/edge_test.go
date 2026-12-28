@@ -257,7 +257,6 @@ func TestRepeatedSameDigest(t *testing.T) {
 // safety) requires signers to prevent reuse across backups: the reopened
 // store must refuse stateful signing or skip past the used positions.
 func TestRollbackRefused(t *testing.T) {
-	t.Skip("BUG: Open trusts an older p2mr_wallet.json; a restored backup re-issues used stateful positions (store.go:82-94 loads Next from disk unchecked; store.go:298 starts the signer there)")
 	dir := t.TempDir()
 	s, root := newStateful(t, dir)
 	path := filepath.Join(dir, FileName)
@@ -293,7 +292,6 @@ func TestRollbackRefused(t *testing.T) {
 // independent stateful signers (which would both start at the same
 // position).
 func TestAliasedDataDirsShareSigner(t *testing.T) {
-	t.Skip("BUG: Open keys its cache on filepath.Join(dir) without Abs/EvalSymlinks; aliased paths give independent Stores that reuse positions (store.go:75-78)")
 	base := t.TempDir()
 	real := filepath.Join(base, "data")
 	if err := os.Mkdir(real, 0o700); err != nil {
@@ -335,5 +333,32 @@ func TestAliasedDataDirsShareSigner(t *testing.T) {
 			t.Fatalf("position %d used via %s and %s", ctr, prev, name)
 		}
 		used[ctr] = name
+	}
+}
+
+func TestIndependentWalletCopies(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
+	a, b := t.TempDir(), t.TempDir()
+	s, root := newStateful(t, a)
+	buf, err := os.ReadFile(filepath.Join(a, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(b, FileName), buf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = signOnce(t, s, root, [32]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = signOnce(t, other, root, [32]byte{2}); err == nil {
+		t.Fatal("reused reservation")
+	}
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
+	if _, _, err = signOnce(t, s, root, [32]byte{3}); err == nil {
+		t.Fatal("missing guard accepted")
 	}
 }

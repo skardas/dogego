@@ -65,6 +65,9 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 type TemplateTarget struct {
 	Height int64
 	Net    chain.Network
+	// Journal is the header chain the block extends; it supplies PMKB
+	// anchor roots. Without it, PMKB sweeps are left out once PMKB is active.
+	Journal HeaderChain
 }
 
 // SelectBlockTemplateTxsAt is SelectBlockTemplateTxs for a block at t.Height:
@@ -86,6 +89,28 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 	}
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return false
+	}
+	if flags&ScriptVerifyPMKB != 0 {
+		// The pool may have admitted a sweep for another next block (an
+		// activation edge, a reorg not yet rechecked): check the input
+		// rules and the sweep itself (record, anchor, delay) again here.
+		sweep, err := checkPMKBInputs(tx, spent)
+		if err != nil {
+			return false
+		}
+		if sweep {
+			if t.Journal == nil || isNilIface(t.Journal) {
+				return false
+			}
+			w, err := newWitnessTxContext(tx, spent, t.Net)
+			if err != nil {
+				return false
+			}
+			w.pmkbEnv = &PMKBEnv{Height: t.Height, Journal: t.Journal}
+			if err := verifyPMKBSweep(tx, w); err != nil {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -198,7 +223,14 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 				if err != nil {
 					return false
 				}
-				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
+				// A PMKB sweep is priced as one (the conservative choice when
+				// the template height is not known here); a PMKB payload that
+				// is not a well-formed sweep stays opaque and costs nothing,
+				// as before PMKB activation.
+				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR|ScriptVerifyPMKB)
+				if err != nil && HasPMKBReservation(txs[id], spent) {
+					c, err = TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
+				}
 				if err != nil {
 					return false
 				}

@@ -242,6 +242,12 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		}
 	}
 
+	var pmkbEnv *PMKBEnv
+	if flags&ScriptVerifyPMKB != 0 {
+		h80 := hdr.EncodeWire80()
+		pmkbEnv = NewBlockPMKBEnv(height, journal, h80[:])
+	}
+
 	sameBlock := make(map[[32]byte]struct{})
 	var fees, cbOut int64
 	var nTx int
@@ -264,6 +270,9 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if i == 0 || IsCoinbaseTx(tx) {
 			if i > 0 {
 				return fmt.Errorf("bad-cb-multiple")
+			}
+			if err := CheckPMKBOutputs(tx, consensusWitnessFlags(height, net)); err != nil {
+				return fmt.Errorf("tx %d: %w", i, err)
 			}
 			for _, o := range tx.Vout {
 				cbOut += o.Value
@@ -298,12 +307,13 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
 		if scriptChecks {
+			pmkbEnv.Resolve(tx)
 			if scripts != nil {
 				// Snapshot prevout scripts before addTx. Workers never read the live view.
-				if err := scripts.enqueueTx(i, tx, view, flags, net); err != nil {
+				if err := scripts.enqueueTx(i, tx, view, flags, net, pmkbEnv); err != nil {
 					return fmt.Errorf("tx %d: %w", i, err)
 				}
-			} else if err := VerifyScriptFlagsNet(tx, view, flags, net); err != nil {
+			} else if err := VerifyScriptFlagsEnv(tx, view, flags, net, pmkbEnv); err != nil {
 				return fmt.Errorf("tx %d: %w", i, err)
 			}
 		}
@@ -319,6 +329,9 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if err := scripts.wait(); err != nil {
 			return err
 		}
+	}
+	if err := pmkbEnv.Confirm(); err != nil {
+		return err
 	}
 	if nTx == 0 {
 		return fmt.Errorf("bad-blk-length")
