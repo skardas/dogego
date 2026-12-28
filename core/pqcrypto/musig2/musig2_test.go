@@ -14,8 +14,8 @@ import (
 
 // Cross-protocol vector: untweaked single-key BIP 327 KeyAgg + BIP 340 verify.
 func TestCrossProtocolSingleKeyVector(t *testing.T) {
-	pk := h33(t, "0323314d19b5eff3c387a420b92c3c3135995d268ece08076a59de4e4dc5356876")
-	want := h32(t, "a3d5b2bb03e158d9dd4f28a160b791f95767e111ae8bde8276d9fe6bf339823f")
+	pk := h33(t, "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+	want := h32(t, "f9d42fa32f8a46f1b0f07f3e5b3bbe83f9eec0aff5aa8c60b93486b1ac313572")
 	xo, ctx, err := KeyAgg([][33]byte{pk})
 	if err != nil {
 		t.Fatal(err)
@@ -28,8 +28,8 @@ func TestCrossProtocolSingleKeyVector(t *testing.T) {
 		t.Fatal("single-key coefficient must not be 1")
 	}
 	var sig [64]byte
-	copy(sig[:], mustHex(t, "432c3a27b1d15b4ac7c832fdffc2993864ed994450d3f8340e52b07cf4f37f2a017501c170682f8942d1d730891b70c92f1f59ba86419d098163df8efcae91c4"))
-	msg := mustHex(t, "7aed3247ae71b82378539c9b66db3b411c5f4c56f8becfc764e81d4f0991020b")
+	copy(sig[:], mustHex(t, "cca54c9d09c4f4e90451a18722dc30a60f8df010442d148e8ce152ac55d263ffd5c73e8e99c61942a5db1fb824d5de569eef8ac91c789158640ca8eb38db28af"))
+	msg := mustHex(t, "800dda901295ce8e7c558188e11953488f4b33db42349645e0ede891ae6e21b3")
 	if !VerifySchnorr(xo, msg, sig) {
 		t.Fatal("cross-protocol signature must verify")
 	}
@@ -251,9 +251,9 @@ func TestVerifyRejectsMalformed(t *testing.T) {
 
 func FuzzVerifySchnorr(f *testing.F) {
 	f.Add(make([]byte, 32), make([]byte, 32), make([]byte, 64))
-	f.Add(mustHex(f, "a3d5b2bb03e158d9dd4f28a160b791f95767e111ae8bde8276d9fe6bf339823f"),
-		mustHex(f, "7aed3247ae71b82378539c9b66db3b411c5f4c56f8becfc764e81d4f0991020b"),
-		mustHex(f, "432c3a27b1d15b4ac7c832fdffc2993864ed994450d3f8340e52b07cf4f37f2a017501c170682f8942d1d730891b70c92f1f59ba86419d098163df8efcae91c4"))
+	f.Add(mustHex(f, "f9d42fa32f8a46f1b0f07f3e5b3bbe83f9eec0aff5aa8c60b93486b1ac313572"),
+		mustHex(f, "800dda901295ce8e7c558188e11953488f4b33db42349645e0ede891ae6e21b3"),
+		mustHex(f, "cca54c9d09c4f4e90451a18722dc30a60f8df010442d148e8ce152ac55d263ffd5c73e8e99c61942a5db1fb824d5de569eef8ac91c789158640ca8eb38db28af"))
 	f.Fuzz(func(t *testing.T, pk, msg, sig []byte) {
 		var p [32]byte
 		var s [64]byte
