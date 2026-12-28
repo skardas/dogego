@@ -1865,11 +1865,11 @@ func (c *BlockStoreCtx) tryReconnectAround(height int64) {
 }
 
 // headersOrNil returns the header journal for the tx-index prevout
-// fallback where DMB is scheduled (sweeps need the first coin's birth
+// fallback where PMKB is scheduled (sweeps need the first coin's birth
 // height), or a true nil interface. Elsewhere the fallback keeps reporting
 // unknown heights and does no header lookups on the connect path.
 func (c *BlockStoreCtx) headersOrNil() consensus.HeaderChain {
-	if c == nil || c.Journal == nil || consensus.DMBActivationHeight(c.chainNet()) == consensus.NoActivationHeight {
+	if c == nil || c.Journal == nil || consensus.PMKBActivationHeight(c.chainNet()) == consensus.NoActivationHeight {
 		return nil
 	}
 	return c.Journal
