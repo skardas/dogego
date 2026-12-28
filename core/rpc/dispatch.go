@@ -221,11 +221,11 @@ func SupportedMethods() []string {
 		"listp2mraddresses",
 		"signp2mrtransaction",
 		"getp2mrinfo",
-		"createdmbrecord",
-		"getdmbproof",
-		"createdmbsweep",
-		"listdmbrecords",
-		"getdmbinfo",
+		"createpmkbrecord",
+		"getpmkbproof",
+		"createpmkbsweep",
+		"listpmkbrecords",
+		"getpmkbinfo",
 		"verifychain",
 		"verifymessage",
 		"descriptorprocesspsbt",
@@ -575,21 +575,21 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		}
 		setResult(res)
 		return out
-	case "createdmbrecord", "getdmbproof", "createdmbsweep", "listdmbrecords", "getdmbinfo":
+	case "createpmkbrecord", "getpmkbproof", "createpmkbsweep", "listpmkbrecords", "getpmkbinfo":
 		var res interface{}
 		var code int
 		var msg string
 		switch method {
-		case "createdmbrecord":
-			res, code, msg = execCreateDMBRecord(chainName, paths, j, params)
-		case "getdmbproof":
-			res, code, msg = execGetDMBProof(chainName, paths, txIndex, raw, j, params)
-		case "createdmbsweep":
-			res, code, msg = execCreateDMBSweep(chainName, paths, j, params)
-		case "listdmbrecords":
-			res, code, msg = execListDMBRecords(paths)
+		case "createpmkbrecord":
+			res, code, msg = execCreatePMKBRecord(chainName, paths, j, params)
+		case "getpmkbproof":
+			res, code, msg = execGetPMKBProof(chainName, paths, txIndex, raw, j, params)
+		case "createpmkbsweep":
+			res, code, msg = execCreatePMKBSweep(chainName, paths, j, params)
+		case "listpmkbrecords":
+			res, code, msg = execListPMKBRecords(paths)
 		default:
-			res, code, msg = execGetDMBInfo(chainName, j)
+			res, code, msg = execGetPMKBInfo(chainName, j)
 		}
 		if code != 0 {
 			setErr(code, msg)

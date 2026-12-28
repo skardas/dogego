@@ -30,7 +30,7 @@ type pendingAuxBlock struct {
 }
 
 // coinbasePayoutScript returns the payout scriptPubKey for a mining address:
-// P2PKH, P2SH or a native witness (P2MR) address. After DIP-DMB activation
+// P2PKH, P2SH or a native witness (P2MR) address. After DIP-PMKB activation
 // a P2PKH payout makes the block invalid, so pools must use another type.
 func coinbasePayoutScript(chainName, addr string) ([]byte, error) {
 	if h160, err := p2pkhScriptFromAddress(chainName, addr); err == nil {
@@ -170,8 +170,8 @@ func buildAuxBlockTemplate(
 	if dc.AllowLegacyBlocks {
 		return nil, -1, "createauxblock: merge-mining is not yet active at the next block height"
 	}
-	if err := consensus.CheckDMBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: pkScript}}}, consensusFlagsForNext(next, net)); err != nil {
-		return nil, -8, "createauxblock: P2PKH payouts are invalid once DIP-DMB is active; use a P2SH or P2MR address"
+	if err := consensus.CheckPMKBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: pkScript}}}, consensusFlagsForNext(next, net)); err != nil {
+		return nil, -8, "createauxblock: P2PKH payouts are invalid once DIP-PMKB is active; use a P2SH or P2MR address"
 	}
 	if msg := p2mrPayoutInactive(pkScript, next, net); msg != "" {
 		return nil, -8, "createauxblock: " + msg
