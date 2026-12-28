@@ -80,3 +80,11 @@ earlier rules (two-stage soft fork).
 | `TestDMBBudget` | stateless sweeps of 560 inputs (40,000 units, accepted) and 561 inputs (40,070, rejected) |
 
 After DMB activation `generatetoaddress` needs a P2SH or P2MR payout address.
+
+## Joint P2MR and migration checks
+
+From `core`, run `go test -tags regtest -count=1 -timeout 18m -v -run '^Test(DMB|P2MR)' ./regtest`.
+Use an isolated temporary `DOGEGO_SHRINCS_GUARD_DIR` for tests only.
+The migration tests exercise an independent software signer, proof selection,
+activation, maturity, reorgs, relay and budget limits. They do not require
+a physical signing device. See [wallet RPC migration](../DIPs/dip-0327.md#external-signing).

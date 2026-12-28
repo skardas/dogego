@@ -5,6 +5,7 @@
 package regtest
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"dogego/chain"
 	"dogego/consensus/dmb"
+	"dogego/secp256k1/ecdsa"
 	"dogego/wire"
 )
 
@@ -102,10 +104,52 @@ func outRef(txid string, vout uint32) map[string]any {
 	return map[string]any{"txid": txid, "vout": vout}
 }
 
-func createRecord(t *testing.T, n *Node, inputs []map[string]any, wifs []string, migAddr string) map[string]any {
+// Simulate signing outside DogeGo. Test secrets never cross the RPC boundary.
+func signerInputs(t *testing.T, wifs []string) (map[string]any, map[string]*Key, [][32]byte) {
 	t.Helper()
-	var res map[string]any
-	n.Call(&res, "createdmbrecord", inputs, wifs, migAddr)
+	var pubs []string
+	var secrets [][32]byte
+	keys := map[string]*Key{}
+	for _, w := range wifs {
+		raw, compressed, err := chain.DecodeWIF(w, regtestParams().PrivKeyWIFVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, err := KeyFromSecret(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !compressed {
+			k.PubKey = k.Priv.PubKey().SerializeUncompressed()
+		}
+		pub := hex.EncodeToString(k.PubKey)
+		keys[pub] = k
+		pubs = append(pubs, pub)
+		secrets = append(secrets, [32]byte(raw))
+	}
+	return map[string]any{"pubkeys": pubs}, keys, secrets
+}
+func createRecord(t *testing.T, n *Node, inputs []map[string]any, wifs []string, migAddr string) map[string]any {
+	return signRecordForTest(t, n, inputs, wifs, migAddr, nil)
+}
+func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, external *P2MRKey) map[string]any {
+	t.Helper()
+	req, _, secrets := signerInputs(t, wifs)
+	if external != nil {
+		req["pq_key"] = hex.EncodeToString(external.Signers[0].PublicKey())
+	}
+	var plan, res map[string]any
+	n.Call(&plan, "createdmbrecord", inputs, req, addr)
+	m, err := hex.DecodeString(plan["message"].(string))
+	if err != nil || len(m) != 32 {
+		t.Fatal("bad message")
+	}
+	sig, err := dmb.JointSign(secrets, [32]byte(m), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req["joint_signature"] = hex.EncodeToString(sig[:])
+	n.Call(&res, "createdmbrecord", inputs, req, addr)
 	return res
 }
 
@@ -131,8 +175,41 @@ func getProof(t *testing.T, n *Node, txid string) map[string]any {
 
 func createSweep(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, proof string, opts map[string]any) (map[string]any, error) {
 	t.Helper()
-	var res map[string]any
-	err := n.RPC.Call(&res, "createdmbsweep", inputs, outputs, wifs, proof, opts)
+	if opts == nil {
+		opts = map[string]any{}
+	}
+	opts["offline"] = true // Explicit pre-signing for activation and delay tests.
+	return signSweepForTest(t, n, inputs, outputs, wifs, proof, opts, nil)
+}
+func signSweepForTest(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, proof string, opts map[string]any, external *P2MRKey) (map[string]any, error) {
+	t.Helper()
+	req, keys, _ := signerInputs(t, wifs)
+	var plan, res map[string]any
+	if err := n.RPC.Call(&plan, "createdmbsweep", inputs, outputs, req, proof, opts); err != nil {
+		return nil, err
+	}
+	var signatures []string
+	for i, v := range plan["ecdsa_digests"].([]any) {
+		pub := plan["prevouts"].([]any)[i].(map[string]any)["pubkey"].(string)
+		h, err := hex.DecodeString(v.(string))
+		if err != nil {
+			return nil, err
+		}
+		signatures = append(signatures, hex.EncodeToString(ecdsa.Sign(keys[pub].Priv, h).Serialize()))
+	}
+	req["ecdsa_signatures"] = signatures
+	if external != nil {
+		h, err := hex.DecodeString(plan["payment_digest"].(string))
+		if err != nil {
+			return nil, err
+		}
+		sig, err := external.Signers[0].Sign([32]byte(h))
+		if err != nil {
+			return nil, err
+		}
+		req["shrincs_signature"] = hex.EncodeToString(sig)
+	}
+	err := n.RPC.Call(&res, "createdmbsweep", inputs, outputs, req, proof, opts)
 	return res, err
 }
 
@@ -274,9 +351,9 @@ func TestDMBEndToEnd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(n.ChainDir(), "dmb_records.json")); err != nil {
 		t.Fatalf("joint signatures not saved: %v", err)
 	}
-	// A missing private key cannot produce a record.
+	// The RPC requires every original encoding and rejects old WIF arrays.
 	var bad map[string]any
-	if err := n.RPC.Call(&bad, "createdmbrecord", fx.sweepInputs, []string{fx.a.WIF}, fx.migAddr); err == nil {
+	if err := n.RPC.Call(&bad, "createdmbrecord", fx.sweepInputs, map[string]any{"pubkeys": []string{hex.EncodeToString(fx.a.PubKey)}}, fx.migAddr); err == nil {
 		t.Fatal("record without every legacy key")
 	}
 
@@ -426,11 +503,15 @@ func TestDMBEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	sendExpectErr(t, n, TxHex(plain), "dmb-p2pkh-spend-without-sweep", "P2PKH spend without sweep")
-	missing, err := createSweep(t, n, []map[string]any{outRef(fundID, 0), outRef(fundID, 2)}, map[string]any{fx.destAddr: 69.9}, []string{fx.a.WIF}, proof1["proof"].(string), nil)
-	if err != nil {
-		t.Fatal(err)
+	_, err = createSweep(t, n, []map[string]any{outRef(fundID, 0), outRef(fundID, 2)}, map[string]any{fx.destAddr: 69.9}, []string{fx.a.WIF}, proof1["proof"].(string), nil)
+	if err == nil {
+		t.Fatal("wallet accepted changed key set")
 	}
-	sendExpectErr(t, n, missing["hex"].(string), "dmb-bad-record", "sweep missing key B")
+	// Construct the invalid candidate separately to keep the consensus test.
+	missing := decodeTx(t, sweep1["hex"].(string))
+	missing.Vin = append(missing.Vin[:1], missing.Vin[2])
+	missing.Vout[0].Value = 699 * coin / 10
+	sendExpectErr(t, n, TxHex(missing), "dmb-bad-record", "sweep missing key B")
 	sendExpectErr(t, n, TxHex(badSig), "dmb-bad-payment-signature", "bad SHRINCS signature")
 	mixed := decodeTx(t, sweep1["hex"].(string))
 	mixed.Vin = append(mixed.Vin, wire.TxIn{PrevHash: fx.fund.TxHash(), PrevIdx: 5, Sequence: 0xffffffff})
@@ -772,17 +853,24 @@ func TestDMBBudget(t *testing.T) {
 	n.Generate(2, dest)
 	proof := getProof(t, n, TxIDHex(pub))["proof"].(string)
 
-	over := mustSweep(t, n, inputs, map[string]any{dest: 550.0}, []string{key.WIF}, proof, map[string]any{"stateless": true})
-	if over["cost"].(float64) != 40070 {
-		t.Fatalf("561-input cost %v", over["cost"])
+	if _, err := createSweep(t, n, inputs, map[string]any{dest: 550.0}, []string{key.WIF}, proof, map[string]any{"stateless": true}); err == nil || !strings.Contains(err.Error(), "verification-budget") {
+		t.Fatalf("561-input preflight: %v", err)
 	}
-	sendExpectErr(t, n, over["hex"].(string), "verification-budget", "561 inputs stateless")
-	mineRejected(t, n, []*wire.Tx{decodeTx(t, over["hex"].(string))}, BlockOptions{}, "561-input sweep in a block")
-
 	exact := mustSweep(t, n, inputs[:560], map[string]any{dest: 550.0}, []string{key.WIF}, proof, map[string]any{"stateless": true})
 	if exact["cost"].(float64) != 40000 {
-		t.Fatalf("560-input cost %v", exact["cost"])
+		t.Fatal("incorrect boundary cost")
 	}
+	// The node must price an over-budget transaction before checking signatures.
+	over := decodeTx(t, exact["hex"].(string))
+	extra := over.Vin[1]
+	extra.PrevIdx = 560
+	over.Vin = append(over.Vin, extra)
+	q, r, err := dmb.SweepCost(over, []byte{over.Vin[0].Witness[0][len(over.Vin[0].Witness[0])-5777]})
+	if err != nil || q+r != 40070 {
+		t.Fatalf("561-input cost %d: %v", q+r, err)
+	}
+	sendExpectErr(t, n, TxHex(over), "verification-budget", "561 inputs stateless")
+	mineRejected(t, n, []*wire.Tx{over}, BlockOptions{}, "561-input sweep in a block")
 	id, err := n.SendRawTransaction(exact["hex"].(string))
 	if err != nil {
 		t.Fatalf("560 inputs stateless: %v", err)
@@ -792,4 +880,52 @@ func TestDMBBudget(t *testing.T) {
 		t.Fatal("560-input sweep not mined")
 	}
 	_ = dmb.CostJointFixed
+}
+
+func TestDMBExternalSignerAndSelector(t *testing.T) {
+	f := New(t)
+	n := dmbNode(f)
+	n.Start()
+	fx := newDMBFixture(t, n)
+	key := mustKey(t, "B", 801)
+	rec := signRecordForTest(t, n, fx.sweepInputs, fx.sweepWIFs, key.Address(), key)
+	var res map[string]any
+	if err := n.RPC.Call(&res, "createdmbrecord", fx.sweepInputs, []string{"obsolete"}, key.Address()); err == nil {
+		t.Fatal("WIF array accepted")
+	}
+	toHeight(t, n, 130, fx.miner.Address)
+	mineOK(t, n, nil, BlockOptions{Mutate: func(txs []*wire.Tx) {
+		spk, _ := hex.DecodeString(rec["scriptPubKey"].(string))
+		txs[0].Vout = append(txs[0].Vout, wire.TxOut{PkScript: dmb.RecordScript([32]byte{7})}, wire.TxOut{PkScript: spk})
+	}})
+	id := blockAt(t, n, 131).Tx[0]
+	if err := n.RPC.Call(&res, "getdmbproof", id); err == nil {
+		t.Fatal("ambiguous record")
+	}
+	n.Call(&res, "getdmbproof", id, map[string]any{"record": rec["record"]})
+	var again map[string]any
+	n.Call(&again, "getdmbproof", id, map[string]any{"vout": res["vout"]})
+	if again["proof"] != res["proof"] || res["stateless_fits"] != true {
+		t.Fatal("selector mismatch")
+	}
+	sign := func() (map[string]any, error) {
+		return signSweepForTest(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, res["proof"].(string), map[string]any{"stateless": true}, key)
+	}
+	if _, err := sign(); err == nil || !strings.Contains(err.Error(), "immature") {
+		t.Fatalf("premature signing: %v", err)
+	}
+	toHeight(t, n, 139, fx.miner.Address)
+	n.Generate(1, fx.destAddr)
+	result, err := sign()
+	if err != nil {
+		t.Fatal(err)
+	}
+	txid, err := n.SendRawTransaction(result["hex"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Generate(1, fx.destAddr)
+	if !inBlock(t, n, 141, txid) {
+		t.Fatal("external sweep not mined")
+	}
 }
