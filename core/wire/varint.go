@@ -12,7 +12,8 @@ import (
 )
 
 var (
-	errNonCanonicalCompactSize = errors.New("non-canonical compact size")
+	// ErrNonCanonicalCompactSize indicates a non-minimal length encoding.
+	ErrNonCanonicalCompactSize = errors.New("non-canonical compact size")
 	errCompactSizeTooLarge     = errors.New("compact size too large")
 )
 
@@ -57,7 +58,7 @@ func ReadCompactSize(r io.Reader) (uint64, error) {
 		}
 		n = binary.LittleEndian.Uint64(b[:8])
 		if n <= 0xffffffff {
-			return 0, errNonCanonicalCompactSize
+			return 0, ErrNonCanonicalCompactSize
 		}
 	case 0xfe:
 		if _, err := io.ReadFull(r, b[:4]); err != nil {
@@ -65,7 +66,7 @@ func ReadCompactSize(r io.Reader) (uint64, error) {
 		}
 		n = uint64(binary.LittleEndian.Uint32(b[:4]))
 		if n <= 0xffff {
-			return 0, errNonCanonicalCompactSize
+			return 0, ErrNonCanonicalCompactSize
 		}
 	case 0xfd:
 		if _, err := io.ReadFull(r, b[:2]); err != nil {
@@ -73,7 +74,7 @@ func ReadCompactSize(r io.Reader) (uint64, error) {
 		}
 		n = uint64(binary.LittleEndian.Uint16(b[:2]))
 		if n < 253 {
-			return 0, errNonCanonicalCompactSize
+			return 0, ErrNonCanonicalCompactSize
 		}
 	default:
 		n = uint64(b[0])
