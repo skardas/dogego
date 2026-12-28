@@ -55,7 +55,7 @@ func execSubmitPackage(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store
 		return nil, code, msg
 	}
 	if err := validateSubmitPackageStructure(pkg); err != nil {
-		return nil, -8, "submitpackage: "+err.Error()
+		return nil, -8, "submitpackage: " + err.Error()
 	}
 
 	var utxo consensus.UtxoOutpointSource
@@ -97,9 +97,9 @@ func execSubmitPackage(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store
 		row := map[string]interface{}{
 			"txid": rpcTxid,
 		}
-		vsize := len(ent.raw)
-		row["vsize"] = vsize
-		row["weight"] = 4 * vsize
+		weight, _ := wire.TransactionWeight(ent.tx)
+		row["vsize"] = (weight + 3) / 4
+		row["weight"] = weight
 
 		if txConfirmed(txIndex, rpcTxid) {
 			row["error"] = "txn-already-known"
