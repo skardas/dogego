@@ -61,7 +61,7 @@ const (
 const (
 	MaxInputCost int64 = 16_000
 	MaxTxCost    int64 = 40_000
-	// MaxBlockCost is shared by P2MR spends and, after DMB activates, DMB sweeps.
+	// MaxBlockCost is shared by P2MR spends and, after PMKB activates, PMKB sweeps.
 	MaxBlockCost int64 = 400_000
 
 	CostP521             int64 = 2_650
