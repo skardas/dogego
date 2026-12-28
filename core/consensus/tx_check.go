@@ -42,7 +42,7 @@ func CheckTransactionFlags(tx *wire.Tx, checkDuplicateInputs bool, flags ScriptV
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return fmt.Errorf("bad-txns-witness-not-supported")
 	}
-	if err := CheckDMBOutputs(tx, flags); err != nil {
+	if err := CheckPMKBOutputs(tx, flags); err != nil {
 		return err
 	}
 	var totalOut int64

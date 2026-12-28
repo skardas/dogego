@@ -37,8 +37,8 @@ type StandardPolicy struct {
 	// P2MR makes native P2MR outputs and spends standard (set from the next
 	// block's DIP-P2MR state; wallets must not pay P2MR before activation).
 	P2MR bool
-	// AllowDMSReservation relays the reserved P2PKH witness (enabled by DMB).
-	AllowDMSReservation bool
+	// AllowPMKBReservation relays the reserved P2PKH witness (enabled by PMKB).
+	AllowPMKBReservation bool
 }
 
 // DefaultStandardPolicy returns Dogecoin Core defaults (hard dust follows -harddustlimit).

@@ -65,8 +65,8 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 type TemplateTarget struct {
 	Height int64
 	Net    chain.Network
-	// Journal is the header chain the block extends; it supplies DMB
-	// anchor roots. Without it, DMB sweeps are left out once DMB is active.
+	// Journal is the header chain the block extends; it supplies PMKB
+	// anchor roots. Without it, PMKB sweeps are left out once PMKB is active.
 	Journal HeaderChain
 }
 
@@ -90,11 +90,11 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return false
 	}
-	if flags&ScriptVerifyDMB != 0 {
+	if flags&ScriptVerifyPMKB != 0 {
 		// The pool may have admitted a sweep for another next block (an
 		// activation edge, a reorg not yet rechecked): check the input
 		// rules and the sweep itself (record, anchor, delay) again here.
-		sweep, err := checkDMBInputs(tx, spent)
+		sweep, err := checkPMKBInputs(tx, spent)
 		if err != nil {
 			return false
 		}
@@ -106,8 +106,8 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 			if err != nil {
 				return false
 			}
-			w.dmbEnv = &DMBEnv{Height: t.Height, Journal: t.Journal}
-			if err := verifyDMBSweep(tx, w); err != nil {
+			w.pmkbEnv = &PMKBEnv{Height: t.Height, Journal: t.Journal}
+			if err := verifyPMKBSweep(tx, w); err != nil {
 				return false
 			}
 		}
@@ -223,12 +223,12 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 				if err != nil {
 					return false
 				}
-				// A DMB sweep is priced as one (the conservative choice when
-				// the template height is not known here); a DMS2 payload that
+				// A PMKB sweep is priced as one (the conservative choice when
+				// the template height is not known here); a PMKB payload that
 				// is not a well-formed sweep stays opaque and costs nothing,
-				// as before DMB activation.
-				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR|ScriptVerifyDMB)
-				if err != nil && HasDMSReservation(txs[id], spent) {
+				// as before PMKB activation.
+				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR|ScriptVerifyPMKB)
+				if err != nil && HasPMKBReservation(txs[id], spent) {
 					c, err = TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
 				}
 				if err != nil {

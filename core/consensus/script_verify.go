@@ -64,9 +64,9 @@ func VerifyScriptFlagsNet(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags
 }
 
 // VerifyScriptFlagsEnv is VerifyScriptFlagsNet with the branch context that
-// DIP-DMB sweep checks need. A sweep checked under ScriptVerifyDMB without
+// DIP-PMKB sweep checks need. A sweep checked under ScriptVerifyPMKB without
 // env fails.
-func VerifyScriptFlagsEnv(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network, env *DMBEnv) error {
+func VerifyScriptFlagsEnv(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network, env *PMKBEnv) error {
 	if err := CheckTransactionFlags(tx, true, flags); err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func VerifyScriptFlagsEnv(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags
 		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
 			return err
 		}
-		wctx.dmbEnv = env
+		wctx.pmkbEnv = env
 	}
 	for i := range tx.Vin {
 		pk := spent[i].PkScript
