@@ -18,13 +18,13 @@ var ErrNonStandardTx = errors.New("consensus: non-standard transaction")
 
 // Core policy defaults (policy.h / policy.cpp).
 const (
-	MaxStandardTxVersion   = 2
-	MaxStandardTxWeight    = 400_000
-	MaxStandardScriptSig   = 1650
-	MaxP2SHSigOps          = 15
-	MaxDatacarrierBytes           = 83
-	HardDustLimitKoinu            = 100_000 // DEFAULT_HARD_DUST_LIMIT = RECOMMENDED_MIN_TX_FEE/10 (0.001 DOGE)
-	RecommendedMinTxFee           = 1_000_000
+	MaxStandardTxVersion = 2
+	MaxStandardTxWeight  = 400_000
+	MaxStandardScriptSig = 1650
+	MaxP2SHSigOps        = 15
+	MaxDatacarrierBytes  = 83
+	HardDustLimitKoinu   = 100_000 // DEFAULT_HARD_DUST_LIMIT = RECOMMENDED_MIN_TX_FEE/10 (0.001 DOGE)
+	RecommendedMinTxFee  = 1_000_000
 )
 
 // StandardPolicy configures mempool standardness (Core node policy).
@@ -36,8 +36,8 @@ type StandardPolicy struct {
 	// P2MR makes native P2MR outputs and spends standard (set from the next
 	// block's DIP-P2MR state; wallets must not pay P2MR before activation).
 	P2MR bool
-	// AllowDMSReservation relays the reserved P2PKH witness (enabled by DMB).
-	AllowDMSReservation bool
+	// AllowPMKBReservation relays the reserved P2PKH witness (enabled by PMKB).
+	AllowPMKBReservation bool
 }
 
 // DefaultStandardPolicy returns Dogecoin Core defaults (hard dust follows -harddustlimit).
@@ -235,7 +235,9 @@ func AreInputsStandard(tx *wire.Tx, view PrevOutView) error {
 			continue
 		}
 		typ := ClassifyScriptPubKey(prev.PkScript)
-		if typ == ScriptWitnessProgram || (typ == ScriptNonStandard && solveMultisig(prev.PkScript) == 0) {
+		// Native P2MR inputs are checked separately by IsWitnessStandard.
+		_, nativeP2MR := p2mr.ParseScriptPubKey(prev.PkScript)
+		if (typ == ScriptWitnessProgram && !nativeP2MR) || (typ == ScriptNonStandard && solveMultisig(prev.PkScript) == 0) {
 			return fmt.Errorf("%w: non-standard-input", ErrNonStandardTx)
 		}
 		if typ != ScriptScriptHash {

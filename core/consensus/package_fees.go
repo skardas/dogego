@@ -31,7 +31,7 @@ func PackageFeeReportForTx(tx *wire.Tx, pool *mempool.Pool, view PrevOutView) (P
 	out.BaseFeeKoinu = base
 	out.AncestorFeeKoinu = base
 	out.DescendantFeeKoinu = base
-	sz := len(tx.SerializeForHash())
+	sz := TxPolicySize(tx)
 	if sz > 0 {
 		out.EffectiveRatePerKB = base * 1000 / int64(sz)
 	}
@@ -51,7 +51,7 @@ func PackageFeeReportForTx(tx *wire.Tx, pool *mempool.Pool, view PrevOutView) (P
 	}
 	ancFees, _ := pool.AdmissionAncestorFeesKoinu(tx, fees)
 	out.AncestorFeeKoinu = ancFees + base
-	if _, asz, err := pool.AdmissionPackageSizes(tx, fees, sizes); err == nil && asz > 0 {
+	if asz, _, err := pool.AdmissionPackageSizes(tx, fees, sizes); err == nil && asz > 0 {
 		out.EffectiveRatePerKB = out.AncestorFeeKoinu * 1000 / int64(asz)
 	}
 	return out, nil

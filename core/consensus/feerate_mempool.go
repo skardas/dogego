@@ -39,7 +39,7 @@ func CheckMinRelayFeeMempool(tx *wire.Tx, view PrevOutView, pool MempoolAncestor
 	if err != nil {
 		return err
 	}
-	sz := len(tx.SerializeForHash())
+	sz := TxPolicySize(tx)
 	id := txidDisplayFromLE(tx.TxHash())
 	pooled := false
 	if pool != nil {
