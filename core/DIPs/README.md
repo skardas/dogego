@@ -42,7 +42,7 @@ Open any `dip-XXXX.md` from the WebUI **Docs → DIPs** section, or via the mark
 | [DIP-0158](dip-0158.md) | Compact block filters (GCS) | BIP158 | implemented |
 | [DIP-0159](dip-0159.md) | NODE_NETWORK_LIMITED | BIP159 | implemented |
 | [DIP-0174](dip-0174.md) | Partially Signed Bitcoin Transaction | BIP174 | partial |
-| [DIP-0327](dip-0327.md) | P2PKH migration bind (DIP-DMB) | BIP327, BIP340 | partial |
+| [DIP-0327](dip-0327.md) | P2PKH Migration Key Binding (DIP-PMKB) | BIP327, BIP340 | partial |
 | [DIP-0360](dip-0360.md) | SegWit with Pay to Merkle Root (DIP-P2MR) | BIP141, BIP360 | partial |
 | [DIP-3869](dip-3869.md) | Groth16 affine proof encoding (overlay) |  | extension |
 
