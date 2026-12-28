@@ -4,7 +4,6 @@ package rpc
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,20 +13,18 @@ import (
 	"dogego/consensus"
 	"dogego/consensus/dmb"
 	"dogego/consensus/p2mr"
+	"dogego/pqcrypto/musig2"
 	"dogego/pqcrypto/shrincs"
 	"dogego/store"
 	"dogego/wallet/dmbrecords"
 	"dogego/wire"
-
-	"github.com/decred/dcrd/dcrec/secp256k1/v4"
-	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 )
 
 // DIP-DMB wallet RPCs:
 //
-//	createdmbrecord inputs privkeys migration_address [label]
-//	getdmbproof carrier_txid ["blockhash"]
-//	createdmbsweep inputs outputs privkeys proof [options]
+//	createdmbrecord inputs signer migration_address [label]
+//	getdmbproof carrier_txid [selector]
+//	createdmbsweep inputs outputs signer proof [options]
 //	listdmbrecords
 //	getdmbinfo
 
@@ -43,31 +40,30 @@ type dmbInputRef struct {
 	Vout uint32 `json:"vout"`
 }
 
-// dmbLegacyCoin is one P2PKH coin with the key that controls it.
+// dmbLegacyCoin is one P2PKH coin with its original public key.
 type dmbLegacyCoin struct {
-	prev   [32]byte
-	vout   uint32
-	entry  store.UtxoEntry
-	priv   *secp256k1.PrivateKey
+	prev  [32]byte
+	vout  uint32
+	entry store.UtxoEntry
+
 	pubkey []byte
 }
 
-func dmbResolveCoins(paths *DataPaths, net chain.Network, rawInputs json.RawMessage, rawKeys json.RawMessage) ([]dmbLegacyCoin, int, string) {
+func dmbResolveCoins(paths *DataPaths, rawInputs json.RawMessage, public []string) ([]dmbLegacyCoin, int, string) {
 	var refs []dmbInputRef
 	if err := json.Unmarshal(rawInputs, &refs); err != nil || len(refs) == 0 {
 		return nil, -8, "inputs must be a non-empty array of {txid,vout}"
 	}
-	var wifs []string
-	if err := json.Unmarshal(rawKeys, &wifs); err != nil || len(wifs) == 0 {
-		return nil, -8, "privkeys must be a non-empty array of WIF strings"
-	}
-	p, err := chain.ParamsFor(net)
-	if err != nil {
-		return nil, -8, err.Error()
-	}
-	keys, err := decodeWIFPrivKeys(wifs, p.PrivKeyWIFVersion)
-	if err != nil {
-		return nil, -5, err.Error()
+	keys := make(map[[20]byte][]byte)
+	for _, x := range public {
+		k, err := hex.DecodeString(x)
+		if err != nil {
+			return nil, -8, "bad public key hex"
+		}
+		if _, err = musig2.NormalizeLegacyKey(k); err != nil {
+			return nil, -8, "invalid public key"
+		}
+		keys[pubkeyHash160(k)] = k
 	}
 	if paths == nil || paths.Utxo == nil {
 		return nil, -18, "the UTXO set is not available"
@@ -92,15 +88,11 @@ func dmbResolveCoins(paths *DataPaths, net chain.Network, rawInputs json.RawMess
 		if !consensus.IsExactP2PKH(e.PkScript) {
 			return nil, -8, "input " + k + " is not an exact P2PKH output"
 		}
-		priv, compressed, ok := findPrivForP2PKH(keys, p2pkhPubKeyHash160(e.PkScript))
+		pub, ok := keys[p2pkhPubKeyHash160(e.PkScript)]
 		if !ok {
-			return nil, -5, "no private key for input " + k
+			return nil, -5, "missing public key for input " + k
 		}
-		pub := priv.PubKey().SerializeUncompressed()
-		if compressed {
-			pub = priv.PubKey().SerializeCompressed()
-		}
-		coins[i] = dmbLegacyCoin{prev: prev, vout: r.Vout, entry: e, priv: priv, pubkey: pub}
+		coins[i] = dmbLegacyCoin{prev: prev, vout: r.Vout, entry: e, pubkey: pub}
 	}
 	return coins, 0, ""
 }
@@ -143,7 +135,7 @@ func dmbMigrationKey(paths *DataPaths, net chain.Network, addr string) (pq [dmb.
 
 func execCreateDMBRecord(chainName string, paths *DataPaths, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
 	if len(params) < 3 {
-		return nil, -8, "createdmbrecord: inputs, privkeys and migration_address are required"
+		return nil, -8, "createdmbrecord: inputs, signer and migration_address are required"
 	}
 	net, err := networkFromRPCChainName(chainName)
 	if err != nil {
@@ -152,7 +144,11 @@ func execCreateDMBRecord(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if consensus.DMBActivationHeight(net) == consensus.NoActivationHeight {
 		return nil, -8, "createdmbrecord: DMB is not scheduled on this network"
 	}
-	coins, code, msg := dmbResolveCoins(paths, net, params[0], params[1])
+	var req recordSigner
+	if len(params) > 4 || decodeSignerOptions(params[1], &req) != nil {
+		return nil, -8, "public signer object required, never send private keys"
+	}
+	coins, code, msg := dmbResolveCoins(paths, params[0], req.PublicKeys)
 	if code != 0 {
 		return nil, code, "createdmbrecord: " + msg
 	}
@@ -164,34 +160,68 @@ func execCreateDMBRecord(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if len(params) > 3 {
 		_ = json.Unmarshal(params[3], &label)
 	}
-	pq, root, _, code, msg := dmbMigrationKey(paths, net, addr)
-	if code != 0 {
-		return nil, code, "createdmbrecord: " + msg
+	plan, err := recoveryPlan(chainName, coins, req)
+	if err != nil {
+		return nil, -8, err.Error()
+	}
+	var pq [dmb.PQKeySize]byte
+	var root [32]byte
+	if req.MigrationKey != "" {
+		pk, e := hex.DecodeString(req.MigrationKey)
+		if e != nil || len(pk) != len(pq) {
+			return nil, -8, "bad migration public key"
+		}
+		copy(pq[:], pk)
+		root, err = dmb.MigrationRoot(pq)
+		spk, e := chain.P2MRScriptFromAddress(net, addr)
+		if err != nil || e != nil || !bytes.Equal(spk, p2mr.ScriptPubKey(root)) {
+			return nil, -8, "migration key does not match address"
+		}
+	} else {
+		pq, root, _, code, msg = dmbMigrationKey(paths, net, addr)
+		if code != 0 {
+			return nil, code, msg
+		}
 	}
 	keys := make([][]byte, len(coins))
-	secretSet := map[[33]byte][32]byte{}
 	for i, c := range coins {
 		keys[i] = c.pubkey
-		var sk [32]byte
-		copy(sk[:], c.priv.Serialize())
-		secretSet[[33]byte(c.priv.PubKey().SerializeCompressed())] = sk
-	}
-	secrets := make([][32]byte, 0, len(secretSet))
-	for _, sk := range secretSet {
-		secrets = append(secrets, sk)
 	}
 	birth := coins[0].entry.Height
-	genesis := consensus.GenesisWire(net)
-	m := dmb.AuthorizationMessage(genesis, root, dmb.Outpoint(coins[0].prev, coins[0].vout), uint32(birth), keys)
-	s, err := dmb.JointSign(secrets, m, rand.Reader)
-	if err != nil {
-		return nil, -4, "createdmbrecord: MuSig2 signing failed: " + err.Error()
+	if birth <= 0 || birth > int64(^uint32(0)) {
+		return nil, -8, "unknown first coin height"
 	}
+	genesis := consensus.GenesisWire(net)
+	a := dmb.Outpoint(coins[0].prev, coins[0].vout)
+	m := dmb.AuthorizationMessage(genesis, root, a, uint32(birth), keys)
+	sorted, list := dmb.KeyList(keys)
+	if req.Approval == "" {
+		signers, e := dmb.SignerKeys(keys)
+		if e != nil {
+			return nil, -8, e.Error()
+		}
+		var participants []string
+		for _, k := range signers {
+			participants = append(participants, hex.EncodeToString(k[:]))
+		}
+		return map[string]any{
+			"complete": false, "message": hex.EncodeToString(m[:]), "genesis_wire": hex.EncodeToString(genesis[:]),
+			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]),
+			"anchor": hex.EncodeToString(a), "birth": birth, "list_k": hex.EncodeToString(list),
+			"signers": participants, "recovery": plan,
+		}, 0, ""
+	}
+	var s [dmb.JointSigSize]byte
+	raw, err := hex.DecodeString(req.Approval)
+	if err != nil || len(raw) != len(s) {
+		return nil, -8, "expected 64-byte joint signature"
+	}
+	copy(s[:], raw)
 	if err := dmb.VerifyJoint(keys, m, s); err != nil {
 		return nil, -4, "createdmbrecord: joint signature does not verify: " + err.Error()
 	}
 	c := dmb.Record(m, s)
-	sorted, _ := dmb.KeyList(keys)
+
 	keyHex := make([]string, len(sorted))
 	for i, k := range sorted {
 		keyHex[i] = hex.EncodeToString(k)
@@ -211,6 +241,7 @@ func execCreateDMBRecord(chainName string, paths *DataPaths, j HeaderJournal, pa
 	}
 	data := append([]byte(dmb.RecordTag), c[:]...)
 	return map[string]interface{}{
+		"complete": true, "recovery": plan,
 		"record":          rec.C,
 		"data":            hex.EncodeToString(data),
 		"scriptPubKey":    hex.EncodeToString(dmb.RecordScript(c)),
@@ -264,30 +295,24 @@ func execGetDMBProof(chainName string, paths *DataPaths, ix *store.TxIndex, raw 
 		return nil, -5, "getdmbproof: transaction not found in its block"
 	}
 	carrier := txs[pos]
-	vout := -1
-	var c [32]byte
-	for i, o := range carrier.Vout {
-		if rc, ok := dmb.ParseRecordScript(o.PkScript); ok {
-			vout, c = i, rc
-			break
-		}
-	}
-	if vout < 0 {
-		return nil, -8, "getdmbproof: transaction has no DMBU record output"
+	vout, c, err := selectRecord(carrier, params)
+	if err != nil {
+		return nil, -8, err.Error()
 	}
 	proof := dmb.Proof{Height: uint32(height), Position: uint32(pos), Vout: uint32(vout), Carrier: carrier.SerializeForHash(), Branch: dmb.BranchFor(ids, pos)}
 	if dmb.AnchorRoot(proof) != wire.BlockMerkleRoot(txs) {
 		return nil, -1, "getdmbproof: internal error: branch does not match the block"
 	}
 	return map[string]interface{}{
-		"record":     hex.EncodeToString(c[:]),
-		"height":     height,
-		"position":   pos,
-		"vout":       vout,
-		"depth":      len(proof.Branch),
-		"proof":      hex.EncodeToString(dmb.EncodeProof(proof)),
-		"proof_size": len(dmb.EncodeProof(proof)),
-		"matures_at": dmbFirstQualifying(networkFromChainName(chainName), height),
+		"record":         hex.EncodeToString(c[:]),
+		"height":         height,
+		"position":       pos,
+		"vout":           vout,
+		"depth":          len(proof.Branch),
+		"proof":          hex.EncodeToString(dmb.EncodeProof(proof)),
+		"stateless_fits": len(dmb.EncodeProof(proof)) <= maxStatelessProof,
+		"proof_size":     len(dmb.EncodeProof(proof)),
+		"matures_at":     dmbFirstQualifying(networkFromChainName(chainName), height),
 	}, 0, ""
 }
 
@@ -338,7 +363,7 @@ func parseDMBProof(b []byte) (dmb.Proof, error) {
 
 func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
 	if len(params) < 4 {
-		return nil, -8, "createdmbsweep: inputs, outputs, privkeys and proof are required"
+		return nil, -8, "createdmbsweep: inputs, outputs, signer and proof are required"
 	}
 	net, err := networkFromRPCChainName(chainName)
 	if err != nil {
@@ -348,16 +373,21 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 		return nil, -8, "createdmbsweep: DMB is not scheduled on this network"
 	}
 	var opts struct {
+		Offline     bool   `json:"offline"`
 		Stateless   bool   `json:"stateless"`
 		LockTime    uint32 `json:"locktime"`
 		Replaceable *bool  `json:"replaceable"`
 	}
 	if len(params) > 4 && string(params[4]) != "null" {
-		if err := json.Unmarshal(params[4], &opts); err != nil {
+		if err := decodeSignerOptions(params[4], &opts); err != nil {
 			return nil, -8, "createdmbsweep: bad options object"
 		}
 	}
-	coins, code, msg := dmbResolveCoins(paths, net, params[0], params[2])
+	var req sweepSigner
+	if len(params) > 5 || decodeSignerOptions(params[2], &req) != nil {
+		return nil, -8, "public signer object required, never send private keys"
+	}
+	coins, code, msg := dmbResolveCoins(paths, params[0], req.PublicKeys)
 	if code != 0 {
 		return nil, code, "createdmbsweep: " + msg
 	}
@@ -369,12 +399,15 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 	if err != nil {
 		return nil, -8, "createdmbsweep: proof is not hex"
 	}
+	if len(pb) > maxStatelessProof {
+		return nil, -8, "proof too large for stateless recovery"
+	}
 	proof, err := parseDMBProof(pb)
 	if err != nil {
 		return nil, -8, "createdmbsweep: " + err.Error()
 	}
 	carrier, err := wire.DeserializeTx(proof.Carrier)
-	if err != nil || int(proof.Vout) >= len(carrier.Vout) {
+	if err != nil || uint64(proof.Vout) >= uint64(len(carrier.Vout)) {
 		return nil, -8, "createdmbsweep: bad carrier in proof"
 	}
 	c, ok := dmb.ParseRecordScript(carrier.Vout[proof.Vout].PkScript)
@@ -407,61 +440,120 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 		return nil, -8, fmt.Sprintf("createdmbsweep: input 0 must be the record's first coin %s:%d", rec.FirstTxid, rec.FirstVout)
 	}
 	var s [dmb.JointSigSize]byte
-	sb, _ := hex.DecodeString(rec.S)
+	sb, e := hex.DecodeString(rec.S)
+	if e != nil || len(sb) != len(s) {
+		return nil, -4, "invalid saved approval"
+	}
 	copy(s[:], sb)
-	pqb, _ := hex.DecodeString(rec.PQKey)
 	var pq [dmb.PQKeySize]byte
+	pqb, e := hex.DecodeString(rec.PQKey)
+	if e != nil || len(pqb) != len(pq) {
+		return nil, -4, "invalid saved migration key"
+	}
 	copy(pq[:], pqb)
-	addr := chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(mustHex32(rec.MigrationRoot)))
-	_, _, signer, code, msg := dmbMigrationKey(paths, net, addr)
-	if code != 0 {
-		return nil, code, "createdmbsweep: " + msg
-	}
-	if signer.PublicKey() == nil || hex.EncodeToString(signer.PublicKey()) != rec.PQKey {
-		return nil, -4, "createdmbsweep: migration key mismatch"
-	}
 	// Outputs via the createrawtransaction builder.
 	outs, code, msg := parseCreateOutputsParam(params[1])
 	if code != 0 {
 		return nil, code, "createdmbsweep: " + msg
 	}
-	rawInputs := make([]json.RawMessage, len(coins))
-	for i, cn := range coins {
-		b, _ := json.Marshal(map[string]interface{}{"txid": txidToRPC(cn.prev), "vout": cn.vout})
-		rawInputs[i] = b
-	}
-	repl := opts.Replaceable
-	if repl == nil {
-		t := true
-		repl = &t
-	}
-	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, outs, opts.LockTime, 2, repl)
+	tx, code, msg := buildDMBTx(chainName, coins, outs, opts.LockTime, opts.Replaceable)
 	if code != 0 {
-		return nil, code, "createdmbsweep: " + msg
+		return nil, code, msg
 	}
-	if err := consensus.CheckDMBOutputs(tx, consensus.ScriptVerifyDMB); err != nil {
-		return nil, -8, "createdmbsweep: new P2PKH outputs are forbidden under DMB"
+	flags := consensus.ScriptVerifyDMB | consensus.ScriptVerifyP2MR | consensus.ScriptVerifyWitness
+	if err := consensus.CheckTransactionFlags(tx, true, flags); err != nil {
+		return nil, -8, err.Error()
+	}
+	recoveryCost, err := checkRecovery(tx, len(pb))
+	if err != nil {
+		return nil, -8, err.Error()
+	}
+	height := paths.Utxo.TipHeight() + 1
+	first := dmbFirstQualifying(net, int64(proof.Height))
+	if height < first {
+		if !opts.Offline {
+			return nil, -8, fmt.Sprintf("record immature until height %d", first)
+		}
+		height = first
+	}
+	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
+	if err := consensus.CheckTxInputsAtHeight(tx, view, height, net); err != nil {
+		return nil, -8, err.Error()
+	}
+	if tx.LockTime != 0 {
+		mtp, err := tipMedianTimePast(j)
+		if err != nil || !consensus.IsFinalTx(tx, height, mtp) {
+			return nil, -8, "non-final sweep"
+		}
 	}
 	spent := make([]dmb.SpentOutput, len(coins))
 	for i, cn := range coins {
 		spent[i] = dmb.SpentOutput{Value: cn.entry.Value, PkScript: cn.entry.PkScript}
 	}
 	prefix := dmb.BuildPrefix(pq, proof, s)
-	digest := dmb.PaymentDigest(consensus.GenesisWire(net), tx, spent, prefix)
-	var sig []byte
-	mode := "stateful"
-	if opts.Stateless || signer.State == nil {
-		hedge := make([]byte, 16)
-		if _, err = rand.Read(hedge); err == nil {
-			sig, err = signer.Key.SignStateless(digest, hedge)
+	// Check canonical framing before requesting a signature or advancing any counter.
+	frame := make([]byte, len(prefix)+shrincs.StatelessSignatureSize)
+	copy(frame, prefix)
+	frame[len(prefix)] = shrincs.StatelessIndicator
+	framed, err := dmb.ParseWitness(frame)
+	if err != nil || !bytes.Equal(framed.Prefix, prefix) || !bytes.Equal(pb, dmb.EncodeProof(proof)) {
+		return nil, -8, "invalid or non-canonical witness proof"
+	}
+	genesis := consensus.GenesisWire(net)
+	birth := coins[0].entry.Height
+	if birth <= 0 || birth != rec.Birth || birth >= int64(proof.Height) {
+		return nil, -8, "invalid anchor birth"
+	}
+	keys := make([][]byte, len(coins))
+	for i, cn := range coins {
+		keys[i] = cn.pubkey
+	}
+	root, err := dmb.MigrationRoot(pq)
+	if err != nil || rec.MigrationRoot != hex.EncodeToString(root[:]) {
+		return nil, -4, "invalid migration root"
+	}
+	m := dmb.AuthorizationMessage(genesis, root, dmb.Outpoint(coins[0].prev, coins[0].vout), uint32(birth), keys)
+	if rec.M != hex.EncodeToString(m[:]) || dmb.Record(m, s) != c || rec.C != hex.EncodeToString(c[:]) || dmb.VerifyJoint(keys, m, s) != nil {
+		return nil, -8, "invalid record, approval or key set"
+	}
+	digest := dmb.PaymentDigest(genesis, tx, spent, prefix)
+	hashes, prev, err := legacySigningPlan(tx, coins, req.Signatures)
+	if err != nil {
+		return nil, -8, err.Error()
+	}
+	if req.Signatures == nil {
+		if req.Payment != "" {
+			return nil, -8, "missing ECDSA signatures"
 		}
-		mode = "stateless"
+		return map[string]any{
+			"complete": false, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "prevouts": prev,
+			"genesis_wire": hex.EncodeToString(genesis[:]), "prefix": hex.EncodeToString(prefix),
+			"payment_digest": hex.EncodeToString(digest[:]), "ecdsa_digests": hashes,
+			"stateless_cost": recoveryCost, "matures_at": first,
+		}, 0, ""
+	}
+	var sig []byte
+	if req.Payment != "" {
+		sig, err = hex.DecodeString(req.Payment)
 	} else {
-		// The stateful position is closed durably before signing.
+		addr := chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(root))
+		_, _, signer, code, msg := dmbMigrationKey(paths, net, addr)
+		if code != 0 {
+			return nil, code, msg
+		}
+		if opts.Stateless {
+			signer.State = nil
+		}
 		sig, err = signer.Sign(digest)
 	}
-	if err != nil {
-		return nil, -4, "createdmbsweep: SHRINCS signing failed: " + err.Error()
+	if err != nil || len(sig) == 0 {
+		return nil, -4, fmt.Sprintf("SHRINCS signing failed: %v", err)
+	}
+	mode := "stateful"
+	if sig[0] == shrincs.StatelessIndicator {
+		mode = "stateless"
+	} else if opts.Stateless {
+		return nil, -8, "stateless signature requested"
 	}
 	if !shrincs.Verify(pq[:], sig, digest) {
 		return nil, -4, "createdmbsweep: SHRINCS signature does not verify"
@@ -470,15 +562,9 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 	if len(tx.Vin[0].Witness[0]) > dmb.MaxItemSize {
 		return nil, -8, fmt.Sprintf("createdmbsweep: DMS2 item is %d bytes (max %d)", len(tx.Vin[0].Witness[0]), dmb.MaxItemSize)
 	}
-	for i, cn := range coins {
-		d, err := wire.CalcSignatureHashLegacy(cn.entry.PkScript, 1, tx, i)
-		if err != nil {
-			return nil, -4, "createdmbsweep: " + err.Error()
-		}
-		es := append(ecdsa.Sign(cn.priv, d[:]).Serialize(), 0x01)
-		p1, _ := pushScriptData(es)
-		p2, _ := pushScriptData(cn.pubkey)
-		tx.Vin[i].Script = append(p1, p2...)
+	env := consensus.DMBEnv{Height: height, Journal: j}
+	if err := consensus.VerifyScriptFlagsEnv(tx, view, flags, net, &env); err != nil {
+		return nil, -8, "sweep verification: " + err.Error()
 	}
 	q, rest, err := dmb.SweepCost(tx, sig)
 	if err != nil {
@@ -489,7 +575,7 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 		return nil, -4, err.Error()
 	}
 	return map[string]interface{}{
-		"hex":       hex.EncodeToString(rawTx),
+		"complete": true, "stateless_cost": recoveryCost, "matures_at": first, "hex": hex.EncodeToString(rawTx),
 		"txid":      txidToRPC(tx.TxHash()),
 		"record":    rec.C,
 		"signature": mode,
@@ -497,13 +583,6 @@ func execCreateDMBSweep(chainName string, paths *DataPaths, j HeaderJournal, par
 		"item_size": len(tx.Vin[0].Witness[0]),
 		"vsize":     consensus.TxPolicySize(tx),
 	}, 0, ""
-}
-
-func mustHex32(s string) [32]byte {
-	var o [32]byte
-	b, _ := hex.DecodeString(s)
-	copy(o[:], b)
-	return o
 }
 
 func execListDMBRecords(paths *DataPaths) (interface{}, int, string) {
