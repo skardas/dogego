@@ -167,7 +167,7 @@ func TestP2MRActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wtx.Vin[0].Witness = [][]byte{[]byte("DMS2test")}
+	wtx.Vin[0].Witness = [][]byte{[]byte("PMKBtest")}
 	if _, err := up.SendRawTransaction(TxHex(wtx)); err == nil {
 		t.Fatal("witness tx accepted before activation")
 	}
@@ -278,7 +278,7 @@ func TestP2MRActivation(t *testing.T) {
 }
 
 // TestP2MRRelayRules checks wrong keys, changed payments, missing
-// signatures and standardness of annexes, reserved leaves and DMS2 items.
+// signatures and standardness of annexes, reserved leaves and PMKB items.
 func TestP2MRRelayRules(t *testing.T) {
 	f := New(t)
 	n := p2mrNode(f)
@@ -367,7 +367,7 @@ func genesisRegtest() [32]byte {
 }
 
 // TestP2MRBlockRules exercises consensus rules with hand-built blocks:
-// commitment, reserved leaf versions, DMS2 framing, witness v0, wrapped
+// commitment, reserved leaf versions, PMKB framing, witness v0, wrapped
 // P2MR, same-block spends and the verification budget limits.
 func TestP2MRBlockRules(t *testing.T) {
 	f := New(t)
@@ -421,8 +421,8 @@ func TestP2MRBlockRules(t *testing.T) {
 	mineRejected(t, n, []*wire.Tx{v0}, BlockOptions{}, "witness v0")
 	mineOK(t, n, []*wire.Tx{res}, BlockOptions{})
 
-	// DMS2 reservation framing on P2PKH-only transactions.
-	dms := func(h int64, items map[int][][]byte, ins int) *wire.Tx {
+	// PMKB reservation framing on P2PKH-only transactions.
+	reservedTx := func(h int64, items map[int][][]byte, ins int) *wire.Tx {
 		var inputs []Input
 		var total int64
 		for i := 0; i < ins; i++ {
@@ -441,7 +441,7 @@ func TestP2MRBlockRules(t *testing.T) {
 	}
 	item := func(size int) []byte {
 		b := make([]byte, size)
-		copy(b, "DMS2")
+		copy(b, "PMKB")
 		return b
 	}
 	for _, c := range []struct {
@@ -449,7 +449,7 @@ func TestP2MRBlockRules(t *testing.T) {
 		items map[int][][]byte
 		ok    bool
 	}{
-		{"3 bytes", map[int][][]byte{0: {[]byte("DMS")}}, false},
+		{"3 bytes", map[int][][]byte{0: {[]byte("PMK")}}, false},
 		{"8193 bytes", map[int][][]byte{0: {item(8193)}}, false},
 		{"wrong input", map[int][][]byte{1: {item(16)}}, false},
 		{"4 bytes", map[int][][]byte{0: {item(4)}}, true},
@@ -459,14 +459,14 @@ func TestP2MRBlockRules(t *testing.T) {
 		if c.name == "8192 bytes" {
 			h = 14
 		}
-		tx := dms(h, c.items, 2)
+		tx := reservedTx(h, c.items, 2)
 		if _, err := n.SendRawTransaction(TxHex(tx)); err == nil {
-			t.Fatalf("DMS2 %s relayed", c.name)
+			t.Fatalf("PMKB %s relayed", c.name)
 		}
 		if c.ok {
 			mineOK(t, n, []*wire.Tx{tx}, BlockOptions{})
 		} else {
-			mineRejected(t, n, []*wire.Tx{tx}, BlockOptions{}, "DMS2 "+c.name)
+			mineRejected(t, n, []*wire.Tx{tx}, BlockOptions{}, "PMKB "+c.name)
 		}
 	}
 

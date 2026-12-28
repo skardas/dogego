@@ -610,7 +610,10 @@ func TestP2MREdgeRPC(t *testing.T) {
 
 	// submitpackage with a witness tx (and child) before activation.
 	pkg := func(vout uint32) (*wire.Tx, *wire.Tx) {
-		parent, err := UnsignedTx([]Prev{prevOf(fund, vout)}, pay)
+		// Stay below submitpackage's default 0.10 DOGE/kB cap so that
+		// this case checks activation without tripping the fee guard.
+		const parentValue = 10*coin - 4*coin/100
+		parent, err := UnsignedTx([]Prev{prevOf(fund, vout)}, []Output{{Value: parentValue, PkScript: miner.PkScript()}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -620,8 +623,8 @@ func TestP2MREdgeRPC(t *testing.T) {
 		}
 		raw, _ := hex.DecodeString(r["hex"].(string))
 		parent, _ = wire.DeserializeTx(raw)
-		child, _, err := BuildSignedP2PKH([]Input{{OutPoint: OutPoint{TxID: TxIDHex(parent), Vout: 0}, Value: 9 * coin, PkScript: miner.PkScript(), Key: miner}},
-			[]Output{{Value: 8 * coin, PkScript: miner.PkScript()}}, 0)
+		child, _, err := BuildSignedP2PKH([]Input{{OutPoint: OutPoint{TxID: TxIDHex(parent), Vout: 0}, Value: parentValue, PkScript: miner.PkScript(), Key: miner}},
+			[]Output{{Value: parentValue - coin/100, PkScript: miner.PkScript()}}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -700,6 +703,24 @@ func TestP2MREdgeRPC(t *testing.T) {
 	}
 	if !inMempool(t, n, TxIDHex(p4)) || !inMempool(t, n, TxIDHex(c4)) {
 		t.Fatalf("witness package not admitted at H: %v", pres)
+	}
+	rows := pres["tx-results"].(map[string]any)
+	w, err := wire.TransactionWeight(p4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		r := row.(map[string]any)
+		if r["txid"] == TxIDHex(p4) {
+			found = true
+			if r["weight"] != float64(w) || r["vsize"] != float64((w+3)/4) {
+				t.Fatalf("wrong witness package size: %v", r)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing witness parent in submitpackage result")
 	}
 	blk := generateOne(t, n, miner.Address)
 	if blk.Height != p2mrH || len(blk.Tx) != 5 {
