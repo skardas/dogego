@@ -22,8 +22,8 @@ func TestIsLoopbackTrustsPrivateWhenEnabled(t *testing.T) {
 	}
 
 	t.Setenv("DOGEGO_TRUST_PRIVATE_CLIENTS", "1")
-	if !isLoopback(req) {
-		t.Fatal("private client should be trusted when DOGEGO_TRUST_PRIVATE_CLIENTS=1")
+	if isLoopback(req) {
+		t.Fatal("private client must still need a dashboard PIN session")
 	}
 
 	req.RemoteAddr = "127.0.0.1:4321"
@@ -50,9 +50,28 @@ func TestIsLoopbackTrustsPrivateWhenEnabled(t *testing.T) {
 		"[fe80::1]:9",
 	} {
 		req.RemoteAddr = addr
-		if !isLoopback(req) {
-			t.Fatalf("want trusted private/link-local for %s", addr)
+		if isLoopback(req) {
+			t.Fatalf("private/link-local %s must not be trusted without a PIN session", addr)
 		}
+	}
+}
+
+func TestIsLoopbackTrustsPrivateDuringSetupWizard(t *testing.T) {
+	t.Setenv("DOGEGO_TRUST_PRIVATE_CLIENTS", "1")
+	setupWizardPrivateTrust.Store(true)
+	t.Cleanup(func() { setupWizardPrivateTrust.Store(false) })
+
+	req, err := http.NewRequest(http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.RemoteAddr = "192.168.1.50:9"
+	if !isLoopback(req) {
+		t.Fatal("setup wizard must treat private DogeBox clients as local")
+	}
+	req.RemoteAddr = "203.0.113.1:1234"
+	if isLoopback(req) {
+		t.Fatal("setup wizard must not trust a public client")
 	}
 }
 

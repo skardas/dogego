@@ -11,6 +11,12 @@ import (
 	"io"
 )
 
+var (
+	// ErrNonCanonicalCompactSize indicates a non-minimal length encoding.
+	ErrNonCanonicalCompactSize = errors.New("non-canonical compact size")
+	errCompactSizeTooLarge     = errors.New("compact size too large")
+)
+
 // WriteCompactSize writes Bitcoin compact size to w.
 func WriteCompactSize(w io.Writer, n uint64) error {
 	if n < 253 {
@@ -35,48 +41,48 @@ func WriteCompactSize(w io.Writer, n uint64) error {
 	return binary.Write(w, binary.LittleEndian, n)
 }
 
-// ErrNonCanonicalCompactSize reports a CompactSize that is not minimally
-// encoded. Core's ReadCompactSize throws "non-canonical ReadCompactSize()",
-// so such transactions and blocks are invalid.
-var ErrNonCanonicalCompactSize = errors.New("non-canonical ReadCompactSize()")
+// maxCompactSize matches Core MAX_SIZE.
+const maxCompactSize = 0x02000000
 
-// ReadCompactSize reads a canonical Bitcoin compact size from r.
+// ReadCompactSize reads Bitcoin compact size from r.
 func ReadCompactSize(r io.Reader) (uint64, error) {
 	var b [8]byte
 	if _, err := io.ReadFull(r, b[:1]); err != nil {
 		return 0, err
 	}
+	var n uint64
 	switch b[0] {
 	case 0xff:
 		if _, err := io.ReadFull(r, b[:8]); err != nil {
 			return 0, err
 		}
-		v := binary.LittleEndian.Uint64(b[:8])
-		if v <= 0xffffffff {
+		n = binary.LittleEndian.Uint64(b[:8])
+		if n <= 0xffffffff {
 			return 0, ErrNonCanonicalCompactSize
 		}
-		return v, nil
 	case 0xfe:
 		if _, err := io.ReadFull(r, b[:4]); err != nil {
 			return 0, err
 		}
-		v := uint64(binary.LittleEndian.Uint32(b[:4]))
-		if v <= 0xffff {
+		n = uint64(binary.LittleEndian.Uint32(b[:4]))
+		if n <= 0xffff {
 			return 0, ErrNonCanonicalCompactSize
 		}
-		return v, nil
 	case 0xfd:
 		if _, err := io.ReadFull(r, b[:2]); err != nil {
 			return 0, err
 		}
-		v := uint64(binary.LittleEndian.Uint16(b[:2]))
-		if v < 0xfd {
+		n = uint64(binary.LittleEndian.Uint16(b[:2]))
+		if n < 253 {
 			return 0, ErrNonCanonicalCompactSize
 		}
-		return v, nil
 	default:
-		return uint64(b[0]), nil
+		n = uint64(b[0])
 	}
+	if n > maxCompactSize {
+		return 0, errCompactSizeTooLarge
+	}
+	return n, nil
 }
 
 // ReadVarInt reads variable-length integer (same encoding as compact size in Dogecoin wire).

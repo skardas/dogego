@@ -13,11 +13,11 @@ import (
 
 // PackageStats is ancestor/descendant aggregate fees and sizes for one mempool transaction (Core getmempoolentry shape).
 type PackageStats struct {
-	AncestorCount     int
-	AncestorSize      int
-	AncestorFeesKoinu int64
-	DescendantCount   int
-	DescendantSize    int
+	AncestorCount       int
+	AncestorSize        int
+	AncestorFeesKoinu   int64
+	DescendantCount     int
+	DescendantSize      int
 	DescendantFeesKoinu int64
 }
 
@@ -25,15 +25,10 @@ type PackageStats struct {
 // feesKoinu maps display txid to fee in koinu (missing entries count as 0).
 // sizes maps display txid to serialized tx size in bytes.
 func (p *Pool) PackageStatsForTxID(txid string, feesKoinu map[string]int64, sizes map[string]int) (PackageStats, error) {
-	raw, err := p.GetRawByTxID(txid)
+	_, seedID, err := p.pooledTx(txid)
 	if err != nil {
 		return PackageStats{}, err
 	}
-	tx, err := wire.DeserializeTx(raw)
-	if err != nil {
-		return PackageStats{}, err
-	}
-	seedID := txidDisplayHex(tx.TxHash())
 	anc, err := p.MempoolAncestorTxIDs(txid)
 	if err != nil {
 		return PackageStats{}, err
@@ -83,7 +78,7 @@ func (p *Pool) AncestorPackageSizes(txid string, feesKoinu map[string]int64, siz
 
 // AdmissionAncestorFeesKoinu sums fees of in-mempool ancestors for a candidate tx.
 func (p *Pool) AdmissionAncestorFeesKoinu(tx *wire.Tx, feesKoinu map[string]int64) (int64, error) {
-	anc, err := p.admissionAncestorTxIDs(tx)
+	anc, err := p.AdmissionAncestorTxIDs(tx)
 	if err != nil {
 		return 0, err
 	}
@@ -107,7 +102,7 @@ func (p *Pool) CheckAdmissionDescendantLimits(tx *wire.Tx, sizes map[string]int,
 		maxDescBytes = 101 * 1000
 	}
 	txSize := len(tx.SerializeForHash())
-	anc, err := p.admissionAncestorTxIDs(tx)
+	anc, err := p.AdmissionAncestorTxIDs(tx)
 	if err != nil {
 		return err
 	}
@@ -132,11 +127,14 @@ func (p *Pool) AdmissionPackageSizes(tx *wire.Tx, feesKoinu map[string]int64, si
 	if tx == nil {
 		return 0, 0, fmt.Errorf("mempool: nil transaction")
 	}
-	ancIDs, err := p.admissionAncestorTxIDs(tx)
+	ancIDs, err := p.AdmissionAncestorTxIDs(tx)
 	if err != nil {
 		return 0, 0, err
 	}
-	seedSz := len(tx.SerializeForHash())
+	seedSz, err := wire.TransactionVirtualSize(tx)
+	if err != nil {
+		return 0, 0, err
+	}
 	ancSize := seedSz
 	for _, id := range ancIDs {
 		if sz, ok := sizes[id]; ok {
@@ -146,15 +144,20 @@ func (p *Pool) AdmissionPackageSizes(tx *wire.Tx, feesKoinu map[string]int64, si
 	return ancSize, seedSz, nil
 }
 
-// BuildMempoolSizes returns serialized size per display txid in the pool.
+// BuildMempoolSizes returns virtual size per display txid in the pool.
 func (p *Pool) BuildMempoolSizes() (map[string]int, error) {
-	entries, err := p.sortedTxEntries()
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]int, len(entries))
-	for _, e := range entries {
-		out[e.txid] = len(e.raw)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make(map[string]int, len(p.byTxid))
+	for id, key := range p.byTxid {
+		out[id] = len(p.raw[key])
+		if tx := p.txs[id]; tx != nil && tx.HasWitness() {
+			vs, err := wire.TransactionVirtualSize(tx)
+			if err != nil {
+				return nil, err
+			}
+			out[id] = vs
+		}
 	}
 	return out, nil
 }

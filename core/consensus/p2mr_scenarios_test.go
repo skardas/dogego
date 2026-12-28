@@ -463,7 +463,7 @@ func TestScnMixedLegacyAndP2MRInputs(t *testing.T) {
 	t.Run("witness on legacy input rejected", func(t *testing.T) {
 		c := *tx
 		c.Vin = append([]wire.TxIn(nil), tx.Vin...)
-		c.Vin[0].Witness = [][]byte{[]byte("DMS2xxxx")}
+		c.Vin[0].Witness = [][]byte{[]byte("PMKBxxxx")}
 		if idx, err := inputErr(&c, view); idx != 0 || !errors.Is(err, ErrUnexpectedWitness) {
 			t.Fatalf("legacy witness in mixed tx: %d %v", idx, err)
 		}

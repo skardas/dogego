@@ -23,7 +23,7 @@ func TestCompactSizeCanonical(t *testing.T) {
 		{[]byte{0xfd, 0x01, 0x00}, 0, false},
 		{[]byte{0xfe, 0x00, 0x00, 0x01, 0x00}, 0x10000, true},
 		{[]byte{0xfe, 0xff, 0xff, 0x00, 0x00}, 0, false},
-		{[]byte{0xff, 0, 0, 0, 0, 1, 0, 0, 0}, 1 << 32, true},
+		{[]byte{0xfe, 0, 0, 0, 2}, maxCompactSize, true},
 		{[]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0}, 0, false},
 	} {
 		got, err := ReadCompactSize(bytes.NewReader(c.in))
@@ -74,5 +74,17 @@ func TestReadTxRejectsNonCanonicalWitnessLength(t *testing.T) {
 	bad := append(append(append([]byte(nil), raw[:i+1]...), 0xfd, 0x03, 0x00), raw[i+2:]...)
 	if _, err := DeserializeTx(bad); err == nil {
 		t.Fatal("padded witness length accepted")
+	}
+}
+
+func TestCompactSizeRange(t *testing.T) {
+	for _, n := range []uint64{maxCompactSize + 1, 1 << 32} {
+		var b bytes.Buffer
+		if err := WriteCompactSize(&b, n); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadCompactSize(&b); !errors.Is(err, errCompactSizeTooLarge) {
+			t.Fatalf("size %d: got %v, want range error", n, err)
+		}
 	}
 }

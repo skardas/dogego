@@ -71,9 +71,9 @@ func testOneMempoolAccept(pool *mempool.Pool, txIndex *store.TxIndex, blocks *st
 	txid := txidToRPC(tx.TxHash())
 	res["txid"] = txid
 	res["wtxid"] = txidToRPC(tx.WTxHash())
-	vsize := len(raw)
-	res["vsize"] = vsize
-	res["weight"] = 4 * vsize
+	weight, _ := wire.TransactionWeight(tx)
+	res["vsize"] = (weight + 3) / 4
+	res["weight"] = weight
 	res["fees"] = map[string]interface{}{
 		"base":              0.0,
 		"modified":          0.0,
@@ -97,7 +97,8 @@ func testOneMempoolAccept(pool *mempool.Pool, txIndex *store.TxIndex, blocks *st
 	}
 	if !allowUnverified {
 		adm := newMempoolAdmission(pool, txIndex, blocks, j, paths, net)
-		if err := acceptMempoolTxRPC(raw, tx, pool, paths, adm); err != nil {
+		// Dry run. AcceptMempoolTxWithOrphans would add the tx and could evict a replacement.
+		if err := consensus.CheckMempoolTxAdmission(tx, adm); err != nil {
 			res["reject-reason"] = consensus.MempoolRejectReason(err)
 			return res
 		}
