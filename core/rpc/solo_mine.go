@@ -71,7 +71,12 @@ func MineAndSubmitSoloBlock(
 
 	var payload []byte
 	var info mining.DeviceInfo
-	if dc.AllowLegacyBlocks {
+	if net == chain.Regtest {
+		// Trivial regtest PoW: assemble like Core regtest generate (the
+		// main/test scrypt search uses the main/test pow limit).
+		info = mining.DeviceInfo{Backend: "cpu", Name: "regtest"}
+		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, !dc.AllowLegacyBlocks)
+	} else if dc.AllowLegacyBlocks {
 		display, payload, info, err = mineLegacyBlockInProcess(hj, raw, paths, pool, txIndex, p, net, h160, ctx, opts.PreferGPU, maxTries)
 	} else {
 		display, payload, info, err = mineAuxPowBlockInProcess(hj, raw, paths, pool, txIndex, p, net, h160, ctx, opts.PreferGPU, maxTries)
@@ -126,11 +131,12 @@ func mineLegacyBlockInProcess(
 	copy(tipHdr[:], h80tip)
 	prevLE := pow.BlockHashLE(tipHdr[:])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	var h80 [80]byte
 	binary.LittleEndian.PutUint32(h80[0:4], consensus.ComputeBlockVersion(j, net, tip))
@@ -150,15 +156,9 @@ func mineLegacyBlockInProcess(
 		}
 		binary.LittleEndian.PutUint32(h80[76:80], nonce)
 	}
-	var buf []byte
-	buf = append(buf, h80[:]...)
-	buf = append(buf, byte(len(txs)))
-	for _, tx := range txs {
-		txRaw, err := tx.Serialize()
-		if err != nil {
-			return "", nil, info, err
-		}
-		buf = append(buf, txRaw...)
+	buf, err := serializeBlockPayload(h80[:], nil, txs)
+	if err != nil {
+		return "", nil, info, err
 	}
 	return pow.BlockHashHex(h80[:]), buf, info, nil
 }
@@ -186,11 +186,12 @@ func mineAuxPowBlockInProcess(
 	pkScript := consensus.P2PKHPkScript(h160)
 	prevLE := pow.BlockHashLE(h80tip)
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	mtp, err := medianTimePastAfterPrev(j, tip)
 	if err != nil {

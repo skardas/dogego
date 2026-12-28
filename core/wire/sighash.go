@@ -30,9 +30,10 @@ func CalcSignatureHashLegacy(subScript []byte, hashType uint32, tx *Tx, idx int)
 	if idx < 0 || idx >= len(tx.Vin) {
 		return [32]byte{}, fmt.Errorf("input index out of range")
 	}
-	if tx.HasWitness() {
-		return [32]byte{}, fmt.Errorf("witness transaction sighash is not supported (Dogecoin legacy chain)")
-	}
+	// Witness stacks are not part of the legacy digest (Core SignatureHash
+	// for SigVersion BASE serializes inputs without witness). Legacy inputs
+	// of a DIP-P2MR transaction, and the P2PKH inputs of a transaction with
+	// the reserved DMS2 witness, are signed and verified this way.
 
 	ht := hashType
 	if ht&sigHashMask == SigHashSingle && idx >= len(tx.Vout) {

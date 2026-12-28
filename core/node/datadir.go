@@ -68,10 +68,7 @@ func migrateLegacyFlatDir(baseDir, chainRoot string, g80 [80]byte, net chain.Net
 		return false, fmt.Errorf("read legacy genesis: %w", err)
 	}
 	if !bytes.Equal(first, g80[:]) {
-		netName := "testnet"
-		if net == chain.MainnetDogecoin {
-			netName = "mainnet"
-		}
+		netName := net.Slug()
 		return false, fmt.Errorf(
 			"legacy headers.bin at %q does not match %s genesis (likely old -network data). "+
 				"Remove that file or switch -network back, or delete it and use chain data under %q",

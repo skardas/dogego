@@ -155,8 +155,11 @@ func runNodeMode(args []string, defaultNodeMode string) {
 
 	fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	netName := fs.String("network", "testnet", "testnet|mainnet")
+	netName := fs.String("network", "testnet", "testnet|mainnet|regtest")
 	dataDir := fs.String("datadir", "", "data directory (optional if dogecoinconf.json or setup wizard)")
+	p2pPort := fs.Int("port", 0, "P2P listen/advertise port (Core -port; 0 = network default 22556 mainnet, 44556 testnet, 18444 regtest)")
+	p2mrHeight := fs.Int64("p2mrheight", 0, "regtest only: first block height enforcing DIP-P2MR (SegWit + P2MR); 0 = not scheduled")
+	acceptNonStd := fs.Bool("acceptnonstdtxn", false, "relay and mine non-standard transactions (Core -acceptnonstdtxn; default true on testnet/regtest, not supported on mainnet)")
 	peer := fs.String("peer", "", "peer host:port (optional: Core-style DNS seeds then fixed seeds from chainparamsseeds.h)")
 	mode := fs.String("mode", "", "full|spv (default: full with `node`, spv with `spvnode`; dogecoinconf.json node_mode overrides when flag omitted)")
 	rpcAddr := fs.String("rpc", "", "optional JSON-RPC listen address, e.g. 127.0.0.1:22555 (mainnet) or 127.0.0.1:44555 (testnet)")
@@ -413,6 +416,13 @@ func runNodeMode(args []string, defaultNodeMode string) {
 		os.Exit(1)
 	}
 	effectiveFile := config.FileFromMerged(merged)
+	if visited["port"] {
+		if *p2pPort < 0 || *p2pPort > 65535 {
+			fmt.Fprintln(os.Stderr, "-port must be 0..65535")
+			os.Exit(2)
+		}
+		effectiveFile.Port = *p2pPort
+	}
 
 	if waitParentPID > 0 {
 		fmt.Fprintf(os.Stderr, "DogeGo: waiting for previous process (pid %d) to exit…\n", waitParentPID)
@@ -472,6 +482,24 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if visited["p2mrheight"] && *p2mrHeight != 0 {
+		if nid != chain.Regtest {
+			fmt.Fprintln(os.Stderr, "-p2mrheight is only supported on regtest (DIP-P2MR assigns no mainnet/testnet height)")
+			os.Exit(2)
+		}
+		if err := consensus.SetRegtestP2MRHeight(*p2mrHeight); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	if visited["acceptnonstdtxn"] {
+		// Core: fRequireStandard = !GetBoolArg("-acceptnonstdtxn", !RequireStandard());
+		// a chain that requires standardness (mainnet) cannot be relaxed.
+		if err := chain.SetAcceptNonStdTxn(nid, *acceptNonStd); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 	consensus.ApplyNodeRelayFees(
 		merged.IncrementalRelayFeeKoinuPerKB,
@@ -757,7 +785,7 @@ func runNodeMode(args []string, defaultNodeMode string) {
 func runAddress(args []string) {
 	fs := flag.NewFlagSet("address", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	netName := fs.String("network", "testnet", "testnet|mainnet")
+	netName := fs.String("network", "testnet", "testnet|mainnet|regtest")
 	count := fs.Int("n", 1, "number of random sample addresses to print (max 50)")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -781,8 +809,11 @@ func runAddress(args []string) {
 		os.Exit(1)
 	}
 	label := "testnet (reboot testnet, P2PKH version 0x41)"
-	if nid == chain.MainnetDogecoin {
+	switch nid {
+	case chain.MainnetDogecoin:
 		label = "mainnet (P2PKH version 30)"
+	case chain.Regtest:
+		label = "regtest (P2PKH version 111)"
 	}
 	fmt.Fprintf(os.Stderr, "# Dogecoin %s - random hash160, not a real wallet\n", label)
 	for i := 0; i < n; i++ {
@@ -957,7 +988,7 @@ func runGenesis() {
 
 func runPing(args []string) {
 	fs := flag.NewFlagSet("ping", flag.ExitOnError)
-	netName := fs.String("network", "testnet", "testnet|mainnet")
+	netName := fs.String("network", "testnet", "testnet|mainnet|regtest")
 	host := fs.String("host", "127.0.0.1", "peer hostname or IP")
 	port := fs.Int("port", 0, "P2P port (0 = default for -network)")
 	uaComment := fs.String("uacomment", "", "optional P2P user-agent comment (full agent is /DogeGo:"+version.Display()+"(...)/)")

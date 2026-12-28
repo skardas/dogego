@@ -59,8 +59,8 @@ type BIP9Deployment struct {
 
 // BIP9Params groups deployments and activation thresholds for a network.
 type BIP9Params struct {
-	Period    int
-	Threshold int
+	Period      int
+	Threshold   int
 	Deployments []BIP9Deployment
 }
 
@@ -83,6 +83,17 @@ func BIP9ParamsForNetwork(net chain.Network) BIP9Params {
 			Deployments: []BIP9Deployment{
 				{Name: "csv", Bit: 0, StartTime: 1456790400, Timeout: 1493596800, GBTForce: true},
 				{Name: "segwit", Bit: 1, StartTime: 1462060800, Timeout: 0, GBTForce: true},
+			},
+		}
+	case chain.Regtest:
+		// CRegTestParams: nMinerConfirmationWindow 720, threshold 540 (75%).
+		return BIP9Params{
+			Period:    720,
+			Threshold: 540,
+			Deployments: []BIP9Deployment{
+				{Name: "csv", Bit: 0, StartTime: 0, Timeout: 999999999999, GBTForce: true},
+				{Name: "segwit", Bit: 1, StartTime: 0, Timeout: 999999999999, GBTForce: true},
+				{Name: "testdummy", Bit: 28, StartTime: 0, Timeout: 999999999999},
 			},
 		}
 	default:
@@ -138,6 +149,9 @@ func BIP9PeriodStatsAt(j HeaderChain, tip int64, dep BIP9Deployment, period, thr
 	return out, nil
 }
 
+// RegtestBlockVersion is SetBaseVersion(4, 0x62): base version 4 with chain ID 98.
+const RegtestBlockVersion uint32 = 4 | (0x0062 << 16)
+
 // BlockBaseVersion extracts the base version without auxpow flag or chain ID (Core CPureBlockHeader::GetBaseVersion).
 func BlockBaseVersion(versionLE uint32) int32 {
 	return int32(versionLE % 256)
@@ -164,6 +178,13 @@ func blockVersionForConsensus(dc DogeConsensus) uint32 {
 
 // ComputeBlockVersion returns the nVersion for the block after prevHeight (Core ComputeBlockVersion + Dogecoin aux layout).
 func ComputeBlockVersion(j HeaderChain, net chain.Network, prevHeight int64) uint32 {
+	if net == chain.Regtest {
+		// Core 1.14 BlockAssembler::CreateNewBlock: SetBaseVersion(
+		// VERSIONBITS_LAST_OLD_BLOCK_VERSION=4, nAuxpowChainId) at every height,
+		// with no version-bits signalling. Such a header is neither legacy nor
+		// auxpow, so it is valid before and after the regtest auxpow height.
+		return RegtestBlockVersion
+	}
 	next := prevHeight + 1
 	dc := LookupConsensus(net, next)
 	ver := blockVersionForConsensus(dc)

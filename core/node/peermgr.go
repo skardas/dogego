@@ -130,6 +130,20 @@ func NewPeerMgr(p2p P2PModeSettings, p chain.Params, userAgent string, dialer ne
 	return pm
 }
 
+// PeerServices returns the NODE_* bits a connected peer sent on version.
+func (pm *PeerMgr) PeerServices(addr string) (uint64, bool) {
+	if pm == nil {
+		return 0, false
+	}
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	link := pm.sessions[addr]
+	if link == nil || link.peer == nil {
+		return 0, false
+	}
+	return link.peer.Services, true
+}
+
 // SetLocalServices sets NODE_* bits advertised on outbound/inbound handshakes (BIP157 COMPACT_FILTERS when filters enabled).
 func (pm *PeerMgr) SetLocalServices(services uint64) {
 	if pm == nil {

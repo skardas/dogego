@@ -298,10 +298,31 @@ func ShouldRunHeaderAdvanceWatchdog(j *store.HeaderJournal, bs *BlockStoreCtx, p
 	return shouldContinueHeaderCatchUpDuringIBD(j, peerStart)
 }
 
-// blockFetchInvTypes returns getdata inv types for full block download (Dogecoin: no segwit witness round).
+// blockFetchInvTypes returns getdata inv types for full block download. Once
+// DIP-P2MR is scheduled the node needs witness data to validate blocks, so it
+// asks for MSG_WITNESS_BLOCK (peers without witness data answer with the
+// legacy block, which is identical for blocks without witness).
 func blockFetchInvTypes(p chain.Params) []uint32 {
-	_ = p
+	if chain.IsWitnessScheduled(p.Net) || witnessFetchEnabled.Load() {
+		return []uint32{wire.InvTypeWitnessBlock}
+	}
 	return []uint32{wire.InvTypeBlock}
+}
+
+// witnessFetchEnabled is set at startup when this node's network schedules
+// DIP-P2MR; block getdata then asks for MSG_WITNESS_BLOCK everywhere.
+var witnessFetchEnabled atomic.Bool
+
+// EnableWitnessFetch switches block and transaction getdata to the witness
+// inventory types.
+func EnableWitnessFetch(on bool) { witnessFetchEnabled.Store(on) }
+
+// blockInvType is the getdata type for one block body.
+func blockInvType() uint32 {
+	if witnessFetchEnabled.Load() {
+		return wire.InvTypeWitnessBlock
+	}
+	return wire.InvTypeBlock
 }
 
 // IdleFetchBatchesPerRound is how many progressive getdata rounds assist/relay peers run per idle timeout (primary uses 3).

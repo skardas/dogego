@@ -70,7 +70,7 @@ func CheckMempoolPackageSizeLimits(tx *wire.Tx, pool MempoolAncestorPackagePool,
 	maxAncBytes := maxAncestorKB * 1000
 	maxDescBytes := maxDescendantKB * 1000
 	id := txidDisplayFromLE(tx.TxHash())
-	ancSize := len(tx.SerializeForHash())
+	ancSize := TxPolicySize(tx)
 	descSize := ancSize
 	_, notPooled := pool.GetRawByTxID(id)
 	if notPooled == nil || mayHavePooledParent(pool, tx) {

@@ -51,25 +51,46 @@ func VerifyScript(tx *wire.Tx, view PrevOutView) error {
 }
 
 // VerifyScriptFlags checks inputs with Core-style script flags (e.g. BIP66 DER at height).
+// P2MR spends bind the mainnet genesis hash here; use VerifyScriptFlagsNet
+// when ScriptVerifyP2MR may be set.
 func VerifyScriptFlags(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags) error {
-	if err := CheckTransaction(tx, true); err != nil {
+	return VerifyScriptFlagsNet(tx, view, flags, chain.MainnetDogecoin)
+}
+
+// VerifyScriptFlagsNet is VerifyScriptFlags for a given network (the P2MR
+// spend digest commits to that network's genesis hash).
+func VerifyScriptFlagsNet(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags, net chain.Network) error {
+	if err := CheckTransactionFlags(tx, true, flags); err != nil {
 		return err
 	}
 	if IsCoinbaseTx(tx) {
 		return nil
 	}
-	if tx.HasWitness() {
+	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return ErrWitnessNotSupported
 	}
-	for i := range tx.Vin {
-		prev, ok := view.Lookup(tx.Vin[i].PrevHash, tx.Vin[i].PrevIdx)
-		if !ok {
-			return fmt.Errorf("%w (input %d)", ErrMissingPrevout, i)
+	spent, err := resolveSpent(tx, view)
+	if err != nil {
+		return err
+	}
+	var wctx *witnessTxContext
+	if flags&ScriptVerifyP2MR != 0 {
+		if err := CheckWitnessContainer(tx, spent, flags); err != nil {
+			return err
 		}
-		if err := checkInputDiscouragedOps(tx, i, prev.PkScript, flags); err != nil {
+		if _, err := TxVerificationCost(tx, spent, flags); err != nil {
+			return err
+		}
+		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
+			return err
+		}
+	}
+	for i := range tx.Vin {
+		pk := spent[i].PkScript
+		if err := checkInputDiscouragedOps(tx, i, pk, flags); err != nil {
 			return fmt.Errorf("input %d: %w", i, err)
 		}
-		if err := verifyInput(tx, i, prev.PkScript, flags); err != nil {
+		if err := verifyWitnessAwareInput(tx, i, pk, flags, wctx); err != nil {
 			return fmt.Errorf("input %d: %w", i, err)
 		}
 	}
@@ -78,7 +99,7 @@ func VerifyScriptFlags(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags) e
 
 // VerifyScriptAtHeight applies ScriptFlagsForChain then VerifyScriptFlags.
 func VerifyScriptAtHeight(tx *wire.Tx, view PrevOutView, spendHeight int64, net chain.Network, journal HeaderChain) error {
-	return VerifyScriptFlags(tx, view, ScriptFlagsForChain(spendHeight, net, journal))
+	return VerifyScriptFlagsNet(tx, view, ScriptFlagsForChain(spendHeight, net, journal), net)
 }
 
 func verifyInput(tx *wire.Tx, idx int, pkScript []byte, flags ScriptVerifyFlags) error {

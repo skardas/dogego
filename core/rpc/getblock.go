@@ -383,7 +383,7 @@ func txToRPCJSONChain(tx *wire.Tx, chainName string) (map[string]interface{}, er
 			"scriptPubKey": spk,
 		}
 	}
-	note := "Dogecoin does not enable segwit - witness txs are rejected at mempool/P2P admission."
+	note := "Witness transaction (valid only from DIP-P2MR activation)."
 	if !tx.HasWitness() {
 		note = "Legacy transaction (no witness stacks)."
 	}

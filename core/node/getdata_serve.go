@@ -31,6 +31,8 @@ type GetDataServeEnv struct {
 	// OnTxServed fires after a tx payload is written to the peer. Wallet
 	// broadcast uses that as proof the announcement left this node.
 	OnTxServed func(txid string)
+	// PeerWitness is set when the peer advertised NODE_WITNESS.
+	PeerWitness bool
 }
 
 // HandleInboundGetData serves block/tx inventory from local store and mempool; sends notfound for the rest.
@@ -69,6 +71,15 @@ func HandleInboundGetData(ctx context.Context, mw *MsgWriter, env GetDataServeEn
 				notfound = append(notfound, e)
 				continue
 			}
+			// Witness data exists only where SegWit is scheduled; elsewhere a
+			// stored block is already legacy and need not be re-parsed.
+			if e.Type == wire.InvTypeBlock && witnessFetchEnabled.Load() {
+				// MSG_BLOCK gets the legacy serialization: a peer that did not
+				// ask for witness data validates the stripped block.
+				if sb, err := wire.StripBlockWitness(raw); err == nil {
+					raw = sb
+				}
+			}
 			if err := mw.Write("block", raw); err != nil {
 				return err
 			}
@@ -83,7 +94,21 @@ func HandleInboundGetData(ctx context.Context, mw *MsgWriter, env GetDataServeEn
 				notfound = append(notfound, e)
 				continue
 			}
+			hasWitness := false
+			if witnessFetchEnabled.Load() {
+				hasWitness, _ = wire.BlockHasWitness(blockRaw)
+			}
 			cmpct, cmpctOK := ServeCmpctBlockFromRaw(blockRaw)
+			if hasWitness {
+				// BIP152 version 1 has no witness; serve the full block in the
+				// form the peer can validate.
+				cmpctOK = false
+				if !env.PeerWitness {
+					if sb, err := wire.StripBlockWitness(blockRaw); err == nil {
+						blockRaw = sb
+					}
+				}
+			}
 			if !cmpctOK {
 				// AuxPoW and other non-cmpct blocks: serve full block (Core-shaped fallback).
 				cmpctMetrics.FallbackFullBlock.Add(1)
@@ -114,9 +139,7 @@ func HandleInboundGetData(ctx context.Context, mw *MsgWriter, env GetDataServeEn
 			}
 			servedFilt++
 			servedTx += n - 1 // merkleblock + matched txs; count txs toward batch
-		case wire.InvTypeWitnessTx:
-			notfound = append(notfound, e)
-		case wire.InvTypeTx:
+		case wire.InvTypeTx, wire.InvTypeWitnessTx:
 			if servedTx >= maxServeTxsPerGetData {
 				notfound = append(notfound, e)
 				continue
@@ -125,6 +148,11 @@ func HandleInboundGetData(ctx context.Context, mw *MsgWriter, env GetDataServeEn
 			if !ok {
 				notfound = append(notfound, e)
 				continue
+			}
+			if e.Type == wire.InvTypeTx {
+				if st, err := wire.StripTxWitness(raw); err == nil {
+					raw = st
+				}
 			}
 			if err := mw.Write("tx", raw); err != nil {
 				return err
@@ -202,10 +230,8 @@ func serveFilteredBlock(mw *MsgWriter, env GetDataServeEnv, hashLE [32]byte) (in
 	}
 	n := 1
 	for _, tx := range matched {
-		rawTx, err := tx.Serialize()
-		if err != nil {
-			continue
-		}
+		// BIP37 matched transactions go out as MSG_TX: legacy serialization.
+		rawTx := tx.SerializeForHash()
 		if err := mw.Write("tx", rawTx); err != nil {
 			return n, err
 		}

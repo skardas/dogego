@@ -6,6 +6,9 @@
 package consensus
 
 import (
+	"dogego/chain"
+	"dogego/consensus/p2mr"
+	"dogego/wire"
 	"encoding/hex"
 	"slices"
 
@@ -14,8 +17,13 @@ import (
 
 // Coinbase template reservations (Core BlockAssembler::resetBlock).
 const (
-	coinbaseTemplateWeight  = 4000
-	coinbaseTemplateSigops  = int64(400)
+	coinbaseTemplateWeight = 4000
+	coinbaseTemplateSigops = int64(400)
+	// prefixTemplateWeight reserves room for what block size and weight
+	// count besides the transactions: the 80-byte header, the tx count and
+	// a merge-mined AuxPoW (parent coinbase, branches, parent header). A
+	// full template must still fit once the miner attaches its AuxPoW.
+	prefixTemplateWeight = 4 * (80 + 9 + 2000)
 )
 
 // BlockTemplateTx is one non-coinbase transaction for BIP22 getblocktemplate.
@@ -47,6 +55,42 @@ type BlockTemplateSelection struct {
 // TotalFees report the fees the transactions really pay, because the coinbase
 // may claim no more than that.
 func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight int) (BlockTemplateSelection, error) {
+	return selectBlockTemplateTxs(pool, view, maxBlockWeight, nil)
+}
+
+// TemplateTarget names the block a template is built for. The pool admits
+// transactions under next-block rules for the node's tip; the template
+// checks them again for this height, so a tx admitted under other rules
+// (an activation edge, a reorg) cannot make the block invalid.
+type TemplateTarget struct {
+	Height int64
+	Net    chain.Network
+}
+
+// SelectBlockTemplateTxsAt is SelectBlockTemplateTxs for a block at t.Height:
+// transactions that the soft-fork rules at that height would reject, and
+// their descendants, are left out.
+func SelectBlockTemplateTxsAt(pool *mempool.Pool, view PrevOutView, maxBlockWeight int, t TemplateTarget) (BlockTemplateSelection, error) {
+	return selectBlockTemplateTxs(pool, view, maxBlockWeight, &t)
+}
+
+// templateTxAllowed applies the soft-fork rules of the target height that
+// the pool's admission height might not have applied.
+func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
+	if t == nil {
+		return true
+	}
+	flags := consensusWitnessFlags(t.Height, t.Net)
+	if err := CheckTransactionFlags(tx, true, flags); err != nil {
+		return false
+	}
+	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
+		return false
+	}
+	return true
+}
+
+func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight int, target *TemplateTarget) (BlockTemplateSelection, error) {
 	var out BlockTemplateSelection
 	if pool == nil {
 		return out, nil
@@ -54,7 +98,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	if maxBlockWeight <= 0 {
 		maxBlockWeight = MaxBlockWeight
 	}
-	if maxBlockWeight <= coinbaseTemplateWeight {
+	if maxBlockWeight <= coinbaseTemplateWeight+prefixTemplateWeight {
 		return out, nil
 	}
 	fullView := MultiPrevOutView{&MempoolPrevOutView{Pool: pool}, view}
@@ -116,8 +160,9 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	pool.ApplyFeeDeltas(graph.Fees)
 
 	vtxIndex := make(map[string]int) // coinbase is 0; first selected tx is 1
-	curWeight := coinbaseTemplateWeight
+	curWeight := coinbaseTemplateWeight + prefixTemplateWeight
 	curSigOps := coinbaseTemplateSigops
+	var curCost int64
 	intra := &blockUndoView{}
 	chainView := MultiPrevOutView{intra, fullView}
 	var selected []string
@@ -125,7 +170,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 
 	SelectMinerPackages(graph, BlockMinTxFeePerKB(), func(pkg []string) bool {
 		pkgWeight := 0
-		var pkgSigOps int64
+		var pkgSigOps, pkgCost int64
 		raws := make([][]byte, len(pkg))
 		for i, id := range pkg {
 			raw, err := pool.GetRawByTxID(id)
@@ -139,8 +184,31 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 			raws[i] = raw
 			pkgWeight += wt
 			pkgSigOps += GetTransactionSigOpCost(txs[id], chainView)
+			if target != nil {
+				spent, err := resolveSpent(txs[id], chainView)
+				if err != nil || !templateTxAllowed(txs[id], spent, target) {
+					return false
+				}
+			}
+			// DIP-P2MR shared verification budget. Witness transactions
+			// reach the template only when P2MR is active at the target
+			// height (checked above when the target is known).
+			if txs[id].HasWitness() {
+				spent, err := resolveSpent(txs[id], chainView)
+				if err != nil {
+					return false
+				}
+				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
+				if err != nil {
+					return false
+				}
+				pkgCost += c
+			}
 		}
 		if curWeight+pkgWeight > maxBlockWeight || curSigOps+pkgSigOps > MaxBlockSigopsCost {
+			return false
+		}
+		if curCost+pkgCost > p2mr.MaxBlockCost {
 			return false
 		}
 		for i, id := range pkg {
@@ -152,6 +220,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 		}
 		curWeight += pkgWeight
 		curSigOps += pkgSigOps
+		curCost += pkgCost
 		out.TotalWeight = curWeight
 		out.TotalSigOps = curSigOps
 		return true

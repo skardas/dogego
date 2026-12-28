@@ -229,6 +229,11 @@ func ReadTx(r *bytes.Reader) (*Tx, error) {
 				}
 			}
 		}
+		// Core UnserializeTransaction: a witness flag with every stack empty
+		// is a superfluous witness record and the transaction is invalid.
+		if !t.HasWitness() {
+			return nil, fmt.Errorf("superfluous witness record")
+		}
 	}
 	if flags != 0 {
 		return nil, fmt.Errorf("unknown tx optional data 0x%x", flags)

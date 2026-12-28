@@ -8,9 +8,56 @@ package pow
 import (
 	"math/big"
 	"sync"
+
+	"dogego/chain"
 )
 
 const dogePowLimitHex = "00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+// RegtestPowLimitHex is Core CRegTestParams powLimit (~uint256(0) >> 1).
+const RegtestPowLimitHex = "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+// PowLimitHexFor returns the consensus powLimit (big-endian hex) for net.
+// Mainnet and testnet share ~uint256(0)>>20; regtest uses ~uint256(0)>>1.
+func PowLimitHexFor(net chain.Network) string {
+	if net == chain.Regtest {
+		return RegtestPowLimitHex
+	}
+	return dogePowLimitHex
+}
+
+var (
+	regtestPowLimitCompactOnce sync.Once
+	regtestPowLimitCompactVal  uint32
+)
+
+// PowLimitCompactFor returns UintToArith256(powLimit).GetCompact() for net
+// (0x1e0fffff on mainnet/testnet, 0x207fffff on regtest).
+func PowLimitCompactFor(net chain.Network) uint32 {
+	if net == chain.Regtest {
+		regtestPowLimitCompactOnce.Do(func() {
+			limit, _ := new(big.Int).SetString(RegtestPowLimitHex, 16)
+			regtestPowLimitCompactVal = bigIntToCompact(limit)
+		})
+		return regtestPowLimitCompactVal
+	}
+	return DogePowLimitCompact()
+}
+
+// PowLimitCompactForHex returns the compact encoding of a big-endian hex pow limit.
+func PowLimitCompactForHex(limitHex string) uint32 {
+	if limitHex == "" || limitHex == dogePowLimitHex {
+		return DogePowLimitCompact()
+	}
+	if limitHex == RegtestPowLimitHex {
+		return PowLimitCompactFor(chain.Regtest)
+	}
+	limit, ok := new(big.Int).SetString(limitHex, 16)
+	if !ok {
+		return DogePowLimitCompact()
+	}
+	return bigIntToCompact(limit)
+}
 
 var (
 	powLimitCompactOnce sync.Once

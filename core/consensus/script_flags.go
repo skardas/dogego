@@ -21,6 +21,9 @@ func ScriptFlagsForChain(spendHeight int64, net chain.Network, journal HeaderCha
 	if csvScriptVerifyActive(spendHeight, net, journal) {
 		f |= ScriptVerifyCheckSequenceVerify
 	}
+	if P2MRActive(spendHeight, net) {
+		f |= ScriptVerifyWitness | ScriptVerifyP2MR
+	}
 	return f
 }
 

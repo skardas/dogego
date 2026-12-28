@@ -25,6 +25,9 @@ func LookupSubsidyParams(net chain.Network, height int64) SubsidyParams {
 			return SubsidyParams{SimplifiedRewards: false, HalvingInterval: mainHalving}
 		}
 		return SubsidyParams{SimplifiedRewards: true, HalvingInterval: mainHalving}
+	case chain.Regtest:
+		// CRegTestParams: fSimplifiedRewards, nSubsidyHalvingInterval 150.
+		return SubsidyParams{SimplifiedRewards: true, HalvingInterval: 150}
 	default:
 		return SubsidyParams{SimplifiedRewards: true, HalvingInterval: mainHalving}
 	}

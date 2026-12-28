@@ -63,6 +63,23 @@ func GBTVersionBits(j HeaderChain, net chain.Network, prevHeight int64, clientRu
 // GBTBlockVersion returns nVersion for getblocktemplate (Core CreateNewBlock + client rules masking).
 // Signaling bits are included only for STARTED/LOCKED_IN deployments the client supports (or GBTForce).
 func GBTBlockVersion(j HeaderChain, net chain.Network, prevHeight int64, clientRules map[string]struct{}) uint32 {
+	if net == chain.Regtest {
+		// Core getblocktemplate: CreateNewBlock's SetBaseVersion(4, 0x62), plus
+		// VersionBitsMask for LOCKED_IN deployments only (STARTED bits are
+		// never set by Dogecoin's block assembler).
+		ver := ComputeBlockVersion(j, net, prevHeight)
+		if j == nil {
+			return ver
+		}
+		p := BIP9ParamsForNetwork(net)
+		for _, dep := range p.Deployments {
+			r, err := EvaluateBIP9AtTip(j, net, dep, p.Period, p.Threshold)
+			if err == nil && r.Status == ThresholdLockedIn {
+				ver |= uint32(1) << uint(dep.Bit)
+			}
+		}
+		return ver
+	}
 	next := prevHeight + 1
 	dc := LookupConsensus(net, next)
 	ver := blockVersionForConsensus(dc)

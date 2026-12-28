@@ -8,13 +8,30 @@ package rpc
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
+
 	"dogego/chain"
 	"dogego/consensus"
 	"dogego/pow"
 	"dogego/store"
 	"dogego/wire"
 )
+
+// SubmitBlockPayload validates, connects and stores a full block payload like
+// submitblock. It returns an error carrying the rejection reason.
+func SubmitBlockPayload(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.RawBlockStore, paths *DataPaths, chainName string, payload []byte) error {
+	res, code, msg := execSubmitBlock(j, aux, raw, paths, chainName, []json.RawMessage{
+		json.RawMessage(`"` + hex.EncodeToString(payload) + `"`),
+	})
+	if code != 0 {
+		return fmt.Errorf("%s", msg)
+	}
+	if s, ok := res.(string); ok && s != "" {
+		return fmt.Errorf("%s", s)
+	}
+	return nil
+}
 
 // execSubmitBlock stores a block when its header is in the journal, or extends the journal by one
 // header when the block builds on the current tip (no P2P relay).
@@ -55,12 +72,34 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 	}
 	display := pow.BlockHashHex(payload[:80])
 	height, err := j.HeightByDisplayHash(display)
+	// A header appended by this call is removed again when the block fails
+	// validation, so an invalid block does not become the header tip and
+	// block the next valid block at the same height.
+	extendedFrom := int64(-1)
+	defer func() {
+		if extendedFrom < 0 {
+			return
+		}
+		// Only undo our own append: if P2P sync moved the header tip in the
+		// meantime (more headers on top, or a reorg), leave the chain alone.
+		if tip, err := j.TipHeight(); err != nil || tip != extendedFrom+1 {
+			return
+		}
+		if h80, err := j.ReadHeaderAt(extendedFrom + 1); err != nil || string(h80) != string(payload[:80]) {
+			return
+		}
+		if paths != nil && paths.TruncateToHeight != nil {
+			_ = paths.TruncateToHeight(extendedFrom)
+		} else if hj, ok := j.(*store.HeaderJournal); ok {
+			_ = hj.TruncateToHeight(extendedFrom)
+		}
+	}()
 	if err != nil {
 		hj, ok := j.(*store.HeaderJournal)
 		if !ok {
 			return "rejected: block header not found in local chain (headers-first sync required)", 0, ""
 		}
-		net, _ := chain.ParseNetwork(chainName)
+		net := networkFromChainName(chainName)
 		p, perr := chain.ParamsFor(net)
 		if perr != nil {
 			return "rejected: " + perr.Error(), 0, ""
@@ -70,6 +109,7 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 		if err != nil {
 			return "rejected: " + err.Error(), 0, ""
 		}
+		extendedFrom = parentH
 	} else {
 		h80, err := j.ReadHeaderAt(height)
 		if err != nil || len(h80) != 80 {
@@ -79,7 +119,7 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 			return "rejected: block header does not match header chain at height", 0, ""
 		}
 	}
-	net, _ := chain.ParseNetwork(chainName)
+	net := networkFromChainName(chainName)
 	if err := consensus.CheckBlockPayload(payload, want, height, net); err != nil {
 		return "rejected: " + err.Error(), 0, ""
 	}
@@ -88,9 +128,11 @@ func execSubmitBlock(j HeaderJournal, aux *store.HeaderAuxJournal, raw *store.Ra
 			return "rejected: " + err.Error(), 0, ""
 		}
 	}
+	extendedFrom = -1 // the block passed validation: keep its header
 	if err := raw.Put(want, payload); err != nil {
 		return "rejected: " + err.Error(), 0, ""
 	}
+
 	if paths != nil && paths.RelayBlock != nil {
 		if err := paths.RelayBlock(payload); err != nil {
 			return "rejected: relay failed: " + err.Error(), 0, ""

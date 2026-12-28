@@ -97,7 +97,7 @@ func CheckSoftDustFee(tx *wire.Tx, view PrevOutView) error {
 	if err != nil {
 		return err
 	}
-	sz := len(tx.SerializeForHash())
+	sz := TxPolicySize(tx)
 	need := FeeForSize(MinRelayTxFeePerKB(), sz) + dustFee
 	if fee < need {
 		return fmt.Errorf("%w: have %d need %d (%d dust fee) for %d bytes", ErrSoftDustFee, fee, need, dustFee, sz)

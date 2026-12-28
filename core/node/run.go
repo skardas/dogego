@@ -290,10 +290,7 @@ func Run(ctx context.Context, cfg Config) error {
 	updateChecker.PrintNotice(os.Stderr)
 	learnedAddrsPath := filepath.Join(chainRoot, "learned_addrs.json")
 	bootstrapAddrBook, _ := LoadAddrBook(learnedAddrsPath)
-	netSlug := "testnet"
-	if cfg.Network == chain.MainnetDogecoin {
-		netSlug = "mainnet"
-	}
+	netSlug := cfg.Network.Slug()
 	jpath := filepath.Join(chainRoot, "headers.bin")
 	needsUncleanRepair := HasUncleanShutdown(chainRoot)
 	clearUncleanOnExit := false
@@ -402,6 +399,7 @@ func Run(ctx context.Context, cfg Config) error {
 	var filterIx *store.BlockFilterIndex
 	// Chain stores + wallet open after ui.Start (see below) so the dashboard opens first.
 	localServices := chain.EffectiveP2PServices(p, false, cfg.DogeGoRelayCGNAT.AdvertiseServiceBit(), cfg.FullNode)
+	EnableWitnessFetch(chain.IsWitnessScheduled(p.Net))
 	var dgrMgr *dgr.Manager
 	var dgrAdvertiseP2P string
 	var disk *wallet.Disk
@@ -429,7 +427,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.DogeGoRelayCGNAT.Enabled || cfg.DogeGoRelayCGNAT.RoleInbound() {
 		dgrUDP = cfg.DogeGoRelayCGNAT.EffectiveRelayPort()
 	}
-	go ensureOSFirewall(cfg.Firewall, p2pSettings.Listen, listenPort, rpcPort, rpcRemote, dgrUDP)
+	if cfg.Network != chain.Regtest {
+		// Regtest is a local test chain: never touch OS firewall rules for it.
+		go ensureOSFirewall(cfg.Firewall, p2pSettings.Listen, listenPort, rpcPort, rpcRemote, dgrUDP)
+	}
 	// Open analytics after the web UI listens - Pebble open can delay the browser.
 	var analyticsStore *analytics.SharedStore
 	runtimeSvc := NewRuntimeServices(RuntimeServicesConfig{
@@ -627,10 +628,7 @@ func Run(ctx context.Context, cfg Config) error {
 	chainWorkCache := NewChainWorkCache()
 	// Warm after headers open (deferred below with lateUI).
 	var primaryCmpctHBFrom, primaryCmpctHBTo bool
-	chainRPC := "test"
-	if cfg.Network == chain.MainnetDogecoin {
-		chainRPC = "main"
-	}
+	chainRPC := cfg.Network.RPCChainName()
 	var chainRPCPaths *rpc.DataPaths
 	var extMgr *extensions.Manager
 	medianPeerOffset := func() int32 {
@@ -698,10 +696,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.WebUIAddr != "" {
 		walletSendBridge = &ui.WalletSendBridge{}
 		walletTxsBridge = &ui.WalletTxsBridge{}
-		chainDisplay := "testnet"
-		if cfg.Network == chain.MainnetDogecoin {
-			chainDisplay = "mainnet"
-		}
+		chainDisplay := cfg.Network.Slug()
 		p2pSnap := func() map[string]any {
 			if j == nil {
 				return map[string]any{
@@ -1817,8 +1812,11 @@ func Run(ctx context.Context, cfg Config) error {
 		rbStore.PreloadLocatorsAsync()
 	}
 	earlyChainName := "testnet"
-	if cfg.Network == chain.MainnetDogecoin {
+	switch cfg.Network {
+	case chain.MainnetDogecoin:
 		earlyChainName = "main"
+	case chain.Regtest:
+		earlyChainName = "regtest"
 	}
 	ensureExtensionManager(cfg, &extMgr, chainDataAbs, j, rbStore, txIx, utxoCache)
 	activateEarlyChainRPC(earlyChainRPCEnv{
@@ -2056,10 +2054,7 @@ func Run(ctx context.Context, cfg Config) error {
 	blockStore.FeeHistory = feeHistory
 	blockStore.FeeHistoryPath = feeHistoryPath
 	blockStore.FeeEstimatesDatPath = feeEstimatesDatPath
-	assumeNet := "mainnet"
-	if cfg.Network == chain.RebootTestnet {
-		assumeNet = "testnet"
-	}
+	assumeNet := cfg.Network.Slug()
 	consensus.SetHeaderCheckpointsEnabled(cfg.CheckpointsEnabled)
 	assumeValid := consensus.NewAssumeValid(assumeNet, cfg.AssumeValid)
 	if th, _ := j.TipHeight(); th >= 0 {
@@ -2952,7 +2947,11 @@ func Run(ctx context.Context, cfg Config) error {
 			peerMgr.SetManualExternalIP(ext, listenPort)
 		}
 		peerMgr.DiscoverLocalInterfaces()
-		stopPortMap := StartPortMapping(ctx, cfg.Upnp, p2pSettings.Listen, listenPort, peerMgr)
+		upnpMode := cfg.Upnp
+		if cfg.Network == chain.Regtest {
+			upnpMode = "disable" // no router port mapping for a local test chain
+		}
+		stopPortMap := StartPortMapping(ctx, upnpMode, p2pSettings.Listen, listenPort, peerMgr)
 		defer stopPortMap()
 		if soloMode {
 			applog.Line("net", fmt.Sprintf("solo: multi-peer P2P started (listen=%v, max outbound %d) - peers can connect on port %d", p2pSettings.Listen, p2pSettings.MaxOutbound, listenPort))
@@ -3175,8 +3174,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	p2pStableSince := time.Now()
 	chainName := "testnet"
-	if cfg.Network == chain.MainnetDogecoin {
+	switch cfg.Network {
+	case chain.MainnetDogecoin:
 		chainName = "main"
+	case chain.Regtest:
+		chainName = "regtest"
 	}
 	if dgrMgr != nil {
 		dgrMgr.SetP2PBridge(NewDGRBridge(&DGRBridgeEnv{
@@ -3627,7 +3629,17 @@ func Run(ctx context.Context, cfg Config) error {
 			return nil
 		}
 		paths.ReconsiderBlock = func(hash string) error {
-			return ReconsiderBlock(chainPolicy, hash)
+			if err := ReconsiderBlock(chainPolicy, hash); err != nil {
+				return err
+			}
+			n, err := ReconnectReconsideredBranch(j, hash, func(payload []byte) error {
+				return rpc.SubmitBlockPayload(j, auxJ, rbStore, paths, chainRPC, payload)
+			})
+			if n > 0 {
+				applog.Line("chain", fmt.Sprintf("reconsiderblock: reconnected %d block(s)", n))
+				NotifyRPCTip(j, rbStore, utxoCache, tipWait)
+			}
+			return err
 		}
 		recoverHeaderJournalUI = func() (HeaderJournalRecoveryResult, error) {
 			res, err := RecoverHeaderJournal(j, auxJ, p, blockStore)
@@ -5155,6 +5167,9 @@ func Run(ctx context.Context, cfg Config) error {
 				}
 			case "getdata":
 				serve := GetDataServeEnv{Raw: rbStore, Pool: pool, TxIx: txIx}
+				if peerFromHandshake != nil {
+					serve.PeerWitness = chain.HasWitness(peerFromHandshake.Services)
+				}
 				if peerMgr != nil {
 					serve.Bloom = peerMgr.PeerBloom(connectedAddr)
 					serve.OnTxServed = func(txid string) { peerMgr.NoteLocalTxServed(txid) }

@@ -43,6 +43,11 @@ var RebootTestnetHeaderCheckpoints = []HeaderCheckpoint{
 	{0, "d5d619f8be025d4700940883c86f271d08cffa8dd1d3d4afa474c9ed9e8b68a0"},
 }
 
+// RegtestHeaderCheckpoints mirrors Core CRegTestParams checkpointData (genesis only).
+var RegtestHeaderCheckpoints = []HeaderCheckpoint{
+	{0, "3d2160a3b5dc4a9d62e7e66a295f70313ac808440ef7400d6c0772171ce973a5"},
+}
+
 // HeaderCheckpointsFor returns Core checkpoint heights for a network (nil if none).
 func HeaderCheckpointsFor(net Network) []HeaderCheckpoint {
 	switch net {
@@ -50,6 +55,8 @@ func HeaderCheckpointsFor(net Network) []HeaderCheckpoint {
 		return MainnetHeaderCheckpoints
 	case RebootTestnet:
 		return RebootTestnetHeaderCheckpoints
+	case Regtest:
+		return RegtestHeaderCheckpoints
 	default:
 		return nil
 	}

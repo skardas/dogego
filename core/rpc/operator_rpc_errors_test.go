@@ -3838,11 +3838,14 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, code, msg := execSignRawTransaction("testnet", nil, []json.RawMessage{
+		// Witness stacks no longer block legacy signing (DIP-P2MR inputs are
+		// signed by signp2mrtransaction); the call fails later for lack of
+		// prevouts, not because of the witness.
+		_, _, msg := execSignRawTransaction("testnet", nil, []json.RawMessage{
 			json.RawMessage(`"` + hex.EncodeToString(raw) + `"`),
 		})
-		if code != -8 || !strings.Contains(msg, "witness transactions are not supported") {
-			t.Fatalf("code=%d msg=%q", code, msg)
+		if strings.Contains(msg, "witness transactions are not supported") {
+			t.Fatalf("msg=%q", msg)
 		}
 	})
 	t.Run("signrawtransaction_bad_sighashtype", func(t *testing.T) {

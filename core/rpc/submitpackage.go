@@ -50,7 +50,7 @@ func execSubmitPackage(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store
 	}
 	maxBurnKoinu := int64(maxBurnDOGE * 1e8)
 
-	pkg, code, msg := decodeSubmitPackage(hexList)
+	pkg, code, msg := decodeSubmitPackage(hexList, !chain.IsWitnessScheduled(net))
 	if code != 0 {
 		return nil, code, msg
 	}
@@ -239,7 +239,7 @@ func appendEffectiveIncludes(row map[string]interface{}, includes []string) {
 	fees["effective-includes"] = includes
 }
 
-func decodeSubmitPackage(hexList []string) ([]parsedPackageTx, int, string) {
+func decodeSubmitPackage(hexList []string, rejectWitness bool) ([]parsedPackageTx, int, string) {
 	out := make([]parsedPackageTx, 0, len(hexList))
 	for i, hexStr := range hexList {
 		hexStr = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(hexStr), "0x"))
@@ -254,7 +254,7 @@ func decodeSubmitPackage(hexList []string) ([]parsedPackageTx, int, string) {
 		if err != nil {
 			return nil, -22, fmt.Sprintf("submitpackage: TX decode failed at index %d", i)
 		}
-		if tx.HasWitness() {
+		if rejectWitness && tx.HasWitness() {
 			return nil, -8, fmt.Sprintf("submitpackage: witness transactions are not supported at index %d", i)
 		}
 		out = append(out, parsedPackageTx{raw: raw, tx: tx})

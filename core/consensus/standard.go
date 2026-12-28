@@ -6,6 +6,7 @@
 package consensus
 
 import (
+	"dogego/consensus/p2mr"
 	"errors"
 	"fmt"
 
@@ -32,6 +33,11 @@ type StandardPolicy struct {
 	AllowBareMultisig   bool
 	AcceptDataCarrier   bool
 	MaxDatacarrierBytes int // 0 uses MaxDatacarrierBytes default
+	// P2MR makes native P2MR outputs and spends standard (set from the next
+	// block's DIP-P2MR state; wallets must not pay P2MR before activation).
+	P2MR bool
+	// AllowDMSReservation relays the reserved P2PKH witness (enabled by DMB).
+	AllowDMSReservation bool
 }
 
 // DefaultStandardPolicy returns Dogecoin Core defaults (hard dust follows -harddustlimit).
@@ -122,7 +128,8 @@ func isNullDataScript(script []byte) bool {
 func IsStandardScript(script []byte, pol StandardPolicy) bool {
 	typ := ClassifyScriptPubKey(script)
 	if typ == ScriptWitnessProgram {
-		return false
+		_, isP2MR := p2mr.ParseScriptPubKey(script)
+		return pol.P2MR && isP2MR
 	}
 	switch typ {
 	case ScriptPubKey, ScriptPubKeyHash, ScriptScriptHash, ScriptMultisig:

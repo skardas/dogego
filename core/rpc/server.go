@@ -541,6 +541,9 @@ func Handler(chainName string, j HeaderJournal, pool *mempool.Pool, paths *DataP
 	return wrapIfAuth(auth, HandlerCore(chainName, j, pool, paths, blocks, txIndex, relayTx, allowUnverifiedMempool))
 }
 
+// maxRPCRequestBody is Core's MAX_SIZE for one HTTP request body.
+const maxRPCRequestBody = 32 << 20
+
 // HandlerCore is the JSON-RPC handler without HTTP Basic auth (used when auth wraps an outer listener).
 func HandlerCore(chainName string, j HeaderJournal, pool *mempool.Pool, paths *DataPaths, blocks *store.RawBlockStore, txIndex *store.TxIndex, relayTx func([]byte) error, allowUnverifiedMempool bool) http.Handler {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -548,7 +551,9 @@ func HandlerCore(chainName string, j HeaderJournal, pool *mempool.Pool, paths *D
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		// Core caps HTTP bodies at MAX_SIZE (32 MiB). Witness blocks reach
+		// 4,000,000 weight, i.e. up to ~8 MB of hex in submitblock.
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxRPCRequestBody))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

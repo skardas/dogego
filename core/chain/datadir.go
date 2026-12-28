@@ -15,6 +15,8 @@ func ChainDataDirName(net Network) (string, error) {
 		return "mainnet", nil
 	case RebootTestnet:
 		return "testnet", nil
+	case Regtest:
+		return "regtest", nil
 	default:
 		return "", fmt.Errorf("unknown network %d", net)
 	}

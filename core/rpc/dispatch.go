@@ -217,6 +217,10 @@ func SupportedMethods() []string {
 		"truncatetoheight",
 		"uptime",
 		"validateaddress",
+		"getnewp2mraddress",
+		"listp2mraddresses",
+		"signp2mrtransaction",
+		"getp2mrinfo",
 		"verifychain",
 		"verifymessage",
 		"descriptorprocesspsbt",
@@ -531,6 +535,38 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 					"height": syncH,
 				}
 			}
+		}
+		setResult(res)
+		return out
+	case "getnewp2mraddress":
+		res, code, msg := execGetNewP2MRAddress(chainName, paths, params)
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "listp2mraddresses":
+		res, code, msg := execListP2MRAddresses(chainName, paths)
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "signp2mrtransaction":
+		res, code, msg := execSignP2MRTransaction(chainName, paths, params)
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "getp2mrinfo":
+		res, code, msg := execGetP2MRInfo(chainName, j)
+		if code != 0 {
+			setErr(code, msg)
+			return out
 		}
 		setResult(res)
 		return out

@@ -107,7 +107,7 @@ func PackageTxsFeeSize(txs []*wire.Tx, view PrevOutView) (fee int64, size int, e
 			return 0, 0, ferr
 		}
 		fee += f
-		size += len(tx.SerializeForHash())
+		size += TxPolicySize(tx)
 		overlay.addTx(tx)
 	}
 	return fee, size, nil

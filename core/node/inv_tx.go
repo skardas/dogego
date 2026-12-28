@@ -85,6 +85,15 @@ func HandleInvTxFetch(ctx context.Context, w *MsgWriter, p chain.Params, pool *m
 	if len(toFetch) == 0 {
 		return
 	}
+	// After activation ask witness-capable peers for the full serialization
+	// (Core: MSG_WITNESS_TX on getdata, MSG_TX on inv).
+	if witnessFetchEnabled.Load() && pm != nil {
+		if svc, ok := pm.PeerServices(peerAddr); ok && chain.HasWitness(svc) {
+			for i := range toFetch {
+				toFetch[i].Type = wire.InvTypeWitnessTx
+			}
+		}
+	}
 	totalRequested := 0
 	for i := 0; i < len(toFetch); i += maxInvTxFetchPerMessage {
 		end := i + maxInvTxFetchPerMessage

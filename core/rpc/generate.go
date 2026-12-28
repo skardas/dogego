@@ -78,6 +78,12 @@ func execGenerateToAddress(
 	if code, msg := parseOptionalMaxTriesAuxPow(params, 2, 3, "generatetoaddress"); code != 0 {
 		return nil, code, msg
 	}
+	mineAuxPow := false
+	if len(params) > 3 && strings.TrimSpace(string(params[3])) != "null" {
+		var a float64
+		_ = json.Unmarshal(params[3], &a)
+		mineAuxPow = a != 0
+	}
 	h160, err := p2pkhScriptFromAddress(chainName, addr)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid") {
@@ -99,7 +105,13 @@ func execGenerateToAddress(
 	}
 	out := make([]interface{}, 0, int(nblocks))
 	for i := 0; i < int(nblocks); i++ {
-		display, payload, err := mineLegacyBlockToAddress(hj, raw, paths, pool, txIndex, p, net, h160, maxTries)
+		var display string
+		var payload []byte
+		if net == chain.Regtest {
+			display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, mineAuxPow)
+		} else {
+			display, payload, err = mineLegacyBlockToAddress(hj, raw, paths, pool, txIndex, p, net, h160, maxTries)
+		}
 		if err != nil {
 			return nil, -1, "generatetoaddress: " + err.Error()
 		}
@@ -154,11 +166,12 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	copy(tipHdr[:], h80tip)
 	prevLE := pow.BlockHashLE(tipHdr[:])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
 	txs = append(txs, extraTxs...)
+	consensus.AddWitnessCommitment(txs, next, net)
 	merkle := wire.BlockMerkleRoot(txs)
 	var h80 [80]byte
 	binary.LittleEndian.PutUint32(h80[0:4], consensus.ComputeBlockVersion(j, net, tip))
@@ -185,15 +198,9 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	if !found {
 		return "", nil, fmt.Errorf("exceeded maxtries (%d) mining block at height %d", maxTries, next)
 	}
-	var buf []byte
-	buf = append(buf, h80[:]...)
-	buf = append(buf, byte(len(txs)))
-	for _, tx := range txs {
-		txRaw, err := tx.Serialize()
-		if err != nil {
-			return "", nil, err
-		}
-		buf = append(buf, txRaw...)
+	buf, err := serializeBlockPayload(h80[:], nil, txs)
+	if err != nil {
+		return "", nil, err
 	}
 	display = pow.BlockHashHex(h80[:])
 	return display, buf, nil
@@ -210,12 +217,12 @@ func blockTemplatePrevOutView(pool *mempool.Pool, ix *store.TxIndex, raw *store.
 }
 
 // legacyBlockMempoolTxs selects mempool transactions for a legacy block (same greedy policy as getblocktemplate).
-func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.RawBlockStore, paths *DataPaths) ([]*wire.Tx, int64) {
+func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.RawBlockStore, paths *DataPaths, next int64, net chain.Network) ([]*wire.Tx, int64) {
 	if pool == nil {
 		return nil, 0
 	}
 	view := blockTemplatePrevOutView(pool, ix, raw, paths)
-	sel, err := consensus.SelectBlockTemplateTxs(pool, view, consensus.MaxBlockWeight)
+	sel, err := consensus.SelectBlockTemplateTxsAt(pool, view, consensus.MaxBlockWeight, consensus.TemplateTarget{Height: next, Net: net})
 	if err != nil || len(sel.Txs) == 0 {
 		return nil, sel.TotalFees
 	}

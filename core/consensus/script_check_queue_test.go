@@ -6,6 +6,7 @@
 package consensus
 
 import (
+	"dogego/chain"
 	"runtime"
 	"strings"
 	"testing"
@@ -51,7 +52,7 @@ func TestScriptCheckQueueSnapshotsPrevoutScript(t *testing.T) {
 	tx, pk := queueSignedP2PKH(t, [32]byte{1})
 	view := slicePrevOutView{pk: pk}
 	batch := newScriptCheckQueue(2).begin()
-	if err := batch.enqueueTx(4, tx, view, 0); err != nil {
+	if err := batch.enqueueTx(4, tx, view, 0, chain.MainnetDogecoin); err != nil {
 		t.Fatal(err)
 	}
 	// The connect thread may reuse or drop this buffer after the snapshot.
@@ -68,10 +69,10 @@ func TestScriptCheckQueueKeepsEarliestInput(t *testing.T) {
 	txLo.Vin[0].Script[1] ^= 0xff
 	view := slicePrevOutView{pk: pk}
 	batch := newScriptCheckQueue(2).begin()
-	if err := batch.enqueueTx(5, txHi, view, 0); err != nil {
+	if err := batch.enqueueTx(5, txHi, view, 0, chain.MainnetDogecoin); err != nil {
 		t.Fatal(err)
 	}
-	if err := batch.enqueueTx(2, txLo, view, 0); err != nil {
+	if err := batch.enqueueTx(2, txLo, view, 0, chain.MainnetDogecoin); err != nil {
 		t.Fatal(err)
 	}
 	err := batch.wait()
@@ -85,7 +86,7 @@ func TestScriptCheckQueueAllowsGapBetweenInputs(t *testing.T) {
 	tx2, _ := queueSignedP2PKH(t, [32]byte{2})
 	view := slicePrevOutView{pk: pk}
 	batch := newScriptCheckQueue(2).begin()
-	if err := batch.enqueueTx(1, tx1, view, 0); err != nil {
+	if err := batch.enqueueTx(1, tx1, view, 0, chain.MainnetDogecoin); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -95,7 +96,7 @@ func TestScriptCheckQueueAllowsGapBetweenInputs(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	if err := batch.enqueueTx(2, tx2, view, 0); err != nil {
+	if err := batch.enqueueTx(2, tx2, view, 0, chain.MainnetDogecoin); err != nil {
 		t.Fatal(err)
 	}
 	if err := batch.wait(); err != nil {

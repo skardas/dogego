@@ -32,7 +32,7 @@ func CheckBlockPayload(blockRaw []byte, wantBlockID [32]byte, height int64, net 
 	if err := CheckBlockDuplicateSpendsRaw(blockRaw); err != nil {
 		return err
 	}
-	txBytes, err := wire.BlockTxPayloadBytesRaw(blockRaw)
+	txBytes, err := wire.BlockStrippedSizeRaw(blockRaw)
 	if err != nil {
 		return err
 	}
@@ -56,15 +56,21 @@ func CheckBlockPayload(blockRaw []byte, wantBlockID [32]byte, height int64, net 
 			return fmt.Errorf("bad-cb-height: want %d", height)
 		}
 	}
+	wflags := consensusWitnessFlags(height, net)
+	var txs []*wire.Tx
 	if err := wire.ForEachBlockTx(blockRaw, func(i uint32, tx *wire.Tx) error {
-		if err := CheckTransaction(tx, true); err != nil {
+		if err := CheckTransactionFlags(tx, true, wflags); err != nil {
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
 		if i > 0 && IsCoinbaseTx(tx) {
 			return fmt.Errorf("bad-cb-multiple")
 		}
+		txs = append(txs, tx)
 		return nil
 	}); err != nil {
+		return err
+	}
+	if err := CheckBlockWitness(txs, height, net); err != nil {
 		return err
 	}
 	// Legacy sigops do not need a prevout view. P2SH sigops are counted again
@@ -105,6 +111,9 @@ func CheckBlock(pb *wire.ParsedBlock, height int64, net chain.Network) error {
 	if err := checkBlockAuxPowHdr(pb.Header, pb.Aux, height, net); err != nil {
 		return err
 	}
+	if err := CheckBlockWitness(pb.Txs, height, net); err != nil {
+		return err
+	}
 	return CheckBlockSigOpCost(pb, nil)
 }
 
@@ -139,7 +148,7 @@ func checkBlockAuxPowHdr(hdr primitives.BlockHeader, aux *wire.AuxPow, height in
 }
 
 func checkBlockSerializedSize(pb *wire.ParsedBlock) error {
-	sz := wire.BlockTxPayloadBytes(pb)
+	sz := wire.BlockStrippedSize(pb)
 	if sz > MaxBlockBaseSize {
 		return fmt.Errorf("bad-blk-oversize: %d > %d", sz, MaxBlockBaseSize)
 	}

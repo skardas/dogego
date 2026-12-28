@@ -55,6 +55,10 @@ func ValidateUACommentTip(addr, network string) error {
 		if ver != 30 && ver != 22 {
 			return fmt.Errorf("address %q is not a mainnet address", addr)
 		}
+	case "regtest":
+		if ver != 111 && ver != 196 {
+			return fmt.Errorf("address %q is not a regtest address", addr)
+		}
 	default:
 		if ver != 0x41 && ver != 0x42 && ver != 0x71 && ver != 0xc4 {
 			return fmt.Errorf("address %q is not a testnet address", addr)

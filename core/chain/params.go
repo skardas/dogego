@@ -5,7 +5,10 @@
 
 package chain
 
-import "fmt"
+import (
+	"fmt"
+	"sync/atomic"
+)
 
 // Network identifies which chain params set to use.
 type Network int
@@ -15,15 +18,62 @@ const (
 	RebootTestnet Network = iota
 	// MainnetDogecoin matches CMainParams (magic 0xc0c0c0c0, port 22556).
 	MainnetDogecoin
+	// Regtest matches CRegTestParams (magic fa bf b5 da, port 18444): local
+	// regression-test chain with trivial PoW and blocks mined on demand.
+	// Appended last so the numeric values of the other networks are unchanged.
+	Regtest
 )
+
+// IsRegtest reports the regression-test network.
+func (n Network) IsRegtest() bool { return n == Regtest }
 
 // RequireStandard reports whether the mempool enforces the standard
 // transaction rules on this network (Core CChainParams::RequireStandard: true
 // on mainnet, false on testnet, where non-standard transactions are relayed
 // and mined by default).
 func (n Network) RequireStandard() bool {
-	return n == MainnetDogecoin
+	if n == MainnetDogecoin {
+		return true
+	}
+	switch acceptNonStdOverride.Load() {
+	case acceptNonStdForceStandard:
+		return true
+	case acceptNonStdForceNonStandard:
+		return false
+	}
+	return false
 }
+
+const (
+	acceptNonStdDefault int32 = iota
+	acceptNonStdForceStandard
+	acceptNonStdForceNonStandard
+)
+
+// acceptNonStdOverride holds the process-wide -acceptnonstdtxn choice (one
+// network per process). It never relaxes mainnet.
+var acceptNonStdOverride atomic.Int32
+
+// SetAcceptNonStdTxn applies Core -acceptnonstdtxn for net. Like Core, a chain
+// whose params require standard transactions (mainnet) rejects accept=true;
+// testnet and regtest may opt into standardness with accept=false.
+func SetAcceptNonStdTxn(net Network, accept bool) error {
+	if net == MainnetDogecoin {
+		if accept {
+			return fmt.Errorf("acceptnonstdtxn is not currently supported for %s chain", net.Slug())
+		}
+		return nil
+	}
+	if accept {
+		acceptNonStdOverride.Store(acceptNonStdForceNonStandard)
+	} else {
+		acceptNonStdOverride.Store(acceptNonStdForceStandard)
+	}
+	return nil
+}
+
+// ResetAcceptNonStdTxn restores the chain default (tests only).
+func ResetAcceptNonStdTxn() { acceptNonStdOverride.Store(acceptNonStdDefault) }
 
 // Params holds P2P and genesis fields for one network.
 type Params struct {
@@ -111,6 +161,26 @@ func ParamsFor(net Network) (Params, error) {
 			GenesisTime:          1386325540,
 			GenesisNonce:         99943,
 			GenesisBits:          0x1e0ffff0,
+			RelaxedPoW:           false,
+		}, nil
+	case Regtest:
+		// Dogecoin Core CRegTestParams: no DNS or fixed seeds; genesis
+		// CreateGenesisBlock(1296688602, 2, 0x207fffff, 1, 88*COIN).
+		return Params{
+			Net:                  Regtest,
+			Magic:                [4]byte{0xfa, 0xbf, 0xb5, 0xda},
+			Port:                 18444,
+			ProtocolVersion:      ProtocolVersion,
+			NodeNetwork:          NodeNetwork,
+			PubkeyHashAddrID:     111,
+			ScriptHashAddrID:     196,
+			PrivKeyWIFVersion:    239,
+			GenesisMerkleRootHex: "5b2a3f53f605d62c53e62932dac6925e3d74afa5a4b459745c36d42d0ed26a69",
+			GenesisBlockHashHex:  "3d2160a3b5dc4a9d62e7e66a295f70313ac808440ef7400d6c0772171ce973a5",
+			GenesisVer:           1,
+			GenesisTime:          1296688602,
+			GenesisNonce:         2,
+			GenesisBits:          0x207fffff,
 			RelaxedPoW:           false,
 		}, nil
 	default:

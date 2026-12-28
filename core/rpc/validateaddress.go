@@ -21,6 +21,8 @@ func networkFromRPCChainName(chainName string) (chain.Network, error) {
 		return chain.RebootTestnet, nil
 	case "main", "mainnet":
 		return chain.MainnetDogecoin, nil
+	case "regtest":
+		return chain.Regtest, nil
 	default:
 		return 0, fmt.Errorf("unknown chain %q", chainName)
 	}
@@ -35,6 +37,31 @@ func invalidAddressResult() map[string]interface{} {
 }
 
 func validateAddressResult(chainName string, paths *DataPaths, addr string, p chain.Params, redeemScript []byte) map[string]interface{} {
+	if wv, prog, werr := chain.DecodeSegWitAddress(chain.Bech32HRP(p.Net), addr); werr == nil && wv != 0 {
+		spk := chain.WitnessScriptPubKey(wv, prog)
+		typ := "witness_unknown"
+		if wv == 2 && len(prog) == 32 {
+			typ = "witness_v2_p2mr"
+		}
+		out := map[string]interface{}{
+			"isvalid":     true,
+			"address":     strings.ToLower(addr),
+			"ismine":      p2mrWalletHasRoot(paths, spk),
+			"iswatchonly": false,
+			"scriptPubKey": map[string]interface{}{
+				"asm":       scriptToASM(spk),
+				"hex":       hex.EncodeToString(spk),
+				"type":      typ,
+				"address":   strings.ToLower(addr),
+				"addresses": []interface{}{strings.ToLower(addr)},
+			},
+			"isscript":        false,
+			"iswitness":       true,
+			"witness_version": wv,
+			"witness_program": hex.EncodeToString(prog),
+		}
+		return out
+	}
 	v, h160, err := chain.Base58CheckDecode(addr)
 	if err != nil {
 		return invalidAddressResult()

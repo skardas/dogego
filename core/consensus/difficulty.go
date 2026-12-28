@@ -75,7 +75,7 @@ func allowDigishieldMinDifficultyForBlock(v *batchView, prevHeight int64, candTi
 		return false, nil
 	}
 	if dc.EnforceStrictMinDifficulty {
-		powLim := pow.DogePowLimitCompact()
+		powLim := dc.PowLimitCompact()
 		prevBits, err := v.bitsAt(prevHeight)
 		if err != nil {
 			return false, err
@@ -155,7 +155,7 @@ func calculateDogecoinNextWorkRequired(v *batchView, prevHeight int64, firstBloc
 	}
 	bnNew.Mul(bnNew, big.NewInt(modulated))
 	bnNew.Div(bnNew, big.NewInt(retargetSpan))
-	limit, _ := new(big.Int).SetString(PowLimitHex, 16)
+	limit, _ := new(big.Int).SetString(dc.PowLimit(), 16)
 	if bnNew.Cmp(limit) > 0 {
 		bnNew.Set(limit)
 	}
@@ -163,7 +163,7 @@ func calculateDogecoinNextWorkRequired(v *batchView, prevHeight int64, firstBloc
 }
 
 func getNextWorkRequired(v *batchView, prevHeight int64, candTime uint32, dc DogeConsensus) (uint32, error) {
-	powLim := pow.DogePowLimitCompact()
+	powLim := dc.PowLimitCompact()
 	if prevHeight < 0 {
 		return 0, fmt.Errorf("invalid prev height")
 	}

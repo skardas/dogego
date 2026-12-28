@@ -23,6 +23,8 @@ func networkFromUISlug(slug string) (chain.Network, error) {
 		return chain.RebootTestnet, nil
 	case "mainnet":
 		return chain.MainnetDogecoin, nil
+	case "regtest":
+		return chain.Regtest, nil
 	default:
 		return 0, fmt.Errorf("unknown network %q", slug)
 	}

@@ -293,6 +293,9 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 		}
 	case "getdata":
 		serve := GetDataServeEnv{Raw: env.RawBlocks, Pool: env.Pool, TxIx: env.TxIndex, Bloom: pm.PeerBloom(link.addr)}
+		if link.peer != nil {
+			serve.PeerWitness = chain.HasWitness(link.peer.Services)
+		}
 		serve.OnTxServed = func(txid string) { pm.NoteLocalTxServed(txid) }
 		if serve.Raw != nil || serve.Pool != nil || serve.TxIx != nil {
 			_ = HandleInboundGetData(ctx, mw, serve, pl)

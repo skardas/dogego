@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"strings"
 
-	"dogego/chain"
 	"dogego/consensus"
 	"dogego/mempool"
 	"dogego/pow"
@@ -60,7 +59,7 @@ func validateGBTProposal(j HeaderJournal, pool *mempool.Pool, txIndex *store.TxI
 	if !bytes.Equal(hdr.PrevBlock[:], wantPrev[:]) {
 		return "inconclusive-not-best-prevblk"
 	}
-	net, _ := chain.ParseNetwork(chainName)
+	net := networkFromChainName(chainName)
 	if err := consensus.CheckBlockPayload(payload, want, next, net); err != nil {
 		return bip22Reject(err)
 	}
