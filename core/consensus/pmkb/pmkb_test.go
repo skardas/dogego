@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package dmb
+package pmkb
 
 import (
 	"bytes"
@@ -38,7 +38,7 @@ func mainnetGenesisWire(t testing.TB) [32]byte {
 	return g
 }
 
-// TestCrossDIPVector checks the DIP-DMB "Cross-DIP test vector".
+// TestCrossDIPVector checks the DIP-PMKB "Cross-DIP test vector".
 func TestCrossDIPVector(t *testing.T) {
 	var pq [PQKeySize]byte
 	for i := range pq {
@@ -51,35 +51,40 @@ func TestCrossDIPVector(t *testing.T) {
 	if root != h32(t, "4dd23efbec5bcbb8bc9edcb7b2d92a0459ccc55ad998284470980dc7216eeeca") {
 		t.Fatalf("R %x", root)
 	}
-	key := unhex(t, "0323314d19b5eff3c387a420b92c3c3135995d268ece08076a59de4e4dc5356876")
+	key := unhex(t, "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
 	_, list := KeyList([][]byte{key})
-	if hex.EncodeToString(list) != "01210323314d19b5eff3c387a420b92c3c3135995d268ece08076a59de4e4dc5356876" {
+	if hex.EncodeToString(list) != "01210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" {
 		t.Fatalf("list(K) %x", list)
 	}
 	a := unhex(t, "9420811b10571bd4d42e5935ab6c275bf438572764ff9a3bf6ecb2fb251bd10d00000000")
 	m := AuthorizationMessage(mainnetGenesisWire(t), root, a, 100, [][]byte{key})
-	if m != h32(t, "7aed3247ae71b82378539c9b66db3b411c5f4c56f8becfc764e81d4f0991020b") {
+	if m != h32(t, "800dda901295ce8e7c558188e11953488f4b33db42349645e0ede891ae6e21b3") {
 		t.Fatalf("M %x", m)
 	}
 	signers, _ := SignerKeys([][]byte{key})
 	agg, _, err := musig2.KeyAgg(signers)
-	if err != nil || agg != h32(t, "a3d5b2bb03e158d9dd4f28a160b791f95767e111ae8bde8276d9fe6bf339823f") {
+	if err != nil || agg != h32(t, "f9d42fa32f8a46f1b0f07f3e5b3bbe83f9eec0aff5aa8c60b93486b1ac313572") {
 		t.Fatalf("xonly %x %v", agg, err)
 	}
 	var s [64]byte
-	copy(s[:], unhex(t, "432c3a27b1d15b4ac7c832fdffc2993864ed994450d3f8340e52b07cf4f37f2a017501c170682f8942d1d730891b70c92f1f59ba86419d098163df8efcae91c4"))
+	copy(s[:], unhex(t, "cca54c9d09c4f4e90451a18722dc30a60f8df010442d148e8ce152ac55d263ffd5c73e8e99c61942a5db1fb824d5de569eef8ac91c789158640ca8eb38db28af"))
 	if err := VerifyJoint([][]byte{key}, m, s); err != nil {
 		t.Fatal(err)
 	}
 	c := Record(m, s)
-	if c != h32(t, "b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39bef3b4e2e0ac") {
+	if c != h32(t, "fa04aecbbcf5e92dc1548f6d50b25e39e4d23e3c0fe038af1d770ef399cc7980") {
 		t.Fatalf("C %x", c)
 	}
-	if hex.EncodeToString(RecordScript(c)) != "6a24444d4255b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39bef3b4e2e0ac" {
+	if hex.EncodeToString(RecordScript(c)) != "6a24504d4b42fa04aecbbcf5e92dc1548f6d50b25e39e4d23e3c0fe038af1d770ef399cc7980" {
 		t.Fatal("record script")
 	}
 	if got, ok := ParseRecordScript(RecordScript(c)); !ok || got != c {
 		t.Fatal("parse record")
+	}
+	legacy := RecordScript(c)
+	copy(legacy[2:6], []byte{0x44, 0x4d, 0x42, 0x55})
+	if _, ok := ParseRecordScript(legacy); ok {
+		t.Fatal("accepted previous record prefix")
 	}
 }
 
@@ -263,7 +268,7 @@ func TestParseWitnessFraming(t *testing.T) {
 		t.Fatal("short signature accepted")
 	}
 	bad := append([]byte(nil), item...)
-	copy(bad, "DMS1")
+	copy(bad, "PMK1")
 	if _, err := ParseWitness(bad); err == nil {
 		t.Fatal("bad prefix accepted")
 	}
@@ -289,8 +294,14 @@ func TestParseWitnessFraming(t *testing.T) {
 }
 
 func FuzzParseWitness(f *testing.F) {
-	f.Add([]byte("DMS2"))
+	f.Add([]byte("PMKB"))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = ParseWitness(b)
 	})
+}
+
+func TestPMKBWireConstants(t *testing.T) {
+	if RecordTag != "PMKB" || WitnessPrefix != "PMKB" || TagAuthorization != "DogePQ/PMKB/Authorization" || TagRecord != "DogePQ/PMKB/Record" || TagPayment != "DogePQ/PMKB2/Authorize" {
+		t.Fatal("PMKB wire or signing domain changed")
+	}
 }

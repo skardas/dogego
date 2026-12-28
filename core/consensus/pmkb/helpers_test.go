@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package dmb
+package pmkb
 
 import secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 

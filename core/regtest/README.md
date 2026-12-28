@@ -62,21 +62,29 @@ regtest.SolveAuxBlock(hash, bits)                // auxpow hex for createauxbloc
 - Like Core, transactions returned to the mempool by a reorg are not
   re-announced to peers.
 
-## P2MR and DMB tests
+## P2MR and PMKB tests
 
 `p2mr_test.go` starts nodes with `-p2mrheight=120 -acceptnonstdtxn=false`
-(DIP-P2MR, [DIP-0360](../DIPs/dip-0360.md)). `dmb_test.go` adds
-`-dmbheight=140` (DIP-DMB, [DIP-0327](../DIPs/dip-0327.md); record delay 10
+(DIP-P2MR, [DIP-0360](../DIPs/dip-0360.md)). `pmkb_test.go` adds
+`-pmkbheight=140` (DIP-PMKB, [DIP-0327](../DIPs/dip-0327.md); record delay 10
 blocks) and runs a P2MR-only node beside it, fed with `submitblock`, to show
-that every DMB-valid block and the DMB-invalid candidates still pass the
+that every PMKB-valid block and the PMKB-invalid candidates still pass the
 earlier rules (two-stage soft fork).
 
 | Test | Covers |
 |------|--------|
-| `TestDMBEndToEnd` | records via `createdmbrecord` (compressed + uncompressed keys, repeated key), dedicated and coinbase publication, `getdmbproof`, pending legacy payment and child removed at activation, P2PKH output and payout ban, delay boundary, invalid sweeps (missing signer, bad SHRINCS signature, mixed inputs, no sweep), stateless fee bump, mining, second-sweep rejection |
-| `TestDMBOlderRecordPreference` | older-record relay rule in both arrival orders; a miner can still include the other sweep |
-| `TestDMBReorg` | a shallow reorg keeps the sweep, a reorg past the record removes it |
-| `TestDMBRelay` | `NODE_DMB`, `-dmbrelay=0`, P2MR-only peer declines sweeps, DMB relay, wallet rebroadcast to a new DMB peer |
-| `TestDMBBudget` | stateless sweeps of 560 inputs (40,000 units, accepted) and 561 inputs (40,070, rejected) |
+| `TestPMKBEndToEnd` | records via `createpmkbrecord` (compressed + uncompressed keys, repeated key), dedicated and coinbase publication, `getpmkbproof`, pending legacy payment and child removed at activation, P2PKH output and payout ban, delay boundary, invalid sweeps (missing signer, bad SHRINCS signature, mixed inputs, no sweep), stateless fee bump, mining, second-sweep rejection |
+| `TestPMKBOlderRecordPreference` | older-record relay rule in both arrival orders; a miner can still include the other sweep |
+| `TestPMKBReorg` | a shallow reorg keeps the sweep, a reorg past the record removes it |
+| `TestPMKBRelay` | `NODE_PMKB`, `-pmkbrelay=0`, P2MR-only peer declines sweeps, PMKB relay, wallet rebroadcast to a new PMKB peer |
+| `TestPMKBBudget` | stateless sweeps of 560 inputs (40,000 units, accepted) and 561 inputs (40,070, rejected) |
 
-After DMB activation `generatetoaddress` needs a P2SH or P2MR payout address.
+After PMKB activation `generatetoaddress` needs a P2SH or P2MR payout address.
+
+## Joint P2MR and migration checks
+
+From `core`, run `go test -tags regtest -count=1 -timeout 18m -v -run '^Test(PMKB|P2MR)' ./regtest`.
+Use an isolated temporary `DOGEGO_SHRINCS_GUARD_DIR` for tests only.
+The migration tests exercise an independent software signer, proof selection,
+activation, maturity, reorgs, relay and budget limits. They do not require
+a physical signing device. See [wallet RPC migration](../DIPs/dip-0327.md#external-signing).

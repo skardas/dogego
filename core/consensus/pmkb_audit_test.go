@@ -14,21 +14,21 @@ import (
 // A sweep whose first coin has no known confirmation height (Height 0 from
 // a mempool or chain-scan view) fails closed instead of being checked with
 // birth 0.
-func TestDMBSweepUnknownBirthFailsClosed(t *testing.T) {
-	withDMBHeight(t, 100, 110)
+func TestPMKBSweepUnknownBirthFailsClosed(t *testing.T) {
+	withPMKBHeight(t, 100, 110)
 	pk := append([]byte{0x02}, bytes.Repeat([]byte{9}, 32)...)
 	sig := append(bytes.Repeat([]byte{0x30}, 70), 0x01)
 	ss := append(append([]byte{byte(len(sig))}, sig...), append([]byte{byte(len(pk))}, pk...)...)
 	tx := &wire.Tx{Version: 2,
-		Vin:  []wire.TxIn{{PrevHash: [32]byte{1}, Script: ss, Sequence: 0xffffffff, Witness: [][]byte{[]byte("DMS2xxxx")}}},
+		Vin:  []wire.TxIn{{PrevHash: [32]byte{1}, Script: ss, Sequence: 0xffffffff, Witness: [][]byte{[]byte("PMKBxxxx")}}},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}
 	w := &witnessTxContext{
-		spent:  []PrevOut{{Value: 2, PkScript: dmbP2PKHSpk(1), Height: 0}},
-		net:    witnessTestNet,
-		dmbEnv: &DMBEnv{Height: 130, Journal: &fakeHeaderChain{hdrs: map[int64][]byte{}}},
+		spent:   []PrevOut{{Value: 2, PkScript: pmkbP2PKHSpk(1), Height: 0}},
+		net:     witnessTestNet,
+		pmkbEnv: &PMKBEnv{Height: 130, Journal: &fakeHeaderChain{hdrs: map[int64][]byte{}}},
 	}
-	if err := verifyDMBSweep(tx, w); !errors.Is(err, ErrDMBContext) {
+	if err := verifyPMKBSweep(tx, w); !errors.Is(err, ErrPMKBContext) {
 		t.Fatalf("unknown birth: %v", err)
 	}
 }
@@ -46,8 +46,8 @@ func headerWithRoot(prev [32]byte, root byte) []byte {
 // In block mode the script workers read anchor roots only from snapshots
 // taken on the connect thread, and Confirm rejects the block when the
 // header chain moved to another branch meanwhile.
-func TestDMBEnvBlockSnapshot(t *testing.T) {
-	withDMBHeight(t, 100, 110)
+func TestPMKBEnvBlockSnapshot(t *testing.T) {
+	withPMKBHeight(t, 100, 110)
 	j := &fakeHeaderChain{hdrs: map[int64][]byte{}}
 	var prev [32]byte
 	for h := int64(100); h < 130; h++ {
@@ -55,7 +55,7 @@ func TestDMBEnvBlockSnapshot(t *testing.T) {
 		prev = pow.BlockHashLE(j.hdrs[h])
 	}
 	block := headerWithRoot(pow.BlockHashLE(j.hdrs[129]), 0xbb)
-	env := NewBlockDMBEnv(130, j, block)
+	env := NewBlockPMKBEnv(130, j, block)
 	ctx, err := env.context(witnessTestNet)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestDMBEnvBlockSnapshot(t *testing.T) {
 		t.Fatal("worker read the journal directly")
 	}
 	// A block without sweeps resolves nothing and needs no header chain.
-	if err := NewBlockDMBEnv(130, nil, block).Confirm(); err != nil {
+	if err := NewBlockPMKBEnv(130, nil, block).Confirm(); err != nil {
 		t.Fatalf("no sweeps: %v", err)
 	}
 	r, _ := env.readRoot(105)
@@ -77,37 +77,37 @@ func TestDMBEnvBlockSnapshot(t *testing.T) {
 	}
 	// A reorg replaced the anchor block (and so every later header).
 	j.hdrs[105] = headerWithRoot([32]byte{7}, 0xee)
-	if err := env.Confirm(); !errors.Is(err, ErrDMBContext) {
+	if err := env.Confirm(); !errors.Is(err, ErrPMKBContext) {
 		t.Fatalf("changed anchor: %v", err)
 	}
 	j.hdrs[105] = headerWithRoot(pow.BlockHashLE(j.hdrs[104]), 105)
 	// The parent left the header chain.
 	j.hdrs[129] = headerWithRoot(pow.BlockHashLE(j.hdrs[128]), 0x01)
-	if err := env.Confirm(); !errors.Is(err, ErrDMBContext) {
+	if err := env.Confirm(); !errors.Is(err, ErrPMKBContext) {
 		t.Fatalf("parent gone: %v", err)
 	}
 	// Mempool mode keeps reading the journal.
-	mctx, _ := (&DMBEnv{Height: 130, Journal: j}).context(witnessTestNet)
+	mctx, _ := (&PMKBEnv{Height: 130, Journal: j}).context(witnessTestNet)
 	if _, ok := mctx.MerkleRootAt(105); !ok {
 		t.Fatal("mempool mode root")
 	}
 	// A typed-nil journal is treated as missing.
 	var nilJ *fakeHeaderChain
-	if _, err := (&DMBEnv{Height: 130, Journal: nilJ}).context(witnessTestNet); !errors.Is(err, ErrDMBContext) {
+	if _, err := (&PMKBEnv{Height: 130, Journal: nilJ}).context(witnessTestNet); !errors.Is(err, ErrPMKBContext) {
 		t.Fatalf("typed nil journal: %v", err)
 	}
 }
 
-// dmbSweepCost is safe to call on an unframed transaction.
-func TestDMBSweepCostRequiresFraming(t *testing.T) {
+// pmkbSweepCost is safe to call on an unframed transaction.
+func TestPMKBSweepCostRequiresFraming(t *testing.T) {
 	tx := &wire.Tx{Version: 2,
 		Vin: []wire.TxIn{
 			{PrevHash: [32]byte{1}, Sequence: 0xffffffff},
-			{PrevHash: [32]byte{2}, Sequence: 0xffffffff, Witness: [][]byte{[]byte("DMS2xxxx")}},
+			{PrevHash: [32]byte{2}, Sequence: 0xffffffff, Witness: [][]byte{[]byte("PMKBxxxx")}},
 		},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}
-	if _, err := dmbSweepCost(tx); !errors.Is(err, ErrBadDMSReservation) {
+	if _, err := pmkbSweepCost(tx); !errors.Is(err, ErrBadPMKBReservation) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func (o oneRaw) Get([32]byte) ([]byte, error) { return o.raw, nil }
 func TestChainPrevOutViewHeights(t *testing.T) {
 	cb := &wire.Tx{Version: 1,
 		Vin:  []wire.TxIn{{PrevIdx: 0xffffffff, Script: []byte{1, 1, 1}, Sequence: 0xffffffff}},
-		Vout: []wire.TxOut{{Value: 5, PkScript: dmbP2PKHSpk(3)}},
+		Vout: []wire.TxOut{{Value: 5, PkScript: pmkbP2PKHSpk(3)}},
 	}
 	cbRaw, _ := cb.Serialize()
 	var h80 [80]byte

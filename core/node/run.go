@@ -2314,14 +2314,14 @@ func Run(ctx context.Context, cfg Config) error {
 			admit := func(raw []byte) error {
 				return AdmitInboundTx(raw, "reorg", nil, nil, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, peerFeeFilters.Max(), cfg.FullRBF, cfg.Standard, cfg.MempoolLimits)
 			}
-			if consensus.DMBActivationHeight(cfg.Network) != consensus.NoActivationHeight {
-				// DIP-DMB: resurrect and recheck on the selected branch once
+			if consensus.PMKBActivationHeight(cfg.Network) != consensus.NoActivationHeight {
+				// DIP-PMKB: resurrect and recheck on the selected branch once
 				// the reorganization settles, not at the temporary tip.
-				dmbReorg.schedule(func() {
+				pmkbReorg.schedule(func() {
 					if len(raws) > 0 {
 						ResurrectDisconnectedMempoolTxs(pool, orphans, raws, admit)
 					}
-					RecheckMempoolDMB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, true)
+					RecheckMempoolPMKB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, true)
 				})
 				return
 			}
@@ -2332,8 +2332,8 @@ func Run(ctx context.Context, cfg Config) error {
 		})
 		blockStore.SetOnChainActiveAdvance(func(h int64) {
 			if pool != nil {
-				if !dmbReorg.deferIfPending() {
-					RecheckMempoolDMB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, false)
+				if !pmkbReorg.deferIfPending() {
+					RecheckMempoolPMKB(pool, utxoCache, txIx, rbStore, j, cfg.Network, cfg.Standard, false)
 				}
 			}
 			NotifyRPCTip(j, rbStore, utxoCache, tipWait)

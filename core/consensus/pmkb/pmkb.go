@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// Package dmb implements DIP-DMB (Doge Migration Bind): P2PKH sweeps that
+// Package pmkb implements DIP-PMKB (P2PKH Migration Key Binding): P2PKH sweeps that
 // open a delayed on-chain commitment with a MuSig2 authorization over the
 // legacy keys and a SHRINCS signature over the payment.
-package dmb
+package pmkb
 
 import (
 	"bytes"
@@ -21,8 +21,9 @@ import (
 
 // Protocol constants.
 const (
-	WitnessPrefix = "DMS2"
-	RecordTag     = "DMBU"
+	// The record and witness use the same four bytes in distinct script and witness fields.
+	WitnessPrefix = "PMKB"
+	RecordTag     = "PMKB"
 	PQKeySize     = 48
 	JointSigSize  = 64
 	MaxDepth      = 32
@@ -34,12 +35,12 @@ const (
 	CostJointFixed    int64 = 50
 	CostJointPerInput int64 = 24
 
-	TagAuthorization = "DogePQ/DMB/Authorization"
-	TagRecord        = "DogePQ/DMB/Record"
-	TagPayment       = "DogePQ/DMB2/Authorize"
+	TagAuthorization = "DogePQ/PMKB/Authorization"
+	TagRecord        = "DogePQ/PMKB/Record"
+	TagPayment       = "DogePQ/PMKB2/Authorize"
 )
 
-// Delays in blocks (DIP-DMB "Activation and delay").
+// Delays in blocks (DIP-PMKB "Activation and delay").
 const (
 	DelayMainnet int64 = 1440
 	DelayTestnet int64 = 144
@@ -48,24 +49,24 @@ const (
 
 // Errors.
 var (
-	ErrWitness      = errors.New("dmb-bad-witness")
-	ErrProof        = errors.New("dmb-bad-proof")
-	ErrCarrier      = errors.New("dmb-bad-carrier")
-	ErrRecord       = errors.New("dmb-bad-record")
-	ErrAnchor       = errors.New("dmb-bad-anchor")
-	ErrImmature     = errors.New("dmb-record-immature")
-	ErrBirth        = errors.New("dmb-bad-birth-height")
-	ErrKeys         = errors.New("dmb-bad-keys")
-	ErrJointSig     = errors.New("dmb-bad-joint-signature")
-	ErrPaymentSig   = errors.New("dmb-bad-payment-signature")
-	ErrScriptSig    = errors.New("dmb-bad-scriptsig")
-	ErrMixedInputs  = errors.New("dmb-mixed-inputs")
-	ErrMissingSweep = errors.New("dmb-p2pkh-spend-without-sweep")
-	ErrP2PKHOutput  = errors.New("dmb-p2pkh-output")
-	ErrCost         = errors.New("dmb-bad-cost")
+	ErrWitness      = errors.New("pmkb-bad-witness")
+	ErrProof        = errors.New("pmkb-bad-proof")
+	ErrCarrier      = errors.New("pmkb-bad-carrier")
+	ErrRecord       = errors.New("pmkb-bad-record")
+	ErrAnchor       = errors.New("pmkb-bad-anchor")
+	ErrImmature     = errors.New("pmkb-record-immature")
+	ErrBirth        = errors.New("pmkb-bad-birth-height")
+	ErrKeys         = errors.New("pmkb-bad-keys")
+	ErrJointSig     = errors.New("pmkb-bad-joint-signature")
+	ErrPaymentSig   = errors.New("pmkb-bad-payment-signature")
+	ErrScriptSig    = errors.New("pmkb-bad-scriptsig")
+	ErrMixedInputs  = errors.New("pmkb-mixed-inputs")
+	ErrMissingSweep = errors.New("pmkb-p2pkh-spend-without-sweep")
+	ErrP2PKHOutput  = errors.New("pmkb-p2pkh-output")
+	ErrCost         = errors.New("pmkb-bad-cost")
 )
 
-// RecordScript returns the commitment output 6a 24 "DMBU" || C.
+// RecordScript returns the commitment output 6a 24 "PMKB" || C.
 func RecordScript(c [32]byte) []byte {
 	out := make([]byte, 0, 38)
 	out = append(out, 0x6a, 0x24)
@@ -93,13 +94,13 @@ type Proof struct {
 	Branch   [][32]byte
 }
 
-// Witness is the parsed DMS2 item.
+// Witness is the parsed PMKB item.
 type Witness struct {
 	PQKey      [PQKeySize]byte
 	Proof      Proof
 	S          [JointSigSize]byte
 	PaymentSig []byte
-	// Prefix is "DMS2" || PQKey || proof || S, as bound by the payment digest.
+	// Prefix is "PMKB" || PQKey || proof || S, as bound by the payment digest.
 	Prefix []byte
 	// Carrier is the decoded stripped carrier transaction.
 	CarrierTx *wire.Tx
@@ -181,14 +182,14 @@ func EncodeProof(p Proof) []byte {
 	return out
 }
 
-// BuildPrefix returns "DMS2" || PQKey || proof || S.
+// BuildPrefix returns "PMKB" || PQKey || proof || S.
 func BuildPrefix(pq [PQKeySize]byte, p Proof, s [JointSigSize]byte) []byte {
 	out := append([]byte(WitnessPrefix), pq[:]...)
 	out = append(out, EncodeProof(p)...)
 	return append(out, s[:]...)
 }
 
-// ParseWitness decodes and frame-checks a DMS2 item: lengths, depth,
+// ParseWitness decodes and frame-checks a PMKB item: lengths, depth,
 // position, carrier encoding and the SHRINCS indicator and length. It does
 // not check signatures, the anchor or the record.
 func ParseWitness(item []byte) (*Witness, error) {
@@ -515,7 +516,7 @@ func VerifySweep(ctx Context, tx *wire.Tx, spent []SpentOutput, keys [][]byte, b
 	}
 	recC, ok := ParseRecordScript(w.CarrierTx.Vout[w.Proof.Vout].PkScript)
 	if !ok {
-		return nil, fmt.Errorf("%w: output is not a DMBU record", ErrRecord)
+		return nil, fmt.Errorf("%w: output is not a PMKB record", ErrRecord)
 	}
 	h := int64(w.Proof.Height)
 	if h >= ctx.Height {

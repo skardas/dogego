@@ -33,8 +33,8 @@ func LocalServiceNames(services uint64) []string {
 	if services&(1<<10) != 0 {
 		names = append(names, "NETWORK_LIMITED")
 	}
-	if services&(1<<24) != 0 { // NODE_DMB (DIP-DMB, experimental bit)
-		names = append(names, "DMB")
+	if services&(1<<24) != 0 { // NODE_PMKB (DIP-PMKB, experimental bit)
+		names = append(names, "PMKB")
 	}
 	if len(names) == 0 {
 		return []string{}

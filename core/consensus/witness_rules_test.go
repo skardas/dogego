@@ -233,7 +233,7 @@ func p2pkhSpk(b byte) []byte {
 	return append(append([]byte{0x76, 0xa9, 0x14}, bytes.Repeat([]byte{b}, 20)...), 0x88, 0xac)
 }
 
-func TestDMSReservationFraming(t *testing.T) {
+func TestPMKBReservationFraming(t *testing.T) {
 	withP2MRHeight(t, 1)
 	fl := flagsAt(5)
 	mk := func(n int) (*wire.Tx, []PrevOut) {
@@ -247,7 +247,7 @@ func TestDMSReservationFraming(t *testing.T) {
 	}
 	item := func(n int) []byte {
 		b := make([]byte, n)
-		copy(b, DMSPrefix)
+		copy(b, PMKBPrefix)
 		return b
 	}
 	cases := []struct {
@@ -257,9 +257,9 @@ func TestDMSReservationFraming(t *testing.T) {
 	}{
 		{"4 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(4)} }, true},
 		{"8192 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(8192)} }, true},
-		{"3 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{[]byte("DMS")} }, false},
+		{"3 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{[]byte("PMK")} }, false},
 		{"8193 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(8193)} }, false},
-		{"wrong prefix", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{[]byte("DMS1xxxx")} }, false},
+		{"wrong prefix", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{[]byte{0x44, 0x4d, 0x53, 0x32}} }, false},
 		{"two items", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(10), item(10)} }, false},
 		{"wrong input", func(tx *wire.Tx) { tx.Vin[1].Witness = [][]byte{item(10)} }, false},
 		{"extra witness on input 1", func(tx *wire.Tx) {
@@ -275,8 +275,8 @@ func TestDMSReservationFraming(t *testing.T) {
 			if c.ok != (err == nil) {
 				t.Fatalf("got %v", err)
 			}
-			if c.ok && !HasDMSReservation(tx, spent) {
-				t.Fatal("HasDMSReservation")
+			if c.ok && !HasPMKBReservation(tx, spent) {
+				t.Fatal("HasPMKBReservation")
 			}
 		})
 	}
@@ -315,12 +315,12 @@ func TestStandardnessOfWitness(t *testing.T) {
 	if IsStandardScript(p2mr.ScriptPubKey([32]byte{}), pol) {
 		t.Fatal("P2MR output nonstandard before activation")
 	}
-	// DMS2 reservation is nonstandard by default.
+	// PMKB reservation is nonstandard by default.
 	ltx := legacyTx([32]byte{9})
-	ltx.Vin[0].Witness = [][]byte{[]byte("DMS2abcd")}
+	ltx.Vin[0].Witness = [][]byte{[]byte("PMKBabcd")}
 	lview := mapView{outpointKey([32]byte{9}, 0): {Value: 10, PkScript: p2pkhSpk(1)}}
-	if err := IsWitnessStandard(ltx, lview, DefaultStandardPolicy()); err == nil || !strings.Contains(err.Error(), "dms2") {
-		t.Fatalf("DMS2 relay: %v", err)
+	if err := IsWitnessStandard(ltx, lview, DefaultStandardPolicy()); err == nil || !strings.Contains(err.Error(), "pmkb") {
+		t.Fatalf("PMKB relay: %v", err)
 	}
 }
 

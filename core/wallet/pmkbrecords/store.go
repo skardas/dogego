@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// Package dmbrecords keeps the DIP-DMB recovery data a wallet must not
+// Package pmkbrecords keeps the DIP-PMKB recovery data a wallet must not
 // lose: the exact joint signature S, the message inputs and the migration
 // key root for every record it prepared. A seed alone may not reproduce S.
-package dmbrecords
+package pmkbrecords
 
 import (
 	"encoding/json"
@@ -16,9 +16,9 @@ import (
 )
 
 // FileName is the record file inside the chain data directory.
-const FileName = "dmb_records.json"
+const FileName = "pmkb_records.json"
 
-// Record is one prepared DMB commitment.
+// Record is one prepared PMKB commitment.
 type Record struct {
 	C             string   `json:"record"`          // hex C
 	M             string   `json:"message"`         // hex M
@@ -52,7 +52,7 @@ var (
 // Open loads (or creates on first write) the store in dir.
 func Open(dir string) (*Store, error) {
 	if dir == "" {
-		return nil, errors.New("dmb records: no data directory")
+		return nil, errors.New("pmkb records: no data directory")
 	}
 	path := filepath.Join(dir, FileName)
 	openMu.Lock()

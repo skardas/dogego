@@ -8,6 +8,7 @@ package p2mrkeys
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,8 @@ import (
 	"dogego/pqcrypto/falconpadded"
 	"dogego/pqcrypto/p521"
 	"dogego/pqcrypto/shrincs"
+
+	"github.com/cockroachdb/pebble/vfs"
 )
 
 // FileName is the keystore file inside the chain data directory.
@@ -51,9 +54,10 @@ type fileFormat struct {
 
 // Store is a file-backed keystore. It is safe for concurrent use.
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	entries []*Entry
+	mu       sync.Mutex
+	path     string
+	entries  []*Entry
+	diskHash [32]byte
 	// states holds the one StatefulSigner of each stateful SHRINCS key
 	// (keyed by root and key index). shrincs requires a single signer per
 	// key: two signers built from the same persisted position would sign
@@ -72,6 +76,17 @@ func Open(dir string) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("p2mr wallet: no data directory")
 	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(abs, 0700); err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil, err
+	}
 	path := filepath.Join(dir, FileName)
 	openMu.Lock()
 	defer openMu.Unlock()
@@ -87,6 +102,7 @@ func Open(dir string) (*Store, error) {
 			return nil, fmt.Errorf("p2mr wallet: %w", err)
 		}
 		s.entries = f.Entries
+		s.diskHash = sha256.Sum256(b)
 	case errors.Is(err, os.ErrNotExist):
 	default:
 		return nil, err
@@ -99,6 +115,21 @@ func (s *Store) saveLocked() error {
 	b, err := json.MarshalIndent(fileFormat{Version: 1, Entries: s.entries}, "", "  ")
 	if err != nil {
 		return err
+	}
+	// Refuse stale writers, including other processes using this wallet.
+	lock, err := vfs.Default.Lock(s.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	var current [32]byte
+	if raw, e := os.ReadFile(s.path); e == nil {
+		current = sha256.Sum256(raw)
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	if current != s.diskHash {
+		return errors.New("p2mr wallet changed on disk, reopen before writing")
 	}
 	tmp := s.path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -119,6 +150,7 @@ func (s *Store) saveLocked() error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
+	s.diskHash = sha256.Sum256(b)
 	return syncDir(filepath.Dir(s.path))
 }
 
@@ -187,6 +219,15 @@ func (s *Store) New(policy string, stateful bool, label string) (*Entry, error) 
 	if err != nil {
 		return nil, err
 	}
+	if stateful {
+		for _, signer := range signers {
+			if sg, ok := signer.(*p2mr.SHRINCSSigner); ok {
+				if err := enrol(sg.Key); err != nil {
+					return nil, fmt.Errorf("SHRINCS guard enrolment: %w", err)
+				}
+			}
+		}
+	}
 	e.Body = hex.EncodeToString(body)
 	e.Root = hex.EncodeToString(root[:])
 	s.mu.Lock()
@@ -238,6 +279,11 @@ func (s *Store) PublicKeys(e *Entry) ([][]byte, error) {
 // next position in the keystore before each signature.
 func (s *Store) Signers(e *Entry) ([]p2mr.KeySigner, error) {
 	return s.signersLocked(e, true)
+}
+
+// StatelessSigners never touches the position counter or guard.
+func (s *Store) StatelessSigners(e *Entry) ([]p2mr.KeySigner, error) {
+	return s.signersLocked(e, false)
 }
 
 func (s *Store) signersLocked(e *Entry, withState bool) ([]p2mr.KeySigner, error) {
@@ -313,7 +359,8 @@ func (s *Store) statefulSigner(root string, idx int, sk *shrincs.PrivateKey) (*s
 			e.Keys[idx].Next = old
 			return err
 		}
-		return nil
+		// A failed reservation consumes a position but never releases a signature.
+		return closePosition(sk, next-1)
 	})
 	if s.states == nil {
 		s.states = map[string]*shrincs.StatefulSigner{}

@@ -105,8 +105,8 @@ func execGenerateToAddress(
 		var payload []byte
 		if net == chain.Regtest {
 			if tip, terr := hj.TipHeight(); terr == nil {
-				if err := consensus.CheckDMBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: payout}}}, consensusFlagsForNext(tip+1, net)); err != nil {
-					return nil, -8, "generatetoaddress: P2PKH coinbase payouts are invalid once DIP-DMB is active; use a P2SH or P2MR address"
+				if err := consensus.CheckPMKBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: payout}}}, consensusFlagsForNext(tip+1, net)); err != nil {
+					return nil, -8, "generatetoaddress: P2PKH coinbase payouts are invalid once DIP-PMKB is active; use a P2SH or P2MR address"
 				}
 				if msg := p2mrPayoutInactive(payout, tip+1, net); msg != "" {
 					return nil, -8, "generatetoaddress: " + msg

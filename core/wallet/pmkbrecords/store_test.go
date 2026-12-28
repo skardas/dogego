@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package dmbrecords
+package pmkbrecords
 
 import (
 	"os"

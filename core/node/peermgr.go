@@ -1062,7 +1062,7 @@ func (pm *PeerMgr) tryDialMore(ctx context.Context) {
 	if len(addrs) == 0 {
 		return
 	}
-	addrs = pm.preferDMBForLastSlot(addrs, want)
+	addrs = pm.preferPMKBForLastSlot(addrs, want)
 	type dialResult struct {
 		addr      string
 		c         net.Conn
@@ -1285,7 +1285,7 @@ func (pm *PeerMgr) attachSession(ctx context.Context, addr string, conn net.Conn
 	}
 	go runRelayPeerSession(sessCtx, env, pm, link)
 	if !inbound {
-		pm.dmbWalletPeerReady(link, env)
+		pm.pmkbWalletPeerReady(link, env)
 	}
 	if k := pm.txBroadcastKeeper(); k != nil {
 		k.Wake()

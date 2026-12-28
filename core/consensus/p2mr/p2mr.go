@@ -37,13 +37,13 @@ const (
 
 // Signature suites.
 //
-// DIP-P2MR assigns 0x04 to SHRINCS and leaves the P-521 and Falcon
-// identifiers to be allocated before interoperability testing. The values
-// below are PROVISIONAL and must be replaced once the DIP pins them.
+// DogeGo interoperability profile v1. Changing IDs changes leaf roots.
+// Keep this mapping stable until an explicitly versioned deployment.
+// The upstream draft has no network-wide P-521 or Falcon allocation.
 const (
 	SuiteSHRINCS byte = 0x04
-	SuiteP521    byte = 0x05 // provisional
-	SuiteFalcon  byte = 0x06 // provisional
+	SuiteP521    byte = 0x05
+	SuiteFalcon  byte = 0x06
 )
 
 // Size limits.
@@ -61,7 +61,7 @@ const (
 const (
 	MaxInputCost int64 = 16_000
 	MaxTxCost    int64 = 40_000
-	// MaxBlockCost is shared by P2MR spends and, after DMB activates, DMB sweeps.
+	// MaxBlockCost is shared by P2MR spends and, after PMKB activates, PMKB sweeps.
 	MaxBlockCost int64 = 400_000
 
 	CostP521             int64 = 2_650

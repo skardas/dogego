@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package dmb
+package pmkb
 
 import (
 	"crypto/rand"

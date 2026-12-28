@@ -37,7 +37,7 @@ func (v *ChainPrevOutView) annotate(p PrevOut, blockHashLE [32]byte, pos uint32)
 	if v.Headers == nil || isNilIface(v.Headers) {
 		return p
 	}
-	// HeightByDisplayHash falls back to the whole-chain index: DMB coins are
+	// HeightByDisplayHash falls back to the whole-chain index: PMKB coins are
 	// dormant, usually far older than the recent hash cache covers.
 	h, err := v.Headers.HeightByDisplayHash(txidDisplayFromLE(blockHashLE))
 	if err != nil || h < 0 {
