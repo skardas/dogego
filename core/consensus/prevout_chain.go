@@ -163,22 +163,6 @@ func ConnectBlockPrevOutView(index TxIndexer, raw RawBlockGetter, utxo UtxoOutpo
 	return UtxoPrevOutView{Source: utxo}
 }
 
-// ConnectBlockPrevOutViewHeaders is ConnectBlockPrevOutView whose tx-index
-// fallback reports confirmation heights from headers.
-func ConnectBlockPrevOutViewHeaders(index TxIndexer, raw RawBlockGetter, utxo UtxoOutpointSource, headers HeaderChain) PrevOutView {
-	var views MultiPrevOutView
-	if utxo != nil {
-		views = append(views, UtxoPrevOutView{Source: utxo})
-	}
-	if index != nil && raw != nil {
-		views = append(views, &ChainPrevOutView{Index: index, Raw: raw, Headers: headers})
-	}
-	if len(views) == 0 {
-		return nil
-	}
-	return views
-}
-
 func admissionPrevOutView(pool MempoolPool, utxo PrevOutView, index TxIndexer, raw RawBlockGetter) PrevOutView {
 	var views []PrevOutView
 	if !isNilIface(pool) {
