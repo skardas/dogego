@@ -1062,6 +1062,7 @@ func (pm *PeerMgr) tryDialMore(ctx context.Context) {
 	if len(addrs) == 0 {
 		return
 	}
+	addrs = pm.preferPSTBForLastSlot(addrs, want)
 	type dialResult struct {
 		addr      string
 		c         net.Conn
@@ -1283,6 +1284,9 @@ func (pm *PeerMgr) attachSession(ctx context.Context, addr string, conn net.Conn
 		maybeNegotiateExtensions(conn, pm.params.Magic, addr, extMgr, mw)
 	}
 	go runRelayPeerSession(sessCtx, env, pm, link)
+	if !inbound {
+		pm.pstbWalletPeerReady(link, env)
+	}
 	if k := pm.txBroadcastKeeper(); k != nil {
 		k.Wake()
 	}

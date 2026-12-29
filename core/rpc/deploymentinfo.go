@@ -56,6 +56,9 @@ func execGetDeploymentInfo(j HeaderJournal, raw *store.RawBlockStore, paths *Dat
 	if h := consensus.P2MRActivationHeight(net); h != consensus.NoActivationHeight {
 		deployments["p2mr"] = map[string]interface{}{"type": "buried", "height": h, "active": height >= h}
 	}
+	if h := consensus.PSTBActivationHeight(net); h != consensus.NoActivationHeight {
+		deployments["pstb"] = map[string]interface{}{"type": "buried", "height": h, "active": height >= h}
+	}
 	for _, dep := range p.Deployments {
 		deployments[dep.Name] = bip9DeploymentInfo(jAt, net, dep, p, height, dc.CSVHeight)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"dogego/chain"
+	"dogego/consensus"
 )
 
 func testP2PKH(t *testing.T, p chain.Params, fill byte) string {
@@ -74,5 +75,24 @@ func TestResolveMiningPayoutEmptyUsesWallet(t *testing.T) {
 	pay, warn = resolveMiningPayout(p, "not-an-address", "")
 	if warn == "" || pay.Addr != "" {
 		t.Fatalf("invalid empty fallback pay=%+v warn=%q", pay, warn)
+	}
+}
+
+func TestP2MRMiningPayoutSelection(t *testing.T) {
+	old := consensus.P2MRActivationHeight(chain.Regtest)
+	if err := consensus.SetRegtestP2MRHeight(120); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = consensus.SetRegtestP2MRHeight(old) })
+	p, _ := chain.ParamsFor(chain.Regtest)
+	addr, err := chain.EncodeSegWitAddress(chain.Bech32HRP(p.Net), 2, append([]byte{1}, make([]byte, 31)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{addr, chain.Base58CheckEncode(p.ScriptHashAddrID, make([]byte, 20))} {
+		pay, warn := resolveMiningPayout(p, a, testP2PKH(t, p, 1))
+		if warn != "" || pay.Addr != a {
+			t.Fatalf("%v %s", pay, warn)
+		}
 	}
 }

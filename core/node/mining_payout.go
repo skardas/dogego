@@ -13,10 +13,11 @@ import (
 
 	"dogego/applog"
 	"dogego/chain"
+	"dogego/rpc"
 )
 
 // miningPayout is the coinbase address solo mining and generate pay on this run.
-// Source is "miningaddress" when dogecoinconf.json supplied a valid P2PKH for
+// Source is "miningaddress" when dogecoinconf.json supplied a valid payout for
 // this network, or "wallet" when the built-in receive address is the fallback.
 type miningPayout struct {
 	Addr   string
@@ -35,17 +36,17 @@ func loadCoinbasePay(v *atomic.Value) miningPayout {
 	return p
 }
 
-// resolveMiningPayout picks the coinbase address. A valid configured P2PKH wins
+// resolveMiningPayout picks the coinbase address. A valid configured payout wins
 // over the wallet receive address. An empty or invalid miningaddress falls
 // back to the wallet. warn is set when the configured value was rejected.
 func resolveMiningPayout(p chain.Params, configured, walletAddr string) (miningPayout, string) {
 	configured = strings.TrimSpace(configured)
 	walletAddr = strings.TrimSpace(walletAddr)
 	if configured != "" {
-		if validMiningP2PKH(p, configured) {
+		if rpc.ValidMiningAddress(p.Net, configured) {
 			return miningPayout{Addr: configured, Source: "miningaddress"}, ""
 		}
-		why := "miningaddress is not a valid P2PKH address for this network"
+		why := "miningaddress is not a valid payout address for this network"
 		if walletAddr != "" {
 			return miningPayout{Addr: walletAddr, Source: "wallet"}, why
 		}
@@ -55,14 +56,6 @@ func resolveMiningPayout(p chain.Params, configured, walletAddr string) (miningP
 		return miningPayout{Addr: walletAddr, Source: "wallet"}, ""
 	}
 	return miningPayout{}, ""
-}
-
-func validMiningP2PKH(p chain.Params, addr string) bool {
-	if p.PubkeyHashAddrID == 0 {
-		return false
-	}
-	v, _, err := chain.Base58CheckDecode(addr)
-	return err == nil && v == p.PubkeyHashAddrID
 }
 
 func miningPayoutPhrase(addr, source string) string {

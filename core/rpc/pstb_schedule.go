@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: MIT
+
+package rpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"sync"
+	"time"
+
+	"dogego/chain"
+	"dogego/consensus"
+	"dogego/mempool"
+	"dogego/store"
+	"dogego/wallet/pstbrecords"
+)
+
+type sweepScheduler struct {
+	mu      sync.Mutex // cancellation and publication must not pass each other
+	groups  pstbrecords.Schedule
+	states  map[string]string
+	net     chain.Network
+	lastTip string
+	retry   time.Time
+}
+
+// StartPSTBScheduler is called once before the wallet RPC becomes available.
+func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network, j HeaderJournal, pool *mempool.Pool, blocks *store.RawBlockStore, ix *store.TxIndex, relay func([]byte) error, enabled func() bool) error {
+	if consensus.PSTBActivationHeight(net) == consensus.NoActivationHeight {
+		return nil
+	}
+	if paths.ChainDataDir == "" || paths.Utxo == nil || pool == nil || ix == nil {
+		return errors.New("wallet chain state unavailable")
+	}
+	groups, err := pstbrecords.LoadSchedule(paths.ChainDataDir)
+	if err != nil {
+		return err
+	}
+	s := &sweepScheduler{groups: groups, net: net, states: make(map[string]string)}
+	paths.sweeps = s
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				s.mu.Lock()
+				if len(s.groups) > 0 {
+					if !enabled() {
+						for id := range s.groups {
+							s.states[id] = "broadcast disabled"
+						}
+						s.lastTip = ""
+					} else if tip, e := j.BestBlockHashHex(); e == nil && (tip != s.lastTip || !now.Before(s.retry)) {
+						s.lastTip = tip
+						s.retry = now.Add(time.Minute)
+						for id, g := range s.groups {
+							s.states[id] = s.publish(g, paths, j, pool, blocks, ix, relay, tip)
+							if s.states[id] == "waiting for chain sync" || s.states[id] == "tip changed" {
+								s.lastTip = ""
+							}
+						}
+					}
+				}
+				s.mu.Unlock()
+			}
+		}
+	}()
+	return nil
+}
+
+// Validate against the current UTXOs and the embedded inclusion proof.
+// At registration only, simulate the first eligible height without relaying.
+func (s *sweepScheduler) verify(g *pstbrecords.Group, i int, paths *DataPaths, j HeaderJournal, height int64) error {
+	tx := g.Sweeps[i]
+	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
+	if !consensus.IsPSTBSweep(tx, view) {
+		return errors.New("missing or non-P2PKH sweep inputs")
+	}
+	flags := consensus.ScriptVerifyPSTB | consensus.ScriptVerifyP2MR | consensus.ScriptVerifyWitness
+	if err := consensus.CheckTxInputsAtHeight(tx, view, height, s.net); err != nil {
+		return err
+	}
+	return consensus.VerifyScriptFlagsEnv(tx, view, flags, s.net, &consensus.PSTBEnv{Height: height, Journal: j})
+}
+
+func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j HeaderJournal, pool *mempool.Pool, blocks *store.RawBlockStore, ix *store.TxIndex, relay func([]byte) error, tip string) string {
+	h, err := j.TipHeight()
+	if err != nil || h != paths.Utxo.TipHeight() {
+		return "waiting for chain sync"
+	}
+	if h+1 < pstbFirstQualifying(s.net, g.LatestRecord) {
+		return "waiting for maturity"
+	}
+	var pending []int
+	for i, id := range g.TxIDs {
+		if txConfirmed(ix, id) {
+			continue
+		}
+		if err := s.verify(g, i, paths, j, h+1); err != nil {
+			return "blocked: " + err.Error()
+		}
+		if !pool.ContainsTxID(id) {
+			if err := consensus.CheckMempoolTxAdmission(g.Sweeps[i], newMempoolAdmission(pool, ix, blocks, j, paths, s.net)); err != nil {
+				return "blocked: " + err.Error()
+			}
+		}
+		pending = append(pending, i)
+	}
+	if len(pending) == 0 {
+		return "confirmed"
+	}
+	for _, i := range pending {
+		if current, e := j.BestBlockHashHex(); e != nil || current != tip || paths.Utxo.TipHeight() != h {
+			return "tip changed"
+		}
+		raw, _ := json.Marshal(g.Raw[i])
+		_, code, msg := execSendRawTransaction(pool, ix, blocks, j, paths, []json.RawMessage{raw}, relay, false, s.net)
+		if code != 0 {
+			return "blocked: " + msg
+		}
+	}
+	return "submitted"
+}
+
+func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params []json.RawMessage) (any, int, string) {
+	if paths == nil || paths.sweeps == nil {
+		return nil, -4, "PSTB wallet scheduler unavailable"
+	}
+	s := paths.sweeps
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	describe := func(id string, g *pstbrecords.Group) map[string]any {
+		state := s.states[id]
+		if state == "" {
+			state = "queued"
+		}
+		return map[string]any{"id": id, "txids": g.TxIDs, "first_height": pstbFirstQualifying(s.net, g.LatestRecord), "status": state}
+	}
+	if method == "listpstbschedules" {
+		if len(params) != 0 {
+			return nil, -8, "expected no arguments"
+		}
+		out := make([]any, 0, len(s.groups))
+		for id, g := range s.groups {
+			out = append(out, describe(id, g))
+		}
+		return out, 0, ""
+	}
+	if len(params) != 1 {
+		return nil, -8, "expected one argument"
+	}
+	next := maps.Clone(s.groups)
+	var id string
+	var result any
+	if method == "cancelpstbschedule" {
+		if json.Unmarshal(params[0], &id) != nil || next[id] == nil {
+			return nil, -8, "unknown schedule"
+		}
+		delete(next, id)
+		result = true
+	} else {
+		var raws []string
+		if json.Unmarshal(params[0], &raws) != nil {
+			return nil, -8, "expected array of signed sweep hex"
+		}
+		g, err := pstbrecords.DecodeGroup(raws)
+		if err != nil {
+			return nil, -8, err.Error()
+		}
+		if err := next.Add(g); err != nil {
+			return nil, -8, err.Error()
+		}
+		height := max(paths.Utxo.TipHeight()+1, pstbFirstQualifying(s.net, g.LatestRecord))
+		for i := range g.Sweeps {
+			if err := s.verify(g, i, paths, j, height); err != nil {
+				return nil, -8, fmt.Sprintf("sweep %d: %v", i, err)
+			}
+		}
+		id = g.TxIDs[0]
+		result = describe(id, g)
+	}
+	if err := next.Save(paths.ChainDataDir); err != nil {
+		return nil, -4, err.Error()
+	}
+	s.groups = next
+	delete(s.states, id)
+	s.lastTip = ""
+	return result, 0, ""
+}

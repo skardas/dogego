@@ -15,6 +15,7 @@ import (
 	"dogego/chain"
 	"dogego/config"
 	"dogego/launch"
+	"dogego/rpc"
 	"dogego/wallet"
 )
 
@@ -228,8 +229,7 @@ func validMiningAddress(addr, network string) bool {
 	if err != nil || p.PubkeyHashAddrID == 0 {
 		return false
 	}
-	ver, _, err := chain.Base58CheckDecode(addr)
-	return err == nil && ver == p.PubkeyHashAddrID
+	return rpc.ValidMiningAddress(net, addr)
 }
 
 func clearForeignMiningAddress(f *config.File) {

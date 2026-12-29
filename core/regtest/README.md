@@ -18,6 +18,7 @@ a subprocess with a temporary datadir, a generated `dogecoinconf.json`
 
 ```
 cd core
+go test -tags regtest -count=1 -timeout 15m -v -run '^TestPSTB' ./regtest
 make regtest                        # all tests
 make regtest REGTEST_RUN=Reorg      # a subset (go test -run)
 go test -tags regtest ./regtest/ -count=1 -v

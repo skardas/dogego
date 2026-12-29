@@ -78,8 +78,13 @@ func validateGBTProposal(j HeaderJournal, pool *mempool.Pool, txIndex *store.TxI
 	if txIndex != nil {
 		index = txIndex
 	}
-	hj, _ := j.(*store.HeaderJournal)
-	if err := consensus.ConnectBlockRaw(payload, hdr, next, net, view, index, hj); err != nil {
+	// A typed nil *HeaderJournal must not reach ConnectBlockRaw as a
+	// non-nil HeaderChain.
+	var hc consensus.HeaderChain
+	if hj, ok := j.(*store.HeaderJournal); ok && hj != nil {
+		hc = hj
+	}
+	if err := consensus.ConnectBlockRaw(payload, hdr, next, net, view, index, hc); err != nil {
 		return bip22Reject(err)
 	}
 	if rules, ok := req["rules"].([]interface{}); ok {

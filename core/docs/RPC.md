@@ -28,6 +28,18 @@ With `-p2mrheight=120`, use `getp2mrinfo` for next-block status (`unscheduled`, 
 
 **Regtest only.** [DIP-0360](../DIPs/dip-0360.md) keys in `p2mr_wallet.json` are plaintext even when the main wallet is encrypted or locked. Protect backups separately.
 
+### Pre-signed Transaction Binding (PSTB)
+
+This branch implements [DIP-PSTB](https://github.com/skardas/dips/blob/f539dad/DIP-PSTB.md) as an alternative use of the P2MR witness reservation. Use a separate regtest datadir with `-network=regtest -p2mrheight=120 -pstbheight=140`. Check `getpstbinfo` on every peer. No activation is scheduled on mainnet or testnet.
+
+1. Choose a fresh policy B migration key and separate payment destinations. Call `createpstbrecord inputs signer migration_address` with a signer object containing `pubkeys` and `planned_outputs`. Check the returned unsigned transaction, prevouts, fee, locktime and final zero-value authorization output. The default height lock is one block before activation.
+2. Sign each `ecdsa_digests` entry externally in input order. Repeat the call with `ecdsa_signatures` added to the signer object (low-S DER hex without the hash type byte). Back up the exact signed base and migration key before publishing the returned record script in a separate transaction. Keep the signed base private. The height lock cannot protect it if activation is cancelled.
+3. After confirmation, call `getpstbproof carrier_txid`. Supply a selector with `record` or `vout` if there are multiple records. Check the recovery size and maturity before signing.
+4. Call `createpstbsweep inputs outputs signer proof` with the same ordered inputs, payments and public keys. For external signing, add `prepare: true` to the signer object, verify the returned base and payment digest, then replace `prepare` with `shrincs_signature`. Use the optional fifth argument `{"offline":true}` for early preparation. Any change to the signed transaction, including its fee, needs a new record and delay.
+5. Submit a mature sweep with `sendrawtransaction` or use `schedulepstbsweeps [signed_hex,...]` for automatic submission. Group disjoint batches that share a key. Keep the wallet running with broadcasting enabled. Check `listpstbschedules` after a reorg. Cancelling a schedule cannot withdraw a transaction already sent to peers.
+
+Protect the plaintext regtest files, including `pstb_records.json`, scheduled sweeps and `p2mr_wallet.json`. The metadata RPC `listpstbrecords` omits signed bytes.
+
 ### Chain & sync
 
 | Workflow | Methods | DogeGo notes |

@@ -16,6 +16,7 @@ import (
 	"dogego/chain"
 	"dogego/clock"
 	"dogego/consensus"
+	"dogego/consensus/p2mr"
 	"dogego/mempool"
 	"dogego/pow"
 	"dogego/store"
@@ -84,13 +85,14 @@ func execGenerateToAddress(
 		_ = json.Unmarshal(params[3], &a)
 		mineAuxPow = a != 0
 	}
-	h160, err := p2pkhScriptFromAddress(chainName, addr)
+	payout, err := coinbasePayoutScript(chainName, addr)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid") {
 			return nil, -5, "Error: Invalid address"
 		}
 		return nil, -8, "generatetoaddress: " + err.Error()
 	}
+	h160, legacyErr := p2pkhScriptFromAddress(chainName, addr)
 	hj, ok := j.(*store.HeaderJournal)
 	if !ok || hj == nil {
 		return nil, -1, "generatetoaddress: header journal not available"
@@ -108,8 +110,19 @@ func execGenerateToAddress(
 		var display string
 		var payload []byte
 		if net == chain.Regtest {
-			display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, mineAuxPow)
+			if tip, terr := hj.TipHeight(); terr == nil {
+				if err := consensus.CheckPSTBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: payout}}}, consensusFlagsForNext(tip+1, net)); err != nil {
+					return nil, -8, "generatetoaddress: P2PKH coinbase payouts are invalid once DIP-PSTB is active; use a P2SH or P2MR address"
+				}
+				if msg := p2mrPayoutInactive(payout, tip+1, net); msg != "" {
+					return nil, -8, "generatetoaddress: " + msg
+				}
+			}
+			display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, payout, maxTries, mineAuxPow)
 		} else {
+			if legacyErr != nil {
+				return nil, -5, "Error: Invalid address"
+			}
 			display, payload, err = mineLegacyBlockToAddress(hj, raw, paths, pool, txIndex, p, net, h160, maxTries)
 		}
 		if err != nil {
@@ -166,7 +179,7 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	copy(tipHdr[:], h80tip)
 	prevLE := pow.BlockHashLE(tipHdr[:])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, j, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
@@ -220,12 +233,12 @@ func blockTemplatePrevOutView(pool *mempool.Pool, ix *store.TxIndex, raw *store.
 }
 
 // legacyBlockMempoolTxs selects mempool transactions for a legacy block (same greedy policy as getblocktemplate).
-func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.RawBlockStore, paths *DataPaths, next int64, net chain.Network) ([]*wire.Tx, int64) {
+func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.RawBlockStore, paths *DataPaths, j HeaderJournal, next int64, net chain.Network) ([]*wire.Tx, int64) {
 	if pool == nil {
 		return nil, 0
 	}
 	view := blockTemplatePrevOutView(pool, ix, raw, paths)
-	sel, err := consensus.SelectBlockTemplateTxsAt(pool, view, consensus.MaxBlockWeight, consensus.TemplateTarget{Height: next, Net: net})
+	sel, err := consensus.SelectBlockTemplateTxsAt(pool, view, consensus.MaxBlockWeight, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
 	if err != nil || len(sel.Txs) == 0 {
 		return nil, sel.TotalFees
 	}
@@ -242,4 +255,25 @@ func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.Raw
 		out = append(out, tx)
 	}
 	return out, sel.TotalFees
+}
+
+// templateJournal returns j as the header chain a template extends, or a
+// true nil interface.
+func templateJournal(j HeaderJournal) consensus.HeaderChain {
+	if j == nil {
+		return nil
+	}
+	if hj, ok := j.(*store.HeaderJournal); ok && hj == nil {
+		return nil
+	}
+	return j
+}
+
+// p2mrPayoutInactive refuses a P2MR coinbase payout in a block where P2MR
+// is not active yet: the output would be anyone-can-spend.
+func p2mrPayoutInactive(payout []byte, next int64, net chain.Network) string {
+	if _, ok := p2mr.ParseScriptPubKey(payout); ok && !consensus.P2MRActive(next, net) {
+		return fmt.Sprintf("P2MR payouts are not valid before P2MR activates (next block %d)", next)
+	}
+	return ""
 }

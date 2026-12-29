@@ -153,6 +153,7 @@ type WalletAddressEntry struct {
 
 // DataPaths optional absolute paths shown in getblockchaininfo (DogeGo per-network layout).
 type DataPaths struct {
+	sweeps       *sweepScheduler
 	BaseDataDir  string
 	ChainDataDir string
 	// ChainName is the RPC chain id ("main", "test", "regtest") used for mainnet wallet policy.

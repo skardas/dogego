@@ -221,6 +221,14 @@ func SupportedMethods() []string {
 		"listp2mraddresses",
 		"signp2mrtransaction",
 		"getp2mrinfo",
+		"createpstbrecord",
+		"getpstbproof",
+		"createpstbsweep",
+		"listpstbrecords",
+		"schedulepstbsweeps",
+		"listpstbschedules",
+		"cancelpstbschedule",
+		"getpstbinfo",
 		"verifychain",
 		"verifymessage",
 		"descriptorprocesspsbt",
@@ -564,6 +572,30 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		return out
 	case "getp2mrinfo":
 		res, code, msg := execGetP2MRInfo(chainName, j)
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule", "createpstbrecord", "getpstbproof", "createpstbsweep", "listpstbrecords", "getpstbinfo":
+		var res interface{}
+		var code int
+		var msg string
+		switch method {
+		case "createpstbrecord":
+			res, code, msg = execCreatePSTBRecord(chainName, paths, j, params)
+		case "getpstbproof":
+			res, code, msg = execGetPSTBProof(chainName, paths, txIndex, raw, j, params)
+		case "createpstbsweep":
+			res, code, msg = execCreatePSTBSweep(chainName, paths, j, params)
+		case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule":
+			res, code, msg = execPSTBSchedule(paths, j, method, params)
+		case "listpstbrecords":
+			res, code, msg = execListPSTBRecords(paths)
+		default:
+			res, code, msg = execGetPSTBInfo(chainName, j)
+		}
 		if code != 0 {
 			setErr(code, msg)
 			return out

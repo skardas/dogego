@@ -5,6 +5,8 @@
 
 package chain
 
+import "sync/atomic"
+
 // P2P NODE_* service bits (Bitcoin Core protocol.h / BIP157).
 const (
 	ServiceNetwork        uint64 = 1 << 0 // NODE_NETWORK
@@ -13,6 +15,9 @@ const (
 	ServiceWitness        uint64 = 1 << 3 // NODE_WITNESS (advertised once DIP-P2MR is scheduled)
 	ServiceCompactFilters uint64 = 1 << 6 // NODE_COMPACT_FILTERS (BIP157)
 	ServiceNetworkLimited uint64 = 1 << 10
+	// ServicePSTB is the optional DIP-PSTB relay hint (experimental bit 25; no
+	// permanent bit is assigned). It changes no consensus rule.
+	ServicePSTB uint64 = 1 << 25 // NODE_PSTB
 	// ServiceDogeGoRelayCGNAT marks a public DogeGo QUIC reachability relay (rdogego).
 	ServiceDogeGoRelayCGNAT uint64 = 1 << 29 // NODE_DOGEGO_RELAY_CGNAT
 )
@@ -27,6 +32,34 @@ func IsWitnessScheduled(n Network) bool {
 	return WitnessScheduled != nil && WitnessScheduled(n)
 }
 
+// PSTBScheduled reports whether DIP-PSTB is scheduled on a network. The
+// consensus package installs it; nil means never.
+var PSTBScheduled func(Network) bool
+
+var pstbRelay atomic.Bool
+
+func init() { pstbRelay.Store(true) }
+
+// SetPSTBRelay sets -pstbrelay: false disables the NODE_PSTB hint, the PSTB
+// outbound peer preference and the wallet rebroadcast trigger.
+func SetPSTBRelay(on bool) { pstbRelay.Store(on) }
+
+// PSTBRelayEnabled reports whether this node acts as a PSTB relay peer on n:
+// PSTB and witness rules are scheduled and -pstbrelay is on.
+func PSTBRelayEnabled(n Network) bool {
+	return pstbRelay.Load() && IsWitnessScheduled(n) && PSTBScheduled != nil && PSTBScheduled(n)
+}
+
+// HasPSTB reports NODE_PSTB on a peer version/addr.
+func HasPSTB(services uint64) bool {
+	return services&ServicePSTB != 0
+}
+
+// IsPSTBRelayPeer reports a peer advertising both NODE_PSTB and NODE_WITNESS.
+func IsPSTBRelayPeer(services uint64) bool {
+	return HasPSTB(services) && HasWitness(services)
+}
+
 // HasWitness reports NODE_WITNESS on a peer version/addr.
 func HasWitness(services uint64) bool {
 	return services&ServiceWitness != 0
@@ -37,6 +70,9 @@ func EffectiveP2PServices(p Params, advertiseCompactFilters, advertiseRelayCGNAT
 	s := p.NodeNetwork
 	if IsWitnessScheduled(p.Net) {
 		s |= ServiceWitness
+	}
+	if PSTBRelayEnabled(p.Net) {
+		s |= ServicePSTB
 	}
 	if advertiseCompactFilters {
 		s |= ServiceCompactFilters

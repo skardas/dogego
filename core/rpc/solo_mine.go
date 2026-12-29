@@ -24,9 +24,10 @@ import (
 
 // SoloMineOpts configures one in-process solo block attempt.
 type SoloMineOpts struct {
-	PreferGPU bool
-	MaxTries  uint64
-	Ctx       context.Context
+	PayoutAddress string // optional, supersedes the legacy P2PKH hash
+	PreferGPU     bool
+	MaxTries      uint64
+	Ctx           context.Context
 }
 
 // MineAndSubmitSoloBlock mines the next tip block (legacy or AuxPoW) and submits it.
@@ -56,6 +57,19 @@ func MineAndSubmitSoloBlock(
 	tip, _, _ := activeChainFromJournal(hj, raw, paths)
 	next := tip + 1
 	dc := consensus.LookupConsensus(net, next)
+	payout := consensus.P2PKHPkScript(h160)
+	if opts.PayoutAddress != "" {
+		payout, err = coinbasePayoutScript(chainName, opts.PayoutAddress)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if msg := p2mrPayoutInactive(payout, next, net); msg != "" {
+		return "", "", fmt.Errorf("%s", msg)
+	}
+	if err := consensus.CheckPSTBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: payout}}}, consensusFlagsForNext(next, net)); err != nil {
+		return "", "", fmt.Errorf("solo mining requires a P2SH or P2MR payout: %w", err)
+	}
 	ctx := opts.Ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -75,11 +89,11 @@ func MineAndSubmitSoloBlock(
 		// Trivial regtest PoW: assemble like Core regtest generate (the
 		// main/test scrypt search uses the main/test pow limit).
 		info = mining.DeviceInfo{Backend: "cpu", Name: "regtest"}
-		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, h160, maxTries, !dc.AllowLegacyBlocks)
+		display, payload, err = mineRegtestBlockToAddress(hj, raw, paths, pool, txIndex, net, payout, maxTries, !dc.AllowLegacyBlocks)
 	} else if dc.AllowLegacyBlocks {
-		display, payload, info, err = mineLegacyBlockInProcess(hj, raw, paths, pool, txIndex, p, net, h160, ctx, opts.PreferGPU, maxTries)
+		display, payload, info, err = mineLegacyBlockInProcess(hj, raw, paths, pool, txIndex, p, net, payout, ctx, opts.PreferGPU, maxTries)
 	} else {
-		display, payload, info, err = mineAuxPowBlockInProcess(hj, raw, paths, pool, txIndex, p, net, h160, ctx, opts.PreferGPU, maxTries)
+		display, payload, info, err = mineAuxPowBlockInProcess(hj, raw, paths, pool, txIndex, p, net, payout, ctx, opts.PreferGPU, maxTries)
 	}
 	if err != nil {
 		return "", info.Backend, err
@@ -105,7 +119,7 @@ func mineLegacyBlockInProcess(
 	ix *store.TxIndex,
 	p chain.Params,
 	net chain.Network,
-	h160 [20]byte,
+	pkScript []byte,
 	ctx context.Context,
 	preferGPU bool,
 	maxTries uint64,
@@ -126,12 +140,12 @@ func mineLegacyBlockInProcess(
 	if err != nil {
 		return "", nil, info, err
 	}
-	pkScript := consensus.P2PKHPkScript(h160)
+
 	var tipHdr [80]byte
 	copy(tipHdr[:], h80tip)
 	prevLE := pow.BlockHashLE(tipHdr[:])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, j, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)
@@ -171,7 +185,7 @@ func mineAuxPowBlockInProcess(
 	ix *store.TxIndex,
 	p chain.Params,
 	net chain.Network,
-	h160 [20]byte,
+	pkScript []byte,
 	ctx context.Context,
 	preferGPU bool,
 	maxTries uint64,
@@ -183,10 +197,10 @@ func mineAuxPowBlockInProcess(
 	if err != nil {
 		return "", nil, info, err
 	}
-	pkScript := consensus.P2PKHPkScript(h160)
+
 	prevLE := pow.BlockHashLE(h80tip)
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, next, net)
+	extraTxs, mempoolFees := legacyBlockMempoolTxs(pool, ix, raw, paths, j, next, net)
 	coin := consensus.BuildCoinbaseTx(next, subsidy+mempoolFees, pkScript)
 	txs := make([]*wire.Tx, 0, 1+len(extraTxs))
 	txs = append(txs, coin)

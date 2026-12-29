@@ -76,9 +76,8 @@ func RunSoloMiner(ctx context.Context, o SoloMinerOpts) {
 		o.Active.Store(true)
 		defer o.Active.Store(false)
 	}
-	h160, err := rpc.P2PKHScriptFromAddress(o.ChainName, o.MiningAddr)
-	if err != nil {
-		applog.Line("mining", "solo miner: invalid mining address: "+err.Error())
+	if o.MiningAddr == "" {
+		applog.Line("mining", "solo miner: missing mining address")
 		return
 	}
 	gpuNote := "CPU"
@@ -113,9 +112,10 @@ func RunSoloMiner(ctx context.Context, o SoloMinerOpts) {
 			ibdPaused = false
 			applog.Line("mining", "solo miner resumed: chain is downloaded and at the network tip")
 		}
-		display, backend, err := rpc.MineAndSubmitSoloBlock(o.Journal, o.Aux, o.Raw, o.Paths, o.Pool, o.TxIndex, o.ChainName, h160, rpc.SoloMineOpts{
-			PreferGPU: o.PreferGPU,
-			Ctx:       ctx,
+		display, backend, err := rpc.MineAndSubmitSoloBlock(o.Journal, o.Aux, o.Raw, o.Paths, o.Pool, o.TxIndex, o.ChainName, [20]byte{}, rpc.SoloMineOpts{
+			PayoutAddress: o.MiningAddr,
+			PreferGPU:     o.PreferGPU,
+			Ctx:           ctx,
 		})
 		if err != nil {
 			if ctx.Err() != nil {

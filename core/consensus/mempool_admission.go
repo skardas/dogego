@@ -81,7 +81,7 @@ func NewMempoolAdmission(pool MempoolPool, conflict MempoolConflictPool, index T
 // NewMempoolAdmissionWithUtxo is like NewMempoolAdmission but uses the UTXO cache for prevouts and spend checks when set.
 func NewMempoolAdmissionWithUtxo(pool MempoolPool, conflict MempoolConflictPool, utxo UtxoOutpointSource, index TxIndexer, raw RawBlockGetter, journal HeaderChain, net chain.Network) MempoolAdmission {
 	adm := MempoolAdmission{
-		View:    AdmissionPrevOutViewWithUtxo(pool, utxo, index, raw),
+		View:    admissionPrevOutViewWithHeaders(pool, utxo, index, raw, journal),
 		Chain:   NewUtxoChainSpendView(utxo, journal, raw, index),
 		Journal: journal,
 		Index:   index,
@@ -144,6 +144,11 @@ func (a MempoolAdmission) standardPolicy() StandardPolicy {
 	}
 	if P2MRActive(a.nextBlockHeight(), a.Net) {
 		pol.P2MR = true
+	}
+	if PSTBActive(a.nextBlockHeight(), a.Net) {
+		// DIP-PSTB: a verified sweep is standard once PSTB applies to the
+		// next block; before that the reserved witness stays nonstandard.
+		pol.AllowPMKBReservation = true
 	}
 	return pol
 }

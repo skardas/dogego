@@ -10,6 +10,7 @@ import (
 	"dogego/consensus/p2mr"
 	"dogego/wire"
 	"encoding/hex"
+	"errors"
 	"slices"
 
 	"dogego/mempool"
@@ -65,6 +66,9 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 type TemplateTarget struct {
 	Height int64
 	Net    chain.Network
+	// Journal is the header chain the block extends; it supplies PSTB
+	// anchor roots. Without it, PSTB sweeps are left out once PSTB is active.
+	Journal HeaderChain
 }
 
 // SelectBlockTemplateTxsAt is SelectBlockTemplateTxs for a block at t.Height:
@@ -113,7 +117,42 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 			}
 		}
 	}
+	if flags&ScriptVerifyPSTB != 0 {
+		// The pool may have admitted a sweep for another next block (an
+		// activation edge, a reorg not yet rechecked): check the input
+		// rules and the sweep itself (record, anchor, delay) again here.
+		sweep, err := checkPSTBInputs(tx, spent)
+		if err != nil {
+			return false
+		}
+		if sweep {
+			if t.Journal == nil || isNilIface(t.Journal) {
+				return false
+			}
+			w, err := newWitnessTxContext(tx, spent, t.Net)
+			if err != nil {
+				return false
+			}
+			w.pstbEnv = &PSTBEnv{Height: t.Height, Journal: t.Journal}
+			if err := verifyPSTBSweep(tx, w); err != nil {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+func templateVerificationCost(tx *wire.Tx, spent []PrevOut, target *TemplateTarget) (int64, error) {
+	if target != nil {
+		return TxVerificationCost(tx, spent, consensusWitnessFlags(target.Height, target.Net))
+	}
+	// Without a height, price recognizable sweeps conservatively. Only
+	// opaque reservations may use the pre-activation interpretation.
+	cost, err := TxVerificationCost(tx, spent, ScriptVerifyP2MR|ScriptVerifyPSTB)
+	if err != nil && !errors.Is(err, ErrVerificationBudget) && HasPMKBReservation(tx, spent) {
+		return TxVerificationCost(tx, spent, ScriptVerifyP2MR)
+	}
+	return cost, err
 }
 
 func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight int, target *TemplateTarget) (BlockTemplateSelection, error) {
@@ -218,7 +257,7 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 				}
 				// Price before performing signature checks.
 				if tx.HasWitness() {
-					c, err := TxVerificationCost(tx, spent, ScriptVerifyP2MR)
+					c, err := templateVerificationCost(tx, spent, target)
 					if err != nil {
 						return false
 					}

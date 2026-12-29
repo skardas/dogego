@@ -14,6 +14,7 @@ import (
 
 	"dogego/chain"
 	"dogego/consensus/p2mr"
+	"dogego/consensus/pstb"
 	"dogego/wire"
 )
 
@@ -75,7 +76,7 @@ func IsWitnessEnabledAt(height int64, net chain.Network) bool {
 var genesisWireCache sync.Map // chain.Network -> [32]byte
 
 // GenesisWire returns the genesis block hash of net in wire (Core
-// serialization) byte order, as bound by the P2MR and PMKB digests.
+// serialization) byte order, as bound by the P2MR and PSTB digests.
 func GenesisWire(net chain.Network) [32]byte {
 	if v, ok := genesisWireCache.Load(net); ok {
 		return v.([32]byte)
@@ -104,11 +105,11 @@ var (
 	ErrSuperfluousWitness = errors.New("superfluous-witness")
 )
 
-// PMKB reservation framing (DIP-P2MR "P2PKH witness reservation").
+// PSTB reservation framing (DIP-P2MR "P2PKH witness reservation").
 const (
-	PMKBPrefix       = "PMKB"
+	PMKBPrefix       = pstb.WitnessPrefix
 	PMKBMinItemSize  = 4
-	PMKBMaxItemSize  = 8192
+	PMKBMaxItemSize  = pstb.MaxItemSize
 	p2pkhScriptBytes = 25
 )
 
@@ -171,9 +172,16 @@ func HasPMKBReservation(tx *wire.Tx, spent []PrevOut) bool {
 // CheckWitnessContainer applies the transaction-level witness rules that do
 // not need signatures. Before activation any witness is invalid. From
 // activation, a transaction spending only exact P2PKH outputs may carry a
-// witness only in the reserved PMKB framing; witnesses on other non-witness
+// witness only in the reserved PSTB framing; witnesses on other non-witness
 // inputs are rejected per input during script verification.
 func CheckWitnessContainer(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) error {
+	if flags&ScriptVerifyPSTB != 0 && !IsCoinbaseTx(tx) {
+		// DIP-PSTB: every P2PKH spend is a sweep; detect it from the spent
+		// outputs even when the witness is missing.
+		if _, err := checkPSTBInputs(tx, spent); err != nil {
+			return err
+		}
+	}
 	if !tx.HasWitness() {
 		return nil
 	}
@@ -198,10 +206,13 @@ type witnessTxContext struct {
 	p2pkhOnly bool
 	cache     *p2mr.SigHashCache
 	genesis   [32]byte
+	net       chain.Network
+	// pstbEnv is the branch context for DIP-PSTB sweep checks.
+	pstbEnv *PSTBEnv
 }
 
 func newWitnessTxContext(tx *wire.Tx, spent []PrevOut, net chain.Network) (*witnessTxContext, error) {
-	w := &witnessTxContext{spent: spent, p2pkhOnly: allSpentP2PKH(spent), genesis: GenesisWire(net)}
+	w := &witnessTxContext{spent: spent, p2pkhOnly: allSpentP2PKH(spent), genesis: GenesisWire(net), net: net}
 	needCache := false
 	for _, p := range spent {
 		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok {
@@ -271,11 +282,20 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 			}
 		}
 	}
-	// Non-witness input: an empty witness, or the PMKB item on input zero of a
+	// Non-witness input: an empty witness, or the PSTB item on input zero of a
 	// P2PKH-only transaction (framing checked by CheckWitnessContainer). The
 	// legacy checker sees an empty witness view for that input.
 	if len(in.Witness) != 0 && !(w.p2pkhOnly && idx == 0) {
 		return ErrUnexpectedWitness
+	}
+	if flags&ScriptVerifyPSTB != 0 && w.p2pkhOnly {
+		// DIP-PSTB sweep: input zero carries the proof, record and
+		// SHRINCS checks; every input still passes the legacy P2PKH check.
+		if idx == 0 {
+			if err := verifyPSTBSweep(tx, w); err != nil {
+				return err
+			}
+		}
 	}
 	return verifyInput(tx, idx, pk, flags)
 }
@@ -321,6 +341,10 @@ func resolveSpent(tx *wire.Tx, view PrevOutView) ([]PrevOut, error) {
 func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (int64, error) {
 	if flags&ScriptVerifyP2MR == 0 || IsCoinbaseTx(tx) {
 		return 0, nil
+	}
+	if flags&ScriptVerifyPSTB != 0 && allSpentP2PKH(spent) && tx.HasWitness() {
+		// DIP-PSTB sweep: Q on input zero plus legacy hashing.
+		return pstbSweepCost(tx)
 	}
 	var total int64
 	for i := range tx.Vin {
@@ -454,6 +478,9 @@ func CheckBlockWitness(txs []*wire.Tx, height int64, net chain.Network) error {
 // consensusWitnessFlags returns ScriptVerifyP2MR when witness data is valid
 // at height, for checks that run even when script execution is skipped.
 func consensusWitnessFlags(height int64, net chain.Network) ScriptVerifyFlags {
+	if PSTBActive(height, net) {
+		return ScriptVerifyWitness | ScriptVerifyP2MR | ScriptVerifyPSTB
+	}
 	if P2MRActive(height, net) {
 		return ScriptVerifyWitness | ScriptVerifyP2MR
 	}
@@ -536,7 +563,7 @@ var ErrNonStandardWitness = fmt.Errorf("%w: bad-witness-nonstandard", ErrNonStan
 //     (non-reserved) leaf version;
 //   - spending witness versions 1 and 3..16, or P2SH-wrapped programs, is
 //     nonstandard;
-//   - the reserved PMKB item is nonstandard unless pol allows it (PMKB);
+//   - the reserved PSTB item is nonstandard unless pol allows it (PSTB);
 //   - any other witness is nonstandard.
 func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error {
 	if tx == nil || IsCoinbaseTx(tx) || view == nil {

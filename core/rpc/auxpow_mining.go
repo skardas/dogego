@@ -29,6 +29,41 @@ type pendingAuxBlock struct {
 	displayHash string
 }
 
+// ValidMiningAddress checks the network and scheduled payout formats.
+// The miner checks activation again for each candidate height.
+func ValidMiningAddress(net chain.Network, addr string) bool {
+	_, err := coinbasePayoutScript(net.RPCChainName(), addr)
+	return err == nil
+}
+
+// coinbasePayoutScript returns the payout scriptPubKey for a mining address:
+// P2PKH, P2SH or a native witness (P2MR) address. After DIP-PSTB activation
+// a P2PKH payout makes the block invalid, so pools must use another type.
+func coinbasePayoutScript(chainName, addr string) ([]byte, error) {
+	if h160, err := p2pkhScriptFromAddress(chainName, addr); err == nil {
+		return consensus.P2PKHPkScript(h160), nil
+	}
+	net, err := networkFromRPCChainName(chainName)
+	if err != nil {
+		return nil, err
+	}
+	p, err := chain.ParamsFor(net)
+	if err != nil {
+		return nil, err
+	}
+	if v, h, err := chain.Base58CheckDecode(addr); err == nil && v == p.ScriptHashAddrID {
+		return append(append([]byte{0xa9, 0x14}, h[:]...), 0x87), nil
+	}
+	if spk, err := chain.P2MRScriptFromAddress(net, addr); err == nil {
+		// Where P2MR is not scheduled a v2 output is anyone-can-spend.
+		if consensus.P2MRActivationHeight(net) == consensus.NoActivationHeight {
+			return nil, fmt.Errorf("P2MR payouts are not enabled on this network")
+		}
+		return spk, nil
+	}
+	return nil, fmt.Errorf("invalid coinbase payout address")
+}
+
 func p2pkhScriptFromAddress(chainName, addr string) ([20]byte, error) {
 	var z [20]byte
 	m, code, msg := ValidateAddressString(chainName, addr)
@@ -122,7 +157,7 @@ func buildAuxBlockTemplate(
 	if j == nil {
 		return nil, -1, "createauxblock: header journal not available"
 	}
-	h160, err := p2pkhScriptFromAddress(chainName, payoutAddr)
+	pkScript, err := coinbasePayoutScript(chainName, payoutAddr)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid") {
 			return nil, -5, "Invalid coinbase payout address"
@@ -142,7 +177,13 @@ func buildAuxBlockTemplate(
 	if dc.AllowLegacyBlocks {
 		return nil, -1, "createauxblock: merge-mining is not yet active at the next block height"
 	}
-	scriptKey := scriptKeyFromH160(h160)
+	if err := consensus.CheckPSTBOutputs(&wire.Tx{Vout: []wire.TxOut{{PkScript: pkScript}}}, consensusFlagsForNext(next, net)); err != nil {
+		return nil, -8, "createauxblock: P2PKH payouts are invalid once DIP-PSTB is active; use a P2SH or P2MR address"
+	}
+	if msg := p2mrPayoutInactive(pkScript, next, net); msg != "" {
+		return nil, -8, "createauxblock: " + msg
+	}
+	scriptKey := hex.EncodeToString(pkScript)
 	var mempoolSeq uint64
 	if pool != nil {
 		mempoolSeq = pool.ChangeSequence()
@@ -150,7 +191,6 @@ func buildAuxBlockTemplate(
 	if cached, ok := globalAuxCache.getByScript(scriptKey, mempoolSeq); ok {
 		return auxBlockTemplateResponse(cached, h80, dc), 0, ""
 	}
-	pkScript := consensus.P2PKHPkScript(h160)
 	var prevLE [32]byte
 	copy(prevLE[:], h80[4:36])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
@@ -159,7 +199,7 @@ func buildAuxBlockTemplate(
 		weightLimit = paths.BlockMaxWeight
 	}
 	view := blockTemplatePrevOutView(pool, txIndex, rawBlocks, paths)
-	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, weightLimit, consensus.TemplateTarget{Height: next, Net: net})
+	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, weightLimit, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
 	var feeTotal int64
 	for _, ent := range sel.Txs {
 		feeTotal += ent.Fee

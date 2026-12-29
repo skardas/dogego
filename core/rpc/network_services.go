@@ -5,7 +5,10 @@
 
 package rpc
 
-import "fmt"
+import (
+	"dogego/chain"
+	"fmt"
+)
 
 // FormatServicesHex renders NODE_* service bits as a 16-digit lowercase hex string (getnetworkinfo / getpeerinfo).
 func FormatServicesHex(services uint64) string {
@@ -32,6 +35,9 @@ func LocalServiceNames(services uint64) []string {
 	}
 	if services&(1<<10) != 0 {
 		names = append(names, "NETWORK_LIMITED")
+	}
+	if chain.HasPSTB(services) { // NODE_PSTB (DIP-PSTB, experimental bit)
+		names = append(names, "PSTB")
 	}
 	if len(names) == 0 {
 		return []string{}

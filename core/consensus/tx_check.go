@@ -42,6 +42,9 @@ func CheckTransactionFlags(tx *wire.Tx, checkDuplicateInputs bool, flags ScriptV
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return fmt.Errorf("bad-txns-witness-not-supported")
 	}
+	if err := CheckPSTBOutputs(tx, flags); err != nil {
+		return err
+	}
 	var totalOut int64
 	for i, o := range tx.Vout {
 		// Core CheckTransaction allows an empty scriptPubKey.
