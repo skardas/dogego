@@ -485,14 +485,10 @@ func TestScnMixedLegacyAndP2MRInputs(t *testing.T) {
 	})
 }
 
-// Core consensus accepts a legacy signature with SIGHASH_SINGLE when the
-// input index is at or beyond the outputs: the digest is the constant 1
-// ("SIGHASH_SINGLE bug", Core tx_valid.json). The same holds for any hash
-// type whose low five bits are not SINGLE, such as 0x07, which Core signs as
-// ALL. Here the inputs sit in a P2MR witness transaction next to a P2MR
-// input.
+// Legacy SINGLE without a matching output uses uint256(1), including
+// ANYONECANPAY. Undefined 0x07 uses ALL serialization under consensus
+// flags. Both rules also apply beside a native P2MR input.
 func TestScnSighashSingleBeyondOutputsWitnessTx(t *testing.T) {
-	t.Skip("BUG: script_verify.go:156 (also p2pk.go:75, multisig.go:124, script_sig_checker.go:116) rejects SIGHASH_SINGLE with index >= outputs and tests hashType&3 instead of hashType&0x1f; Core verifies against the digest 1 / as ALL")
 	withP2MRHeight(t, 1)
 	k := scnKeys(t)
 	a, b := scnNewLegacyKey(0x21), scnNewLegacyKey(0x22)

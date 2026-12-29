@@ -121,9 +121,6 @@ func checkMultisigSignature(tx *wire.Tx, inputIdx int, redeem, sigPush, pubKey [
 	if err != nil {
 		return fmt.Errorf("script-verify: invalid pubkey")
 	}
-	if hashType&wire.SigHashSingle == wire.SigHashSingle && inputIdx >= len(tx.Vout) {
-		return fmt.Errorf("script-verify: invalid sighash single")
-	}
 	digest, err := wire.CalcSignatureHashLegacy(redeem, hashType, tx, inputIdx)
 	if err != nil {
 		return err

@@ -35,6 +35,9 @@ func CalcSignatureHashLegacy(subScript []byte, hashType uint32, tx *Tx, idx int)
 	// of a DIP-P2MR transaction, and the P2PKH inputs of a transaction with
 	// the reserved PMKB witness, are signed and verified this way.
 
+	// Core BASE SignatureHash uses the low five bits and returns uint256(1)
+	// for SINGLE without a corresponding output. Callers must still verify
+	// the signature against this digest.
 	ht := hashType
 	if ht&sigHashMask == SigHashSingle && idx >= len(tx.Vout) {
 		var h [32]byte

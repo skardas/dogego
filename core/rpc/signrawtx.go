@@ -232,6 +232,11 @@ type prevOutEnt struct {
 }
 
 func signInputScript(tx *wire.Tx, idx int, spk, redeem, innerRedeem, doginalPartial []byte, keys []wifPriv, hashType uint32) ([]byte, error) {
+	// Core verifies historical SINGLE signatures over uint256(1), but
+	// signrawtransaction never creates one without a matching output.
+	if hashType&^wire.SigHashAnyoneCanPay == wire.SigHashSingle && idx >= len(tx.Vout) {
+		return nil, fmt.Errorf("SIGHASH_SINGLE requires a matching output for input %d", idx)
+	}
 	scriptCode, p2sh, redeemPushes, err := consensus.SigningScriptAndRedeem(spk, redeem, innerRedeem)
 	if err != nil {
 		return nil, err

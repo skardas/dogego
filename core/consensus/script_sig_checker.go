@@ -113,9 +113,6 @@ func evalCheckSig(tx *wire.Tx, idx int, subscript []byte, sig, pubKey []byte, fl
 	if err != nil {
 		return false, ScriptErrOK
 	}
-	if hashType&wire.SigHashSingle == wire.SigHashSingle && idx >= len(tx.Vout) {
-		return false, ScriptErrEvalFalse
-	}
 	digest, err := wire.CalcSignatureHashLegacy(subscript, hashType, tx, idx)
 	if err != nil {
 		return false, ScriptErrEvalFalse

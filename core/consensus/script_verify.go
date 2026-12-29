@@ -145,9 +145,6 @@ func verifyInputP2PKHScriptSig(tx *wire.Tx, idx int, pkScript, scriptSig []byte,
 	if err := checkSignatureEncoding(sig, flags); err != nil {
 		return err
 	}
-	if hashType&wire.SigHashSingle == wire.SigHashSingle && idx >= len(tx.Vout) {
-		return fmt.Errorf("script-verify: invalid sighash single")
-	}
 	digest, err := wire.CalcSignatureHashLegacy(pkScript, hashType, tx, idx)
 	if err != nil {
 		return err
