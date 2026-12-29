@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,12 +45,10 @@ func TestExecGenerateToAddressRejectsAuxHeight(t *testing.T) {
 }
 
 func TestMineLegacyScryptPoWRebootTestnet(t *testing.T) {
-	if testing.Short() {
-		t.Skip("scrypt mining integration test (run without -short or use fixtures)")
-	}
-	if runtime.GOOS == "windows" && os.Getenv("DOGEGO_RUN_SCRYPT_MINE") != "1" {
-		t.Skip("scrypt mining is slow on windows; set DOGEGO_RUN_SCRYPT_MINE=1 to run")
-	}
+	// The normal run mines a bounded range on real testnet headers.
+	// Opt in to fresh blocks when testing live assembly or regenerating fixtures.
+	regenerate := os.Getenv("DOGEGO_GEN_REBOOT_FIXTURES") == "1"
+	live := regenerate || os.Getenv("DOGEGO_RUN_SCRYPT_MINE") == "1"
 	p, err := chain.ParamsFor(chain.RebootTestnet)
 	if err != nil {
 		t.Fatal(err)
@@ -66,48 +64,82 @@ func TestMineLegacyScryptPoWRebootTestnet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h160 := rebootTestnetMiningH160(t, p)
-	_, payload1, err := mineLegacyBlockToAddress(j, nil, nil, nil, nil, p, chain.RebootTestnet, h160, defaultGenerateMaxTries)
-	if err != nil {
-		t.Fatalf("mine height 1: %v", err)
+	var h160 [20]byte
+	if live {
+		h160 = rebootTestnetMiningH160(t, p)
 	}
-	if err := pow.CheckScryptPoW(payload1[:80], binary.LittleEndian.Uint32(payload1[72:76])); err != nil {
-		t.Fatalf("height 1 PoW: %v", err)
+	count := 2
+	if regenerate {
+		count = 3
 	}
-	if _, err := consensus.ExtendHeadersFromPayload(j, nil, p, payload1, 0, time.Now().Unix()); err != nil {
-		t.Fatalf("extend height 1: %v", err)
+	blocks := make([][]byte, count)
+	for i := range blocks {
+		height := i + 1
+		var payload []byte
+		if live {
+			_, payload, err = mineLegacyBlockToAddress(j, nil, nil, nil, nil, p, p.Net, h160, rebootTestnetGenerateMaxTries)
+			if err != nil {
+				t.Fatalf("mine height %d: %v", height, err)
+			}
+		} else {
+			payload = mineRebootFixture(t, height)
+		}
+		blockTime := binary.LittleEndian.Uint32(payload[68:72])
+		bits := binary.LittleEndian.Uint32(payload[72:76])
+		want, err := consensus.NextBlockBits(j, p.Net, int64(height), blockTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bits != want {
+			t.Fatalf("height %d nBits: got 0x%x want 0x%x", height, bits, want)
+		}
+		if err := pow.CheckScryptPoW(payload[:80], bits); err != nil {
+			t.Fatalf("height %d PoW: %v", height, err)
+		}
+		if err := consensus.CheckBlockPayload(payload, pow.BlockHashLE(payload[:80]), int64(height), p.Net); err != nil {
+			t.Fatalf("height %d payload: %v", height, err)
+		}
+		if _, err := consensus.ExtendHeadersFromPayload(j, nil, p, payload, int64(i), time.Now().Unix()); err != nil {
+			t.Fatalf("extend height %d: %v", height, err)
+		}
+		blocks[i] = payload
 	}
-	_, payload2, err := mineLegacyBlockToAddress(j, nil, nil, nil, nil, p, chain.RebootTestnet, h160, defaultGenerateMaxTries)
-	if err != nil {
-		t.Fatalf("mine height 2: %v", err)
+	if tip, err := j.TipHeight(); err != nil || tip != int64(count) {
+		t.Fatalf("tip=%d want %d: %v", tip, count, err)
 	}
-	blockTime := binary.LittleEndian.Uint32(payload2[68:72])
-	gotBits := binary.LittleEndian.Uint32(payload2[72:76])
-	expBits, err := consensus.NextBlockBits(j, chain.RebootTestnet, 2, blockTime)
+	if regenerate {
+		for i, payload := range blocks {
+			writeRebootTestnetMinedFixture(t, i+1, payload)
+		}
+	}
+}
+
+// Exercise both sides of the search limit. Discard the stored nonce before
+// searching so the fixture alone cannot satisfy the test.
+func mineRebootFixture(t *testing.T, height int) []byte {
+	t.Helper()
+	payload, err := RebootTestnetMinedFixture(height)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotBits != expBits {
-		t.Fatalf("height 2 nBits: got 0x%x want 0x%x (Digishield nBits)", gotBits, expBits)
+	want := binary.LittleEndian.Uint32(payload[76:80])
+	const preceding = 8
+	if want < preceding {
+		t.Fatalf("fixture %d has insufficient preceding nonces", height)
 	}
-	if _, err := consensus.ExtendHeadersFromPayload(j, nil, p, payload2, 1, time.Now().Unix()); err != nil {
-		t.Fatalf("extend height 2: %v", err)
+	var header [80]byte
+	copy(header[:76], payload[:76])
+	if err := mineLegacyHeader(&header, int64(height), want-preceding, preceding); err == nil || !strings.Contains(err.Error(), "exceeded maxtries") {
+		t.Fatalf("height %d: expected search to exhaust before nonce %d, got %v", height, want, err)
 	}
-	if tip, _ := j.TipHeight(); tip != 2 {
-		t.Fatalf("tip=%d want 2", tip)
+	if err := mineLegacyHeader(&header, int64(height), want-preceding, preceding+1); err != nil {
+		t.Fatalf("height %d: %v", height, err)
 	}
-	if os.Getenv("DOGEGO_GEN_REBOOT_FIXTURES") == "1" {
-		writeRebootTestnetMinedFixture(t, 1, payload1)
-		writeRebootTestnetMinedFixture(t, 2, payload2)
-		_, payload3, err := mineLegacyBlockToAddress(j, nil, nil, nil, nil, p, chain.RebootTestnet, h160, 10_000_000)
-		if err != nil {
-			t.Fatalf("mine height 3 for fixture: %v", err)
-		}
-		if _, err := consensus.ExtendHeadersFromPayload(j, nil, p, payload3, 2, time.Now().Unix()); err != nil {
-			t.Fatalf("extend height 3: %v", err)
-		}
-		writeRebootTestnetMinedFixture(t, 3, payload3)
+	if got := binary.LittleEndian.Uint32(header[76:80]); got != want {
+		t.Fatalf("height %d nonce=%d want %d", height, got, want)
 	}
+	copy(payload[:80], header[:])
+	return payload
 }
 
 func writeRebootTestnetMinedFixture(t *testing.T, height int, payload []byte) {

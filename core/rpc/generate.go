@@ -179,24 +179,10 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	copy(h80[36:68], merkle[:])
 	binary.LittleEndian.PutUint32(h80[68:72], blockTime)
 	binary.LittleEndian.PutUint32(h80[72:76], bits)
-	// Reboot testnet uses real scrypt PoW (Core-aligned); allow a larger search budget than mainnet RPC default.
-	skipPoW := p.RelaxedPoW
-	maxTries = effectiveGenerateMaxTries(p, maxTries)
-	found := skipPoW
-	deadline := time.Now().Add(2 * time.Minute)
-	for nonce := uint32(0); !found && uint64(nonce) < maxTries; nonce++ {
-		if nonce&0x3ff == 0 && time.Now().After(deadline) {
-			return "", nil, fmt.Errorf("generate timed out after 2 minutes at height %d", next)
+	if !p.RelaxedPoW {
+		if err := mineLegacyHeader(&h80, next, 0, effectiveGenerateMaxTries(p, maxTries)); err != nil {
+			return "", nil, err
 		}
-		binary.LittleEndian.PutUint32(h80[76:80], nonce)
-		ph := pow.ScryptHashLE(h80[:])
-		if pow.CheckProofOfWorkLE(ph, bits, consensus.PowLimitHex) == nil {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return "", nil, fmt.Errorf("exceeded maxtries (%d) mining block at height %d", maxTries, next)
 	}
 	buf, err := serializeBlockPayload(h80[:], nil, txs)
 	if err != nil {
@@ -204,6 +190,23 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	}
 	display = pow.BlockHashHex(h80[:])
 	return display, buf, nil
+}
+
+// mineLegacyHeader searches at most maxTries nonces without wrapping.
+func mineLegacyHeader(header *[80]byte, height int64, firstNonce uint32, maxTries uint64) error {
+	bits := binary.LittleEndian.Uint32(header[72:76])
+	deadline := time.Now().Add(2 * time.Minute)
+	for attempt := uint64(0); attempt < maxTries && uint64(firstNonce)+attempt < 1<<32; attempt++ {
+		if attempt&0x3ff == 0 && time.Now().After(deadline) {
+			return fmt.Errorf("generate timed out after 2 minutes at height %d", height)
+		}
+		binary.LittleEndian.PutUint32(header[76:80], firstNonce+uint32(attempt))
+		ph := pow.ScryptHashLE(header[:])
+		if pow.CheckProofOfWorkLE(ph, bits, consensus.PowLimitHex) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("exceeded maxtries (%d) mining block at height %d", maxTries, height)
 }
 
 // blockTemplatePrevOutView resolves mempool inputs from the connected UTXO set,
