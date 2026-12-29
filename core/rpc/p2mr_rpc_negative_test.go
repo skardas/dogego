@@ -20,6 +20,7 @@ import (
 const p2mrRPCTestH = int64(120)
 
 func p2mrRPCSchedule(t *testing.T, h int64) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	t.Helper()
 	old := consensus.P2MRActivationHeight(chain.Regtest)
 	if err := consensus.SetRegtestP2MRHeight(h); err != nil {
@@ -176,7 +177,6 @@ func TestP2MRRPCSignNegatives(t *testing.T) {
 	}
 
 	t.Run("prevtxs amount above MaxMoney", func(t *testing.T) {
-		t.Skip("BUG: signp2mrtransaction accepts a prevtxs amount above MaxMoney and burns a stateful position on a tx that can never be valid (no MoneyRange check in outputAmountKoinu, rpc/rawtx_build.go:203; used at rpc/p2mr_wallet.go:190)")
 		res, code, _ := execSignP2MRTransaction("regtest", paths, p2mrRPCParams(t, unsigned, []any{p2mrRPCPrev(prev, spk, 1e12)}))
 		if code == 0 {
 			t.Fatalf("amount 1e12 DOGE accepted: %v", res)
@@ -365,10 +365,13 @@ func TestP2MRRPCValidateAddressEdges(t *testing.T) {
 		t.Fatalf("witness v0/32 address valid: %v", r)
 	}
 	r = va(enc(1, bytes.Repeat([]byte{9}, 32)))
-	if r["isvalid"] == true && (r["scriptPubKey"].(map[string]interface{})["type"] == "witness_v2_p2mr" || r["ismine"] != false) {
-		t.Fatalf("v1 reported as P2MR or mine: %v", r)
+	if r["isvalid"] != false {
+		t.Fatalf("v1 accepted: %v", r)
 	}
 	other, _ := chain.EncodeSegWitAddress(chain.Bech32HRP(chain.MainnetDogecoin), 2, bytes.Repeat([]byte{9}, 32))
+	if main, _, _ := ValidateAddressString("main", other); main["isvalid"] != false {
+		t.Fatal("unscheduled mainnet address accepted")
+	}
 	if r := va(other); r["isvalid"] != false {
 		t.Fatalf("mainnet P2MR address valid on regtest: %v", r)
 	}
@@ -382,7 +385,6 @@ func TestP2MRRPCValidateAddressEdges(t *testing.T) {
 		}
 	}
 	t.Run("v2 wrong length", func(t *testing.T) {
-		t.Skip("BUG: validateaddress reports a non-32-byte witness v2 address as valid (rpc/validateaddress.go:40); DIP-P2MR makes every such output unspendable")
 		for _, l := range []int{20, 33, 40} {
 			if r := va(enc(2, bytes.Repeat([]byte{9}, l))); r["isvalid"] != false {
 				t.Fatalf("v2/%d address valid: %v", l, r)
@@ -436,5 +438,57 @@ func TestP2MRRPCCreateRawTransactionP2MROutput(t *testing.T) {
 	main, _ := chain.EncodeSegWitAddress(chain.Bech32HRP(chain.MainnetDogecoin), 2, bytes.Repeat([]byte{7}, 32))
 	if _, code, _ := buildUnsignedTxFromRPC("regtest", in, map[string]json.RawMessage{main: json.RawMessage("1")}, 0, 1, nil); code == 0 {
 		t.Fatal("mainnet P2MR address accepted on regtest")
+	}
+}
+
+func TestP2MRStatelessOverride(t *testing.T) {
+	p2mrRPCSchedule(t, p2mrRPCTestH)
+	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	spk := p2mrRPCNewKey(t, paths, "B", true)
+	before := fmt.Sprint(p2mrRPCNextPositions(t, paths))
+	prev := [32]byte{1}
+	res, code, msg := execSignP2MRTransaction("regtest", paths, p2mrRPCParams(t, p2mrRPCUnsigned(t, prev), []any{p2mrRPCPrev(prev, spk, 10)}, map[string]any{"stateless": true}))
+	if code != 0 || res.(map[string]any)["complete"] != true {
+		t.Fatalf("stateless signing failed: %s", msg)
+	}
+	if fmt.Sprint(p2mrRPCNextPositions(t, paths)) != before {
+		t.Fatal("consumed a position")
+	}
+}
+
+func TestP2MRDeploymentsAndCookbook(t *testing.T) {
+	p2mrRPCSchedule(t, 120)
+	heights := map[string]int64{"p2mr": 120}
+	examples := map[string]int{"signp2mrtransaction": 3, "getnewp2mraddress": 3}
+
+	j := &memJournal{tip: 0, count: 1, hdrs: [][]byte{make([]byte, 80)}}
+	result, code, msg := execGetDeploymentInfo(j, nil, nil, "regtest", nil)
+	if code != 0 {
+		t.Fatal(msg)
+	}
+	deps := result.(map[string]any)["deployments"].(map[string]any)
+	for name, h := range heights {
+		dep, ok := deps[name].(map[string]any)
+		if !ok || dep["height"] != h || dep["active"] != false {
+			t.Fatalf("deployment %s: %v", name, dep)
+		}
+		for _, tip := range []int64{h - 1, h} {
+			soft, _ := BuildSoftforksForTip(nil, tip, chain.Regtest)
+			found := false
+			for _, item := range soft {
+				m := item.(map[string]any)
+				if m["id"] == name {
+					found = m["reject"].(map[string]any)["status"] == (tip >= h)
+				}
+			}
+			if !found {
+				t.Fatalf("%s at %d: %v", name, tip, soft)
+			}
+		}
+	}
+	for name, n := range examples {
+		if got := len(CookbookExampleParams(name)); got != n {
+			t.Fatalf("%s: %d params", name, got)
+		}
 	}
 }

@@ -14,6 +14,12 @@ import (
 )
 
 func TestIsMisbehaviorBlockError(t *testing.T) {
+	if isMisbehaviorBlockError(fmt.Errorf("block consensus: %w", consensus.ErrStrippedWitness)) {
+		t.Fatal("stripped legacy response must not penalize a peer")
+	}
+	if !isMisbehaviorBlockError(errors.New("bad-witness-nonce-size")) {
+		t.Fatal("a malformed witness must still count")
+	}
 	if isMisbehaviorBlockError(errors.New("block parse: short")) != true {
 		t.Fatal("parse error should count")
 	}

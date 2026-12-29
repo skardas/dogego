@@ -119,7 +119,7 @@ func TestP2MRActivation(t *testing.T) {
 
 	var info map[string]any
 	up.Call(&info, "getp2mrinfo")
-	if info["status"] != "defined" || info["height"].(float64) != p2mrH {
+	if info["status"] != "scheduled" || info["height"].(float64) != p2mrH {
 		t.Fatalf("getp2mrinfo before activation: %v", info)
 	}
 	legacy.Call(&info, "getp2mrinfo")

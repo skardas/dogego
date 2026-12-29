@@ -6,9 +6,11 @@
 package node
 
 import (
+	"errors"
 	"strings"
 
 	"dogego/applog"
+	"dogego/consensus"
 	"dogego/pow"
 )
 
@@ -19,6 +21,17 @@ func HandleBroadcastBlock(mw *MsgWriter, bs *BlockStoreCtx, fromAddr string, mb 
 	}
 	want := pow.BlockHashLE(payload[:80])
 	if err := bs.StorePeerBlock(want, payload); err != nil {
+		if errors.Is(err, consensus.ErrStrippedWitness) {
+			// A legacy peer cannot fill this gap. Finish connecting the
+			// preceding batch while waiting for a witness-capable peer.
+			if mw != nil {
+				mw.strippedBlock.CompareAndSwap(nil, &want)
+			}
+			if bs.Utxo != nil && bs.Utxo.TipHeight() < bs.ContiguousRawHeight() {
+				bs.tryConnectContiguousFrontier()
+			}
+			return
+		}
 		applog.Line("block", "broadcast block rejected: "+err.Error())
 		if mb != nil && fromAddr != "" && isMisbehaviorBlockError(err) {
 			mb.Note(fromAddr, misbehaviorInvalidBlock, err.Error())

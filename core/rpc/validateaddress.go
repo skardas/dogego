@@ -39,10 +39,10 @@ func invalidAddressResult() map[string]interface{} {
 func validateAddressResult(chainName string, paths *DataPaths, addr string, p chain.Params, redeemScript []byte) map[string]interface{} {
 	if wv, prog, werr := chain.DecodeSegWitAddress(chain.Bech32HRP(p.Net), addr); werr == nil && wv != 0 {
 		spk := chain.WitnessScriptPubKey(wv, prog)
-		typ := "witness_unknown"
-		if wv == 2 && len(prog) == 32 {
-			typ = "witness_v2_p2mr"
+		if wv != 2 || len(prog) != 32 || consensus.P2MRActivationHeight(p.Net) == consensus.NoActivationHeight {
+			return invalidAddressResult()
 		}
+		typ := "witness_v2_p2mr"
 		out := map[string]interface{}{
 			"isvalid":     true,
 			"address":     strings.ToLower(addr),
@@ -117,11 +117,11 @@ func validateAddressResult(chainName string, paths *DataPaths, addr string, p ch
 		}
 		isScript := len(redeemScript) > 0
 		out := map[string]interface{}{
-			"isvalid":     true,
-			"address":     addr,
-			"ismine":      ismine,
-			"iswatchonly": iswatch,
-			"scriptPubKey": spk,
+			"isvalid":         true,
+			"address":         addr,
+			"ismine":          ismine,
+			"iswatchonly":     iswatch,
+			"scriptPubKey":    spk,
 			"isscript":        isScript,
 			"iswitness":       false,
 			"witness_version": nil,
@@ -134,7 +134,7 @@ func validateAddressResult(chainName string, paths *DataPaths, addr string, p ch
 	}
 }
 
-// execValidateAddress implements validateaddress for P2PKH and P2SH on the node's network.
+// execValidateAddress implements validateaddress for P2PKH, P2SH and scheduled P2MR on the node's network.
 // Invalid addresses return {"isvalid": false} with HTTP 200 / JSON-RPC success (Core-shaped).
 func execValidateAddress(chainName string, paths *DataPaths, params []json.RawMessage) (map[string]interface{}, int, string) {
 	if len(params) < 1 {

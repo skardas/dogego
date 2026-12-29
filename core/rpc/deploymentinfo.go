@@ -53,6 +53,9 @@ func execGetDeploymentInfo(j HeaderJournal, raw *store.RawBlockStore, paths *Dat
 		"bip66": buriedDeployment("bip66", dc.BIP66Height, height),
 		"bip65": buriedDeployment("bip65", dc.BIP65Height, height),
 	}
+	if h := consensus.P2MRActivationHeight(net); h != consensus.NoActivationHeight {
+		deployments["p2mr"] = map[string]interface{}{"type": "buried", "height": h, "active": height >= h}
+	}
 	for _, dep := range p.Deployments {
 		deployments[dep.Name] = bip9DeploymentInfo(jAt, net, dep, p, height, dc.CSVHeight)
 	}
@@ -105,11 +108,11 @@ func bip9DeploymentInfo(j consensus.HeaderChain, net chain.Network, dep consensu
 	active := false
 	var actHeight interface{}
 	bip9 := map[string]interface{}{
-		"bit":       dep.Bit,
+		"bit":        dep.Bit,
 		"start_time": dep.StartTime,
-		"timeout":   dep.Timeout,
-		"status":    consensus.ThresholdDefined.String(),
-		"since":     int64(0),
+		"timeout":    dep.Timeout,
+		"status":     consensus.ThresholdDefined.String(),
+		"since":      int64(0),
 	}
 	if dep.Timeout != 0 && j != nil {
 		r, err := consensus.EvaluateBIP9AtHeight(j, atHeight, net, dep, p.Period, p.Threshold)

@@ -274,6 +274,7 @@
     "DIPs/dip-0158.md",
     "DIPs/dip-0159.md",
     "DIPs/dip-0174.md",
+    "DIPs/dip-0360.md",
     "DIPs/dip-3869.md",
     "ROADMAP.md",
     "docs/ARCHITECTURE.md",
@@ -337,5 +338,5 @@
     "extensions/catalog/zkl2/docs/README.md",
     "extensions/catalog/zkl2/docs/USER_GUIDE.md"
   ],
-  "generatedAt": "2026-12-28T14:25:41.395Z"
+  "generatedAt": "2026-12-29T14:23:20.870Z"
 }

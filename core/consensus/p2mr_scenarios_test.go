@@ -1063,7 +1063,6 @@ func TestScnTemplateBareWitnessSpendsBeforeActivation(t *testing.T) {
 // witness program without a witness is still selected for the template of
 // the activation block, which then fails validation.
 func TestScnTemplateExcludesBareWitnessSpendsAtActivation(t *testing.T) {
-	t.Skip("BUG: templateTxAllowed (block_template.go:79) only rejects witness-carrying txs; witness-less spends of P2MR/v0/P2SH-wrapped programs pass into the activation-height template")
 	const H = 20
 	withP2MRHeight(t, H)
 	view := mapView{}

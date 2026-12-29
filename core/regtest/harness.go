@@ -288,6 +288,7 @@ func (n *Node) StartE(extra ...string) error {
 	cmd.Env = append(os.Environ(),
 		"DOGECOINCONF="+confPath,
 		"DOGEGO_NO_TLS=1",
+		"DOGEGO_SHRINCS_GUARD_DIR="+filepath.Join(n.f.Root, "shrincs-reservations"),
 		"HOME="+n.Dir, // keep user config / TLS / autostart state out of the test
 	)
 	if err := cmd.Start(); err != nil {
@@ -513,7 +514,12 @@ func (f *Framework) WaitFor(what string, timeout time.Duration, cond func() bool
 // ConnectNodes makes a dial b (addnode onetry) and waits until both see a peer.
 func (f *Framework) ConnectNodes(a, b *Node) {
 	f.T.Helper()
-	before := a.PeerCount()
+	// RPC starts before P2P. Wait for both connection managers before dialing.
+	var before, remote int
+	f.WaitFor("P2P ready on both nodes", DefaultTimeout, func() bool {
+		return a.RPC.Call(&before, "getconnectioncount") == nil && b.RPC.Call(&remote, "getconnectioncount") == nil
+	})
+
 	if err := a.RPC.Call(nil, "addnode", b.P2PAddr(), "onetry"); err != nil {
 		// Fall back to a persistent addnode when onetry is unavailable.
 		a.Call(nil, "addnode", b.P2PAddr(), "add")

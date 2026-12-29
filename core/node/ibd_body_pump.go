@@ -197,6 +197,9 @@ func sendBlockGetData(w *MsgWriter, claim rawBatchClaim) error {
 	if w == nil || len(claim.hashes) == 0 {
 		return fmt.Errorf("no getdata")
 	}
+	if stripped := w.strippedBlock.Load(); stripped != nil && claim.hashes[0] == *stripped {
+		return fmt.Errorf("peer previously supplied this block without witness data")
+	}
 	entries := make([]wire.InvEntry, len(claim.hashes))
 	for i, h := range claim.hashes {
 		entries[i] = wire.InvEntry{Type: blockInvType(), Hash: h}

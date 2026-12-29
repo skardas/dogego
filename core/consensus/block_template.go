@@ -87,6 +87,32 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
 		return false
 	}
+	// A pre-activation pool may contain witness programs spent as legacy
+	// scripts. Recheck native and wrapped programs under the target rules.
+	if flags&ScriptVerifyP2MR != 0 && !tx.HasWitness() {
+		var ctx *witnessTxContext
+		for i, prev := range spent {
+			_, _, program := witnessProgram(prev.PkScript)
+			if isP2SHScript(prev.PkScript) {
+				if redeem, err := LastScriptPush(tx.Vin[i].Script); err == nil {
+					_, _, program = witnessProgram(redeem)
+				}
+			}
+			if !program {
+				continue
+			}
+			if ctx == nil {
+				var err error
+				ctx, err = newWitnessTxContext(tx, spent, t.Net)
+				if err != nil {
+					return false
+				}
+			}
+			if verifyWitnessAwareInput(tx, i, prev.PkScript, flags, ctx) != nil {
+				return false
+			}
+		}
+	}
 	return true
 }
 
@@ -184,25 +210,23 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 			raws[i] = raw
 			pkgWeight += wt
 			pkgSigOps += GetTransactionSigOpCost(txs[id], chainView)
-			if target != nil {
-				spent, err := resolveSpent(txs[id], chainView)
-				if err != nil || !templateTxAllowed(txs[id], spent, target) {
-					return false
-				}
-			}
-			// DIP-P2MR shared verification budget. Witness transactions
-			// reach the template only when P2MR is active at the target
-			// height (checked above when the target is known).
-			if txs[id].HasWitness() {
-				spent, err := resolveSpent(txs[id], chainView)
+			tx := txs[id]
+			if target != nil || tx.HasWitness() {
+				spent, err := resolveSpent(tx, chainView)
 				if err != nil {
 					return false
 				}
-				c, err := TxVerificationCost(txs[id], spent, ScriptVerifyP2MR)
-				if err != nil {
+				// Price before performing signature checks.
+				if tx.HasWitness() {
+					c, err := TxVerificationCost(tx, spent, ScriptVerifyP2MR)
+					if err != nil {
+						return false
+					}
+					pkgCost += c
+				}
+				if !templateTxAllowed(tx, spent, target) {
 					return false
 				}
-				pkgCost += c
 			}
 		}
 		if curWeight+pkgWeight > maxBlockWeight || curSigOps+pkgSigOps > MaxBlockSigopsCost {

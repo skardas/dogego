@@ -13,6 +13,7 @@ import (
 )
 
 func TestStorePoliciesAndPersistence(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
@@ -48,6 +49,7 @@ func TestStorePoliciesAndPersistence(t *testing.T) {
 }
 
 func TestStatefulPositionPersisted(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
@@ -89,6 +91,7 @@ func TestStatefulPositionPersisted(t *testing.T) {
 // must still use a distinct stateful position, and the stored position must
 // never move backwards.
 func TestStatefulPositionsNeverReused(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +153,7 @@ func TestStatefulPositionsNeverReused(t *testing.T) {
 
 // A signer that is not the store's own cannot roll the position back.
 func TestStatefulPersistIsMonotonic(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

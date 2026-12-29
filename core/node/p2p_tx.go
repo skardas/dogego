@@ -56,7 +56,12 @@ func AdmitInboundTx(pl []byte, peerAddr string, mw *MsgWriter, mb *MisbehaviorTr
 	if err != nil {
 		return err
 	}
-	if !witnessAcceptedForNextBlock(j, net) && RejectWitnessTxIfPresent(mw, peerAddr, mb, tx) {
+	if !witnessAcceptedForNextBlock(j, net) && tx.HasWitness() {
+		// Scheduled peers can be one block ahead and already relaying witnesses.
+		if chain.IsWitnessScheduled(net) {
+			mb = nil
+		}
+		RejectWitnessTxIfPresent(mw, peerAddr, mb, tx)
 		return ErrWitnessTxRejected
 	}
 	adm := consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxo, txIx, raw, j, net)

@@ -107,6 +107,12 @@ func TestSpendDigestMatchesPrototype(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if n == 0 {
+			k := h32(t, "37da5d10f981e8534e79960bd34ff16c60eac9d09c19ba7d52f06947b694acdb")
+			if m := SignDigest(SuiteSHRINCS, 0, k, d); m != h32(t, "f43653055ade7f45da81c18ec0ad84792aeeef2886e08aa3a13e058b2df7b3ff") {
+				t.Fatalf("signer digest %x", m)
+			}
+		}
 		if hex.EncodeToString(d[:]) != w {
 			t.Fatalf("input %d digest %x, want %s", n, d, w)
 		}

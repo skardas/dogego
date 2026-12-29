@@ -12,6 +12,7 @@ See [INTEGRATION.md](INTEGRATION.md) for HTTP auth, ports, batching, and client 
 |---------|----------|-------------|
 | Mainnet (`"network": "mainnet"`) | `127.0.0.1:22555` | **22556** |
 | Reboot testnet (`"network": "testnet"`) | `127.0.0.1:44555` | **44556** |
+| Regtest (`"network": "regtest"`) | `127.0.0.1:18332` | **18444** |
 
 Defaults match Dogecoin Core. Optional `"port"` / DGR ports: [OPERATOR.md](OPERATOR.md) § Custom P2P and DGR ports. The Console tab does not need HTTP RPC enabled.
 
@@ -20,6 +21,12 @@ Defaults match Dogecoin Core. Optional `"port"` / DGR ports: [OPERATOR.md](OPERA
 ## Workflow index
 
 Each subsection will grow **copy-paste examples** (ROADMAP Phase 12). Today: method names + one-line help in the UI.
+
+### Regtest witness RPCs
+
+With `-p2mrheight=120`, use `getp2mrinfo` for next-block status (`unscheduled`, `scheduled`, `active`), `getnewp2mraddress "B" false` to create a stateless address, `listp2mraddresses` to inspect entries and `signp2mrtransaction "HEX" null {"stateless":true}` for a one-call recovery override using the UTXO set.
+
+**Regtest only.** [DIP-0360](../DIPs/dip-0360.md) keys in `p2mr_wallet.json` are plaintext even when the main wallet is encrypted or locked. Protect backups separately.
 
 ### Chain & sync
 

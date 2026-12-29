@@ -138,7 +138,6 @@ func sameUTXOSet(t *testing.T, f *Framework, nodes ...*Node) utxoStats {
 // at tip H-2 and block H-1 is mined without them, getblocktemplate and
 // generate at H must leave them out and still build a valid block.
 func TestP2MREdgeMempoolAcrossActivation(t *testing.T) {
-	t.Skip("BUG: the block template only re-checks witness presence for the target height, not script rules (consensus/block_template.go:79 templateTxAllowed), so txs admitted at H-2 that P2MR makes invalid at H are selected and generate at H fails (p2mr-bad-witness-stack)")
 	f := New(t)
 	n := f.AddNode(NodeOptions{ExtraArgs: []string{fmt.Sprintf("-p2mrheight=%d", p2mrH), "-acceptnonstdtxn=true"}})
 	n.Start()
@@ -212,7 +211,6 @@ func TestP2MREdgeMempoolAcrossActivation(t *testing.T) {
 // accept the stripped post-activation blocks and must not ban the peer for
 // serving them; once an upgraded peer appears it syncs the full chain.
 func TestP2MREdgeLegacyOnlyPeer(t *testing.T) {
-	t.Skip("BUG: an upgraded node scores misbehaviour 50 per stripped post-activation block from a legacy peer (bad-witness-nonce-size) and bans it after two (node/blockbroadcast.go:23-24; node/reject_peer.go:16 isMisbehaviorBlockError has no witness-malleation exemption)")
 	f := New(t)
 	a := p2mrNode(f)
 	a.Start()
@@ -640,7 +638,6 @@ func TestP2MREdgeRPC(t *testing.T) {
 
 	// prevtxs contradicting the UTXO set (wrong amount) on a stateful key.
 	t.Run("prevtxs wrong amount", func(t *testing.T) {
-		t.Skip("BUG: signp2mrtransaction lets prevtxs override a known UTXO's amount and signs, burning a stateful SHRINCS position on a tx that can never be valid (rpc/p2mr_wallet.go:202-206 prefer prevtxs over paths.Utxo)")
 		before := positions()
 		tx, err := UnsignedTx([]Prev{prevOf(fund, 0)}, pay)
 		if err != nil {

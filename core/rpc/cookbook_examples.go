@@ -19,6 +19,9 @@ func CookbookExampleParams(method string) []any {
 // cookbookExampleParams maps RPC method names to example positional params.
 // Methods omitted here use an empty params array (no arguments).
 var cookbookExampleParams = map[string][]any{
+	"getnewp2mraddress":   {"B", false, "migration"},
+	"signp2mrtransaction": {"HEX", nil, map[string]any{"stateless": true}},
+
 	"addmultisigaddress":     {2, []any{"ADDRESS1", "ADDRESS2"}, "multisig"},
 	"addnode":                {"HOST:44556", "add"},
 	"addwitnessaddress":      {"ADDRESS"},

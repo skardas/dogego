@@ -3,6 +3,7 @@
 package rpc
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -164,6 +165,12 @@ func execSignP2MRTransaction(chainName string, paths *DataPaths, params []json.R
 	if err != nil {
 		return nil, -8, err.Error()
 	}
+	var opts struct {
+		Stateless bool `json:"stateless"`
+	}
+	if len(params) > 3 || (len(params) == 3 && decodeSignerOptions(params[2], &opts) != nil) {
+		return nil, -8, "invalid signing options"
+	}
 	var hexStr string
 	if err := json.Unmarshal(params[0], &hexStr); err != nil {
 		return nil, -8, "signp2mrtransaction: bad hex string"
@@ -191,7 +198,14 @@ func execSignP2MRTransaction(chainName string, paths *DataPaths, params []json.R
 			if err != nil {
 				return nil, -8, "signp2mrtransaction: " + err.Error()
 			}
-			given[fmt.Sprintf("%s:%d", strings.ToLower(p.Txid), p.Vout)] = p2mr.SpentOutput{Value: v, PkScript: spk}
+			if v < 0 || v > consensus.MaxMoney {
+				return nil, -8, "amount outside MoneyRange"
+			}
+			k := fmt.Sprintf("%s:%d", strings.ToLower(p.Txid), p.Vout)
+			if _, ok := given[k]; ok {
+				return nil, -8, "duplicate previous output"
+			}
+			given[k] = p2mr.SpentOutput{Value: v, PkScript: spk}
 		}
 	}
 	// The spend digest commits to every spent amount and script, so every
@@ -200,6 +214,11 @@ func execSignP2MRTransaction(chainName string, paths *DataPaths, params []json.R
 	for i, in := range tx.Vin {
 		id := txidToRPC(in.PrevHash)
 		if so, ok := given[fmt.Sprintf("%s:%d", id, in.PrevIdx)]; ok {
+			if paths != nil && paths.Utxo != nil {
+				if e, found := paths.Utxo.Lookup(id, in.PrevIdx); found && (e.Value != so.Value || !bytes.Equal(e.PkScript, so.PkScript)) {
+					return nil, -8, "previous output contradicts UTXO set"
+				}
+			}
 			spent[i] = so
 			continue
 		}
@@ -234,7 +253,11 @@ func execSignP2MRTransaction(chainName string, paths *DataPaths, params []json.R
 			errs = append(errs, map[string]interface{}{"vin": i, "error": "no P2MR key for this output"})
 			continue
 		}
-		signers, err := s.Signers(e)
+		loadSigners := s.Signers
+		if opts.Stateless {
+			loadSigners = s.StatelessSigners
+		}
+		signers, err := loadSigners(e)
 		if err != nil {
 			return nil, -4, err.Error()
 		}
@@ -298,8 +321,17 @@ func execGetP2MRInfo(chainName string, j HeaderJournal) (interface{}, int, strin
 		if tip+1 >= h {
 			res["status"] = "active"
 		} else {
-			res["status"] = "defined"
+			res["status"] = "scheduled"
 		}
 	}
 	return res, 0, ""
+}
+func decodeSignerOptions(b []byte, v any) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || b[0] != '{' || !json.Valid(b) {
+		return fmt.Errorf("expected a JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }

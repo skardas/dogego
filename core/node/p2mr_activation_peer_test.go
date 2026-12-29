@@ -74,7 +74,6 @@ func TestP2MRWitnessGateFollowsNextBlock(t *testing.T) {
 // P2MR is scheduled, so the reply to our own getdata arrives here as well.
 // Core answers such txs with DoS 0 ("no-witness-yet"): reject, never score.
 func TestP2MRWitnessTxOneBlockEarlyNotMisbehavior(t *testing.T) {
-	t.Skip("BUG: witness tx from a peer one block ahead of activation scores misbehaviour 20 (node/p2p_tx.go:30 via :59); five such txs ban an honest peer")
 	withRegtestP2MRHeight(t, p2mrPeerTestH)
 	bans := rpc.NewMemoryBanManager()
 	mb := NewMisbehaviorTracker(bans)

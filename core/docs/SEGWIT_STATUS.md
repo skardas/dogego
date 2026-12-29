@@ -2,18 +2,22 @@
 
 DogeGo mirrors **Dogecoin Core**: SegWit (BIP141/143/147) **machinery is present**, mainnet **rules are disabled**. This is not a DogeGo-only choice and is **not** a pending BIP9 softfork waiting on miner signaling.
 
-## What exists today
+## Regtest
+
+Set `-p2mrheight=120` to enable the witness container and native v2 P2MR spends from block 120. Check `getp2mrinfo` for next-block status. See [DIP-0360](../DIPs/dip-0360.md). Witness v0 spends remain invalid.
+
+## Mainnet and testnet
 
 | Layer | Behavior |
 |-------|----------|
 | Wire / RPC size | Legacy + witness serialization; BIP141 weight/vsize helpers for decoding |
-| Consensus | `IsWitnessEnabled` always **false** (Core `validation.cpp`) |
+| Consensus | `IsWitnessEnabledAt` returns false on these networks |
 | BIP9 | Deployment named `"segwit"` with **`Timeout: 0`** (Core “Disabled”; never leaves defined via timeout) |
 | Mempool / P2P | Witness txs rejected (`bad-txns-witness-not-supported` / admission reject) |
 | Wallet | `addwitnessaddress` returns Core-shaped “not enabled on network”; `getnewaddress` is legacy-only |
 | Script tests | Core `script_tests.json` **WITNESS** rows skipped by design |
 
-Primary code: `consensus/witness_policy.go`, `consensus/versionbits.go`, `consensus/tx_check.go`, `node/p2p_tx.go`.
+Primary code: `consensus/witness_rules.go`, `consensus/versionbits.go`, `consensus/tx_check.go`, `node/p2p_tx.go`.
 
 ## CLTV vs SegWit (historical sequencing)
 
@@ -22,7 +26,7 @@ Primary code: `consensus/witness_policy.go`, `consensus/versionbits.go`, `consen
 On mainnet today:
 
 - **CLTV is already activated** at height **3,464,751** (`BIP65Height` in Core and DogeGo).
-- SegWit remains **hard-disabled** (`IsWitnessEnabled` → false, BIP9 `nTimeout = 0`).
+- SegWit remains **hard-disabled** (`IsWitnessEnabledAt` → false, BIP9 `nTimeout = 0`).
 
 So CLTV is **not** an open blocker for DogeGo; both projects still keep SegWit off until Core changes activation parameters.
 
@@ -42,7 +46,7 @@ If Dogecoin Core schedules and activates SegWit (BIP9 or buried height, whatever
 | **Miners / pools** | May produce blocks that upgraded nodes **reject** → **orphans / lost rewards** | Enforce witness commitments and policy; can include valid witness txs |
 | **Wallets / services** | Legacy P2PKH/P2SH continue; cannot safely use native witness outputs until upgraded | Can send/receive under the new rules once addresses and tooling exist |
 
-**DogeGo policy:** enable SegWit consensus **only when Core’s activation parameters land** in `chainparams` / `IsWitnessEnabled`. Solo activation in DogeGo would be a **mainnet consensus fork ahead of Core** and is out of scope ([INTENTIONAL_DIFFERENCES.md](INTENTIONAL_DIFFERENCES.md)).
+**DogeGo policy:** enable SegWit consensus **only when Core’s activation parameters land** in `chainparams` / `IsWitnessEnabledAt`. Solo activation in DogeGo would be a **mainnet consensus fork ahead of Core** and is out of scope ([INTENTIONAL_DIFFERENCES.md](INTENTIONAL_DIFFERENCES.md)).
 
 ## Related docs
 

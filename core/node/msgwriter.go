@@ -8,6 +8,7 @@ package node
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dogego/applog"
@@ -26,6 +27,8 @@ type MsgWriter struct {
 	magic [4]byte
 	// PeerAddr is the remote host:port (for getpeerinfo last_block / last_transaction).
 	PeerAddr string
+	// First block this connection supplied without the committed witness.
+	strippedBlock atomic.Pointer[[32]byte]
 	// msgStats counts outbound bytes per command (Core getpeerinfo bytessent_per_msg).
 	msgStats *peerMsgStats
 	// onSent runs after a successful outbound frame (Core getpeerinfo lastsend).

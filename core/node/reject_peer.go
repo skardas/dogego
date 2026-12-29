@@ -6,6 +6,7 @@
 package node
 
 import (
+	"errors"
 	"strings"
 
 	"dogego/consensus"
@@ -14,7 +15,7 @@ import (
 
 // isMisbehaviorBlockError reports whether a StoreValidatedBlock failure indicates a bad peer block.
 func isMisbehaviorBlockError(err error) bool {
-	if err == nil || IsLocalStorageErr(err) {
+	if err == nil || IsLocalStorageErr(err) || errors.Is(err, consensus.ErrStrippedWitness) {
 		return false
 	}
 	s := err.Error()

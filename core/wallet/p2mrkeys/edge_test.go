@@ -81,6 +81,7 @@ func newStateful(t *testing.T, dir string) (*Store, [32]byte) {
 // first), then the process died, possibly mid-way through a later save that
 // left a stale temp file. After restart the next position is past it.
 func TestCrashAfterPersist(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	dir := t.TempDir()
 	s, root := newStateful(t, dir)
 	burned, _, err := signOnce(t, s, root, [32]byte{1})
@@ -108,6 +109,7 @@ func TestCrashAfterPersist(t *testing.T) {
 // TestCorruptFileRefused: a torn keystore file must not be treated as empty
 // (which would lose the positions); Open fails instead.
 func TestCorruptFileRefused(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"version":1,"entries":[{"pol`), 0o600); err != nil {
 		t.Fatal(err)
@@ -124,6 +126,7 @@ func TestCorruptFileRefused(t *testing.T) {
 // the save fails: no signature, the position is not consumed, and after
 // recovery every position is used once.
 func TestPersistFailureNoSignature(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -169,6 +172,7 @@ func TestPersistFailureNoSignature(t *testing.T) {
 // stored position, and (as shrincs documents) the caller can sign
 // statelessly with the same key.
 func TestExhaustionDocumentedFallback(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	dir := t.TempDir()
 	s, root := newStateful(t, dir)
 	capacity := shrincs.DefaultStructure.Capacity()
@@ -205,6 +209,7 @@ func TestExhaustionDocumentedFallback(t *testing.T) {
 // transaction with more inputs to the same stateful root than the key has
 // positions: every position is used once and the extra inputs fail.
 func TestOneTxMoreInputsThanLeaves(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	s, root := newStateful(t, t.TempDir())
 	capacity := int(shrincs.DefaultStructure.Capacity())
 	inputs := capacity + 3
@@ -232,6 +237,7 @@ func TestOneTxMoreInputsThanLeaves(t *testing.T) {
 // TestRepeatedSameDigest signs one digest several times: each signature
 // takes a new position.
 func TestRepeatedSameDigest(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	s, root := newStateful(t, t.TempDir())
 	m := [32]byte{0x5a}
 	seen := map[uint64]string{}
@@ -257,7 +263,7 @@ func TestRepeatedSameDigest(t *testing.T) {
 // safety) requires signers to prevent reuse across backups: the reopened
 // store must refuse stateful signing or skip past the used positions.
 func TestRollbackRefused(t *testing.T) {
-	t.Skip("BUG: Open trusts an older p2mr_wallet.json; a restored backup re-issues used stateful positions (store.go:82-94 loads Next from disk unchecked; store.go:298 starts the signer there)")
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	dir := t.TempDir()
 	s, root := newStateful(t, dir)
 	path := filepath.Join(dir, FileName)
@@ -293,7 +299,7 @@ func TestRollbackRefused(t *testing.T) {
 // independent stateful signers (which would both start at the same
 // position).
 func TestAliasedDataDirsShareSigner(t *testing.T) {
-	t.Skip("BUG: Open keys its cache on filepath.Join(dir) without Abs/EvalSymlinks; aliased paths give independent Stores that reuse positions (store.go:75-78)")
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
 	base := t.TempDir()
 	real := filepath.Join(base, "data")
 	if err := os.Mkdir(real, 0o700); err != nil {
@@ -335,5 +341,32 @@ func TestAliasedDataDirsShareSigner(t *testing.T) {
 			t.Fatalf("position %d used via %s and %s", ctr, prev, name)
 		}
 		used[ctr] = name
+	}
+}
+
+func TestIndependentWalletCopies(t *testing.T) {
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
+	a, b := t.TempDir(), t.TempDir()
+	s, root := newStateful(t, a)
+	buf, err := os.ReadFile(filepath.Join(a, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(b, FileName), buf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = signOnce(t, s, root, [32]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = signOnce(t, other, root, [32]byte{2}); err == nil {
+		t.Fatal("reused reservation")
+	}
+	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
+	if _, _, err = signOnce(t, s, root, [32]byte{3}); err == nil {
+		t.Fatal("missing guard accepted")
 	}
 }

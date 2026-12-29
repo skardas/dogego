@@ -404,6 +404,10 @@ func WitnessCommitmentScript(commitment [32]byte) []byte {
 	return append(append([]byte(nil), WitnessCommitmentHeader...), commitment[:]...)
 }
 
+// ErrStrippedWitness marks a commitment in a completely stripped block.
+// A legacy peer may legitimately serve that serialization.
+var ErrStrippedWitness = errors.New("bad-witness-nonce-size")
+
 // CheckBlockWitness applies the block-level witness rules at height: before
 // activation no transaction may carry a witness; from activation, witness
 // data requires a valid commitment in the Dogecoin coinbase (also for AuxPoW
@@ -433,6 +437,9 @@ func CheckBlockWitness(txs []*wire.Tx, height int64, net chain.Network) error {
 			return fmt.Errorf("%w: witness data without commitment", ErrUnexpectedWitness)
 		}
 		return nil
+	}
+	if !anyWitness {
+		return ErrStrippedWitness
 	}
 	if len(cb.Vin) == 0 || len(cb.Vin[0].Witness) != 1 || len(cb.Vin[0].Witness[0]) != 32 {
 		return errors.New("bad-witness-nonce-size")

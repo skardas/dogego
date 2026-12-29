@@ -35,13 +35,14 @@ Open any `dip-XXXX.md` from the WebUI **Docs → DIPs** section, or via the mark
 | [DIP-0112](dip-0112.md) | CHECKSEQUENCEVERIFY | BIP112 | implemented |
 | [DIP-0125](dip-0125.md) | Opt-in Replace-by-Fee | BIP125 | partial |
 | [DIP-0133](dip-0133.md) | Fee filter | BIP133 | implemented |
-| [DIP-0141](dip-0141.md) | Segregated Witness | BIP141 | present-disabled |
+| [DIP-0141](dip-0141.md) | Segregated Witness | BIP141 | partial |
 | [DIP-0147](dip-0147.md) | NULLDUMMY soft fork | BIP147 | partial |
 | [DIP-0152](dip-0152.md) | Compact block relay | BIP152 | partial |
 | [DIP-0157](dip-0157.md) | Client-side block filters (P2P) | BIP157 | implemented |
 | [DIP-0158](dip-0158.md) | Compact block filters (GCS) | BIP158 | implemented |
 | [DIP-0159](dip-0159.md) | NODE_NETWORK_LIMITED | BIP159 | implemented |
 | [DIP-0174](dip-0174.md) | Partially Signed Bitcoin Transaction | BIP174 | partial |
+| [DIP-0360](dip-0360.md) | SegWit with Pay to Merkle Root (DIP-P2MR) | BIP141, BIP360 | partial |
 | [DIP-3869](dip-3869.md) | Groth16 affine proof encoding (overlay) |  | extension |
 
 ## Contributing a DIP

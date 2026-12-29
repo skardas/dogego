@@ -98,6 +98,20 @@ func ExplorerUniversalSearch(q, networkSlug string, j *store.HeaderJournal, raw 
 		}
 	}
 
+	// Decode even on unscheduled networks. Wallet eligibility is reported separately.
+	if _, err := chain.P2MRScriptFromAddress(p.Net, q); err == nil {
+		val, code, msg := rpc.ValidateAddressString(networkSlug, q)
+		if code != 0 {
+			return nil, code, msg
+		}
+		out["kind"] = "address"
+		out["address"] = strings.ToLower(q)
+		if val["isvalid"] != true {
+			out["utxo_balance"] = map[string]any{"available": false, "note": "P2MR is not scheduled on this network. Do not send funds to this address."}
+		}
+		out["validate"] = val
+		return out, 0, ""
+	}
 	// Dogecoin address (base58check)
 	if ver, h160, err := chain.Base58CheckDecode(q); err == nil {
 		if ver != p.PubkeyHashAddrID && ver != p.ScriptHashAddrID {
