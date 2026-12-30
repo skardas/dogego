@@ -2297,6 +2297,13 @@ func Run(ctx context.Context, cfg Config) error {
 			pendingDisconnectedMu.Unlock()
 		})
 		blockStore.SetOnChainTruncated(func(keepThrough int64) {
+			// Rewind relay policy even when the disconnected blocks were empty.
+			hp := consensus.P2MRActivationHeight(cfg.Network)
+			if pool != nil && hp != consensus.NoActivationHeight && keepThrough+1 < hp {
+				pool.RemoveMatchingWithDescendants(func(tx *wire.Tx) bool {
+					return tx.HasWitness() || consensus.HasP2MROutput(tx)
+				})
+			}
 			consensus.ClearMedianTimePastCache()
 			rpc.ResetIBDExitLatch()
 			mpSync.reset()

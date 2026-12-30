@@ -340,7 +340,9 @@ func TestP2MREdgeReorgBelowActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tx := range []*wire.Tx{w, child} {
+	payment := fundOutputs(t, n, 2, miner, []Output{{Value: 10 * coin, PkScript: kC.PkScript()}})
+	legacy := fundOutputs(t, n, 3, miner, []Output{{Value: 10 * coin, PkScript: miner.PkScript()}})
+	for _, tx := range []*wire.Tx{w, child, payment, legacy} {
 		if _, err := n.SendRawTransaction(TxHex(tx)); err != nil {
 			t.Fatalf("mempool at H: %v", err)
 		}
@@ -348,6 +350,7 @@ func TestP2MREdgeReorgBelowActivation(t *testing.T) {
 	hHm2, hHm1, hH := blockHashAt(t, n, p2mrH-2), blockHashAt(t, n, p2mrH-1), bH.Hash
 	witnessIDs := map[string]string{TxIDHex(s1): "block-H P2MR spend", TxIDHex(w): "mempool P2MR spend", TxIDHex(child): "non-witness child"}
 
+	witnessIDs[TxIDHex(payment)] = "payment to P2MR"
 	checkBelowH := func(step string) {
 		t.Helper()
 		if n.BestBlockHash() != hHm2 {
@@ -361,7 +364,7 @@ func TestP2MREdgeReorgBelowActivation(t *testing.T) {
 		}
 		for id, what := range witnessIDs {
 			if inMempool(t, n, id) {
-				t.Logf("%s: %s still in the mempool below H", step, what)
+				t.Fatalf("%s: %s still in the mempool below H", step, what)
 			}
 		}
 	}
@@ -369,6 +372,9 @@ func TestP2MREdgeReorgBelowActivation(t *testing.T) {
 	// One invalidateblock back to H-2, then reconsiderblock.
 	n.Call(nil, "invalidateblock", hHm1)
 	checkBelowH("invalidate H-1")
+	if !inMempool(t, n, TxIDHex(legacy)) {
+		t.Fatal("rollback removed an unrelated legacy payment")
+	}
 	n.Call(nil, "reconsiderblock", hHm1)
 	f.WaitFor("reconsiderblock restores the P2MR chain", DefaultTimeout, func() bool { return n.BestBlockHash() == hH })
 	if b := getBlock(t, n, hH); !blockHas(b, TxIDHex(s1)) {
@@ -390,8 +396,8 @@ func TestP2MREdgeReorgBelowActivation(t *testing.T) {
 			t.Fatalf("%s mined in block H-1", what)
 		}
 	}
-	bH2 := generateOne(t, n, miner.Address) // H: may take the kept mempool txs
-	for _, tx := range []*wire.Tx{s1, w, child} {
+	bH2 := generateOne(t, n, miner.Address) // H: witness payments can be resubmitted
+	for _, tx := range []*wire.Tx{s1, w, child, payment} {
 		if !inMempool(t, n, TxIDHex(tx)) && !blockHas(bH2, TxIDHex(tx)) {
 			if _, err := n.SendRawTransaction(TxHex(tx)); err != nil {
 				t.Fatalf("resubmit %s after re-activation: %v", witnessIDs[TxIDHex(tx)], err)
