@@ -73,6 +73,12 @@ Preparation quotes `stateless_relay_fee_koinu` and `stateless_template_fee_koinu
 
 A refund consumes only the funding UTXO. Neither path expires. After both mature, the first confirmed spend wins. Recheck the outpoint and height after a reorganization. A sponsor can end the sweep opportunity once eligible. There is no automatic payout.
 
+When a commitment is missing or already spent, `listpstbschedules` returns `null` for `first_height`. Check the group status and the funding outpoint before taking further action.
+
+#### If a schedule update fails
+
+The wallet pauses automatic sweeps for the rest of the session if it cannot save a schedule change. If cancellation fails, the old payment may still be scheduled on disk. Restart with `-walletbroadcast=0`, use `listpstbschedules` to check the saved groups, and retry any cancellation. Confirm the saved state before enabling broadcasts. A transaction already sent to peers can still confirm.
+
 ### Chain & sync
 
 | Workflow | Methods | DogeGo notes |

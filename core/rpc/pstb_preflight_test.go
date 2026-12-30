@@ -18,25 +18,30 @@ import (
 )
 
 func TestPSTBRecoveryPlan(t *testing.T) {
-	for _, n := range []int{1, 64, 695, 696} {
+	// A wallet must leave room for stateless recovery even when a
+	// shorter stateful signature still fits the consensus budget.
+	for _, tc := range []struct {
+		n                   int
+		stateless, stateful int64
+	}{
+		{695, 39670, 39120},
+		{696, 40422, 39872},
+		{698, 40536, 39986},
+		{699, 40593, 40043},
+	} {
+		n := tc.n
 		tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, n), Vout: []wire.TxOut{{PkScript: make([]byte, 34)}, {PkScript: pstb.AuthorizationScript([32]byte{})}}}
 		plan, err := recoveryPlan(tx, recordSigner{Funding: 1})
-		if n == 696 {
-			if err == nil {
-				t.Fatal("accepted over budget")
-			}
-			continue
+		if len(tx.Vin) != n || (err != nil) != (tc.stateless > p2mr.MaxTxCost) {
+			t.Fatalf("%d inputs: wrong recovery decision or mutated template: %v", n, err)
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(tx.Vin) != n || plan["sighash"] != 0x81 {
-			t.Fatal("template mutated or wrong sighash")
+		if err == nil && (plan["sighash"] != 0x81 || plan["stateless_cost"] != tc.stateless) {
+			t.Fatalf("%d inputs: invalid plan %v", n, plan)
 		}
 		tx.Vin = append(tx.Vin, wire.TxIn{})
-		cost, err := checkRecovery(tx)
-		if err != nil || plan["stateless_cost"] != cost {
-			t.Fatal("cost mismatch")
+		q, rest, err := pstb.SweepCost(tx, []byte{254})
+		if err != nil || q+rest != tc.stateful {
+			t.Fatalf("%d inputs: stateful cost %d: %v", n, q+rest, err)
 		}
 	}
 }

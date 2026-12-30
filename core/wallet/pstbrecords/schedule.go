@@ -4,6 +4,7 @@ package pstbrecords
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,6 @@ import (
 
 	"dogego/consensus"
 	"dogego/consensus/pstb"
-	"dogego/store"
 	"dogego/wire"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
@@ -92,9 +92,16 @@ func (s Schedule) Add(g *Group) error {
 
 const scheduleFile = "pstb_v2_sweeps.json"
 
-func LoadSchedule(dir string) (Schedule, error) {
-	s := make(Schedule)
-	b, err := os.ReadFile(filepath.Join(dir, scheduleFile))
+// ScheduleFile is owned by the scheduler under its mutex.
+type ScheduleFile struct {
+	path     string
+	diskHash [32]byte
+	Groups   Schedule
+}
+
+func LoadSchedule(dir string) (*ScheduleFile, error) {
+	s := &ScheduleFile{path: filepath.Join(dir, scheduleFile), Groups: make(Schedule)}
+	b, err := os.ReadFile(s.path)
 	if os.IsNotExist(err) {
 		return s, nil
 	}
@@ -105,26 +112,35 @@ func LoadSchedule(dir string) (Schedule, error) {
 	if err := json.Unmarshal(b, &groups); err != nil {
 		return nil, err
 	}
+	if groups == nil {
+		return nil, errors.New("invalid schedule: expected an array")
+	}
 	for _, raw := range groups {
 		g, err := DecodeGroup(raw)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.Add(g); err != nil {
+		if err := s.Groups.Add(g); err != nil {
 			return nil, err
 		}
 	}
+	s.diskHash = sha256.Sum256(b)
 	return s, nil
 }
 
-func (s Schedule) Save(dir string) error {
-	groups := make([][]string, 0, len(s))
-	for _, g := range s {
+func (s *ScheduleFile) Save(next Schedule) error {
+	groups := make([][]string, 0, len(next))
+	for _, g := range next {
 		groups = append(groups, g.Raw)
 	}
 	b, err := json.Marshal(groups)
 	if err != nil {
 		return err
 	}
-	return store.AtomicWriteFile(filepath.Join(dir, scheduleFile), b, 0600)
+	replaced, err := replacePrivateFile(s.path, b, s.diskHash)
+	if replaced {
+		s.Groups = next
+		s.diskHash = sha256.Sum256(b)
+	}
+	return err
 }

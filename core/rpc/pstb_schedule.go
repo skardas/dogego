@@ -19,12 +19,13 @@ import (
 )
 
 type sweepScheduler struct {
-	mu      sync.Mutex // cancellation and publication must not pass each other
-	groups  pstbrecords.Schedule
-	states  map[string]string
-	net     chain.Network
-	lastTip string
-	retry   time.Time
+	mu          sync.Mutex // cancellation and publication must not pass each other
+	file        *pstbrecords.ScheduleFile
+	writeFailed bool
+	states      map[string]string
+	net         chain.Network
+	lastTip     string
+	retry       time.Time
 }
 
 // StartPSTBScheduler is called once before the wallet RPC becomes available.
@@ -35,11 +36,11 @@ func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network
 	if paths.ChainDataDir == "" || paths.Utxo == nil || pool == nil || ix == nil {
 		return errors.New("wallet chain state unavailable")
 	}
-	groups, err := pstbrecords.LoadSchedule(paths.ChainDataDir)
+	file, err := pstbrecords.LoadSchedule(paths.ChainDataDir)
 	if err != nil {
 		return err
 	}
-	s := &sweepScheduler{groups: groups, net: net, states: make(map[string]string)}
+	s := &sweepScheduler{file: file, net: net, states: make(map[string]string)}
 	paths.sweeps = s
 	go func() {
 		tick := time.NewTicker(time.Second)
@@ -50,16 +51,16 @@ func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network
 				return
 			case now := <-tick.C:
 				s.mu.Lock()
-				if len(s.groups) > 0 {
+				if !s.writeFailed && len(s.file.Groups) > 0 {
 					if !enabled() {
-						for id := range s.groups {
+						for id := range s.file.Groups {
 							s.states[id] = "broadcast disabled"
 						}
 						s.lastTip = ""
 					} else if tip, e := j.BestBlockHashHex(); e == nil && (tip != s.lastTip || !now.Before(s.retry)) {
 						s.lastTip = tip
 						s.retry = now.Add(time.Minute)
-						for id, g := range s.groups {
+						for id, g := range s.file.Groups {
 							s.states[id] = s.publish(g, paths, j, pool, blocks, ix, relay, tip)
 							if s.states[id] == "waiting for chain sync" || s.states[id] == "tip changed" {
 								s.lastTip = ""
@@ -74,16 +75,22 @@ func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network
 	return nil
 }
 
-func (s *sweepScheduler) maturity(g *pstbrecords.Group, paths *DataPaths) int64 {
+// A missing or spent commitment has no observable UTXO height. The
+// remaining coins still give a lower bound for pending sweeps.
+func (s *sweepScheduler) maturity(g *pstbrecords.Group, paths *DataPaths) (int64, bool) {
 	var first int64
+	known := len(g.Sweeps) > 0
 	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
 	for _, tx := range g.Sweeps {
 		in := tx.Vin[len(tx.Vin)-1]
-		if e, ok := view.Lookup(in.PrevHash, in.PrevIdx); ok {
-			first = max(first, consensus.PSTBFundingMaturity(s.net, e.Height, e.Coinbase))
+		e, ok := view.Lookup(in.PrevHash, in.PrevIdx)
+		if !ok || e.Height <= 0 || !consensus.PSTBActive(e.Height, s.net) {
+			known = false
+			continue
 		}
+		first = max(first, consensus.PSTBFundingMaturity(s.net, e.Height, e.Coinbase))
 	}
-	return first
+	return first, known
 }
 
 // Validate all pending inputs against the current UTXOs before any broadcast.
@@ -109,7 +116,7 @@ func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j Heade
 	if !consensus.PSTBActive(h, s.net) {
 		return "blocked: PSTB inactive"
 	}
-	if h+1 < s.maturity(g, paths) {
+	if first, _ := s.maturity(g, paths); h+1 < first {
 		return "waiting for maturity"
 	}
 	var pending []int
@@ -152,17 +159,23 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 	defer s.mu.Unlock()
 	describe := func(id string, g *pstbrecords.Group) map[string]any {
 		state := s.states[id]
-		if state == "" {
+		if s.writeFailed {
+			state = "paused: schedule write failed"
+		} else if state == "" {
 			state = "queued"
 		}
-		return map[string]any{"id": id, "txids": g.TxIDs, "first_height": s.maturity(g, paths), "status": state}
+		var firstHeight any
+		if first, known := s.maturity(g, paths); known {
+			firstHeight = first
+		}
+		return map[string]any{"id": id, "txids": g.TxIDs, "first_height": firstHeight, "status": state}
 	}
 	if method == "listpstbschedules" {
 		if len(params) != 0 {
 			return nil, -8, "expected no arguments"
 		}
-		out := make([]any, 0, len(s.groups))
-		for id, g := range s.groups {
+		out := make([]any, 0, len(s.file.Groups))
+		for id, g := range s.file.Groups {
 			out = append(out, describe(id, g))
 		}
 		return out, 0, ""
@@ -170,7 +183,10 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 	if len(params) != 1 {
 		return nil, -8, "expected one argument"
 	}
-	next := maps.Clone(s.groups)
+	if s.writeFailed && method != "cancelpstbschedule" {
+		return nil, -4, "scheduling paused after a write failure, restart with -walletbroadcast=0 and verify schedules"
+	}
+	next := maps.Clone(s.file.Groups)
 	var id string
 	var result any
 	if method == "cancelpstbschedule" {
@@ -191,7 +207,11 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 		if err := next.Add(g); err != nil {
 			return nil, -8, err.Error()
 		}
-		height := max(paths.Utxo.TipHeight()+1, s.maturity(g, paths))
+		first, known := s.maturity(g, paths)
+		if !known {
+			return nil, -8, "missing or invalid PSTB commitment"
+		}
+		height := max(paths.Utxo.TipHeight()+1, first)
 		for i := range g.Sweeps {
 			if err := s.verify(g, i, paths, height); err != nil {
 				return nil, -8, fmt.Sprintf("sweep %d: %v", i, err)
@@ -200,10 +220,12 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 		id = g.TxIDs[0]
 		result = describe(id, g)
 	}
-	if err := next.Save(paths.ChainDataDir); err != nil {
-		return nil, -4, err.Error()
+	if err := s.file.Save(next); err != nil {
+		// A failed cancellation must not allow an old group to be sent
+		// while the operator checks which version reached the disk.
+		s.writeFailed = true
+		return nil, -4, "automatic sweeps paused, restart with -walletbroadcast=0 and verify schedules: " + err.Error()
 	}
-	s.groups = next
 	delete(s.states, id)
 	s.lastTip = ""
 	return result, 0, ""

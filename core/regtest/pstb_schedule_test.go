@@ -207,6 +207,14 @@ func TestPSTBScheduledStaleAnchor(t *testing.T) {
 		mineOK(t, n, nil, BlockOptions{})
 	}
 	waitSchedule(t, f, n, "blocked:")
+	var rows []map[string]any
+	n.Call(&rows, "listpstbschedules")
+	if len(rows) != 1 {
+		t.Fatal("missing blocked schedule", rows)
+	}
+	if first, ok := rows[0]["first_height"]; !ok || first != nil {
+		t.Fatal("reported maturity for a disconnected commitment", rows)
+	}
 	if inMempool(t, n, sw["txid"].(string)) {
 		t.Fatal("stale anchor relayed")
 	}

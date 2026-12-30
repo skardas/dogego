@@ -94,7 +94,35 @@ func TestPSTBV2StoreIsolation(t *testing.T) {
 		t.Fatal("opened a legacy template", err)
 	}
 	g, err := LoadSchedule(dir)
-	if err != nil || len(g) != 0 {
+	if err != nil || len(g.Groups) != 0 {
 		t.Fatal("opened a legacy schedule", err)
+	}
+}
+
+func TestSchedulePersistence(t *testing.T) {
+	dir := t.TempDir()
+	first, err := LoadSchedule(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := LoadSchedule(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Save(Schedule{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Save(Schedule{}); err == nil {
+		t.Fatal("stale writer replaced the schedule")
+	}
+	path := filepath.Join(dir, scheduleFile)
+	if b, err := os.ReadFile(path); err != nil || string(b) != "[]" {
+		t.Fatal("lost schedule", err)
+	}
+	if err := os.WriteFile(path, []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSchedule(dir); err == nil {
+		t.Fatal("loaded an invalid schedule as empty")
 	}
 }

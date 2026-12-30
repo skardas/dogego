@@ -103,53 +103,63 @@ func (s *Store) saveLocked(records []*Record) error {
 	if err != nil {
 		return err
 	}
-	// Signed bytes are essential: make the new file and the rename durable
-	// before Put returns.
-	lock, err := vfs.Default.Lock(s.path + ".lock")
+	replaced, err := replacePrivateFile(s.path, b, s.diskHash)
+	if replaced {
+		s.records = records
+		s.diskHash = sha256.Sum256(b)
+	}
+	return err
+}
+
+// Signed records and scheduled sweeps need the same write guarantees.
+// Never delete or truncate an existing wallet file if replacement fails.
+// The caller must update its in-memory copy after a successful rename,
+// even if the directory sync subsequently fails.
+func replacePrivateFile(path string, b []byte, expected [32]byte) (bool, error) {
+	lock, err := vfs.Default.Lock(path + ".lock")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer lock.Close()
 	var current [32]byte
-	if raw, e := os.ReadFile(s.path); e == nil {
+	if raw, e := os.ReadFile(path); e == nil {
 		current = sha256.Sum256(raw)
 	} else if !os.IsNotExist(e) {
-		return e
+		return false, e
 	}
-	if current != s.diskHash {
-		return errors.New("pstb records changed on disk, restart before writing")
+	if current != expected {
+		return false, errors.New("wallet file changed on disk, restart before writing")
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), FileName+".tmp-*")
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	if _, err := f.Write(b); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return false, err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return err
+	if err := os.Rename(tmp, path); err != nil {
+		return false, err
 	}
-	s.records = records
-	s.diskHash = sha256.Sum256(b)
 	if runtime.GOOS == "windows" {
-		return nil // directory handles cannot be synced; NTFS journals renames
+		return true, nil // Go cannot sync a Windows directory handle.
 	}
-	d, err := os.Open(filepath.Dir(s.path))
+	d, err := os.Open(dir)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer d.Close()
-	return d.Sync()
+	return true, d.Sync()
 }
 
 // Put stores r durably, replacing a record with the same C.
