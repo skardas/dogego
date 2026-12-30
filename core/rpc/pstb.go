@@ -259,6 +259,11 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	}
 	x := pstb.SignedID(tx)
 	c := pstb.Record(m, x)
+	// The legacy scripts are now final. The eventual funding outpoint has
+	// fixed size, so the wallet can check fallback weight before publication.
+	if err := addRecoverySize(plan, tx, pstb.FundingBody(c, delay, refund), value); err != nil {
+		return nil, -8, err.Error()
+	}
 	keyHex := make([]string, len(sorted))
 	for i, k := range sorted {
 		keyHex[i] = hex.EncodeToString(k)

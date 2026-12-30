@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"dogego/chain"
+	"dogego/consensus"
 	"dogego/consensus/pstb"
 	"dogego/secp256k1/ecdsa"
 	"dogego/wire"
@@ -743,11 +744,14 @@ func TestPSTBBudget(t *testing.T) {
 	req, _ := signerInputs(t, []string{key.WIF})
 	activateMigration(t, n, miner, dest)
 	req["funding_koinu"] = pstbFunding
-	req["planned_outputs"] = map[string]any{dest: 694.9}
+	// Pay 1.11 DOGE for 695 inputs plus the anchor. 0.11 DOGE covers
+	// relay but falls below the default template floor for this size.
+	outputs := map[string]any{dest: 693.9}
+	req["planned_outputs"] = outputs
 	if err := n.RPC.Call(nil, "createpstbrecord", inputs, req, mig); err == nil || !strings.Contains(err.Error(), "verification-budget") {
 		t.Fatalf("696-input preflight: %v", err)
 	}
-	rec := createRecord(t, n, inputs[:695], []string{key.WIF}, mig, map[string]any{dest: 694.9})
+	rec := createRecord(t, n, inputs[:695], []string{key.WIF}, mig, outputs)
 	toHeight(t, n, 130, miner.Address)
 	pub := publishRecord(t, n, 2, miner, rec["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{pub}, BlockOptions{})
@@ -755,7 +759,7 @@ func TestPSTBBudget(t *testing.T) {
 	n.Generate(2, dest)
 	anchor := getAnchor(t, n, TxIDHex(pub), rec)["anchor"]
 
-	exact := mustSweep(t, n, inputs[:695], map[string]any{dest: 694.9}, []string{key.WIF}, anchor, map[string]any{"stateless": true})
+	exact := mustSweep(t, n, inputs[:695], outputs, []string{key.WIF}, anchor, map[string]any{"stateless": true})
 	if exact["cost"].(float64) != 39670 {
 		t.Fatal("incorrect boundary cost")
 	}
@@ -775,6 +779,17 @@ func TestPSTBBudget(t *testing.T) {
 		t.Fatalf("696 input block: %v %s %v", ok, reason, err)
 	}
 	signed := decodeTx(t, exact["hex"].(string))
+	size := consensus.TxPolicySize(signed)
+	recovery := rec["recovery"].(map[string]any)
+	if recovery["stateless_vsize"] != float64(size) || recovery["stateless_standard_weight"] != false ||
+		recovery["stateless_below_template_fee"] != false {
+		t.Fatalf("incorrect large sweep preflight for %d vB: %v", size, recovery)
+	}
+	fee := int64(695*coin+pstbFunding) - signed.Vout[0].Value
+	if floor := consensus.FeeForSize(consensus.DefaultBlockMinTxFeePerKB, size); fee < floor {
+		t.Fatalf("695-input fee %d below template floor %d for %d vB", fee, floor, size)
+	}
+	t.Logf("695 legacy inputs, %d vB, %d koinu fee", size, fee)
 	if _, err := n.SendRawTransaction(TxHex(signed)); err != nil {
 		t.Fatalf("695 inputs stateless: %v", err)
 	}

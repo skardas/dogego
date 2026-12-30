@@ -128,6 +128,22 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	}
 	delay := consensus.PSTBDelay(net)
 	tx := refundTx(prev, *ref.Vout, entry.Value-fee, delay, c, *f, pk)
+	statelessSize := consensus.TxPolicySize(tx)
+	// An external signer can supply a shorter stateful signature. At
+	// preparation reject only fees below the smallest possible frame.
+	// Finalization always checks the actual external frame. The local
+	// signer always produces a stateless signature.
+	if req.Signature != "" {
+		tx.Vin[0].Witness[1], err = hex.DecodeString(req.Signature)
+		if err != nil {
+			return nil, -8, "invalid refund signature"
+		}
+	} else if req.Public != "" && req.Prepare {
+		const shortest = shrincs.StatelessIndicator - 1
+		frame := make([]byte, shrincs.SignatureSize(shortest))
+		frame[0] = shortest
+		tx.Vin[0].Witness[1] = frame
+	}
 	if consensus.IsOutputDustEffective(tx.Vout[0], consensus.DefaultStandardPolicy(), consensus.MinRelayTxFeePerKB()) {
 		return nil, -8, "refund would be dust"
 	}
@@ -139,7 +155,8 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	if err := consensus.CheckTxInputsAtHeight(tx, view, height, net); err != nil {
 		return nil, -8, err.Error()
 	}
-	if err := consensus.CheckMinRelayFee(tx, view, localMinRelayFeeFromPaths(paths)); err != nil {
+	relayRate := localMinRelayFeeFromPaths(paths)
+	if err := consensus.CheckMinRelayFee(tx, view, relayRate); err != nil {
 		return nil, -8, err.Error()
 	}
 	if err := consensus.CheckSoftDustFee(tx, view); err != nil {
@@ -154,19 +171,20 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	result := map[string]any{"complete": false, "anchor": ref, "funding_koinu": entry.Value, "fee_koinu": fee, "refund_koinu": entry.Value - fee, "refund_address": ref.RefundAddress, "refund_at": first,
 		"genesis_wire": hex.EncodeToString(ctx.Genesis[:]), "funding_script": hex.EncodeToString(entry.PkScript), "body": hex.EncodeToString(tx.Vin[0].Witness[2]), "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "refund_digest": hex.EncodeToString(digest[:])}
 	if req.Prepare {
-		result["stateless_template_fee_koinu"] = consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), consensus.TxPolicySize(tx))
+		result["stateless_template_fee_koinu"] = consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), statelessSize)
+		relay := consensus.FeeForSize(relayRate, statelessSize)
+		if dustFee := consensus.DogecoinDustFee(tx.Vout, consensus.SoftDustLimitKoinu()); dustFee > 0 {
+			relay = max(relay, consensus.FeeForSize(consensus.MinRelayTxFeePerKB(), statelessSize)+dustFee)
+		}
+		result["stateless_relay_fee_koinu"] = relay
 		return result, 0, ""
 	}
-	var sig []byte
-	if req.Signature != "" {
-		sig, err = hex.DecodeString(req.Signature)
-	} else {
-		sig, err = signer.Sign(digest)
+	if req.Signature == "" {
+		tx.Vin[0].Witness[1], err = signer.Sign(digest)
+		if err != nil {
+			return nil, -8, "refund signing failure"
+		}
 	}
-	if err != nil {
-		return nil, -8, "invalid refund signature or signing failure"
-	}
-	tx.Vin[0].Witness[1] = sig
 	if err := consensus.VerifyScriptFlagsEnv(tx, view, flags, net, &consensus.PSTBEnv{Height: height}); err != nil {
 		return nil, -8, err.Error()
 	}

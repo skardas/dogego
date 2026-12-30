@@ -170,8 +170,16 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	delete(release, "prepare")
 	release["shrincs_signature"] = hex.EncodeToString(sig)
-	if _, c, m := sweep(); c != 0 {
+	final, c, m := sweep()
+	if c != 0 {
 		t.Fatal(m)
+	}
+	recovery := rec["recovery"].(map[string]any)
+	actualSize := final.(map[string]any)["vsize"].(int)
+	floor := consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), actualSize)
+	if recovery["stateless_vsize"] != actualSize || recovery["stateless_standard_weight"] != true ||
+		recovery["stateless_template_fee_koinu"] != floor || recovery["stateless_below_template_fee"] != (amount < floor) {
+		t.Fatalf("incorrect recovery estimate for %d vB: %v", actualSize, recovery)
 	}
 	refundParams := []json.RawMessage{ref, encode(1000000)}
 	// A separate refund wallet must work without T0, the legacy coins or the migration key.
@@ -203,6 +211,45 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 			t.Fatal("sweep with spent legacy input")
 		}
 		if mode == "sponsor" {
+			// The fee fits the short signature but not the stateless fallback.
+			prepare := refundParams[2]
+			refundParams[1] = encode(1)
+			if _, code, _ := refund(); code == 0 {
+				t.Fatal("prepared a refund below the smallest relay floor")
+			}
+			refundParams[1] = encode(100000)
+			shortPlan, code, msg := refund()
+			if code != 0 {
+				t.Fatal(msg)
+			}
+			quote := shortPlan.(map[string]any)
+			if quote["stateless_relay_fee_koinu"] != consensus.FeeForSize(localMinRelayFeeFromPaths(refundPaths), 1571) {
+				t.Fatal("incorrect stateless fee estimate")
+			}
+			shortDigest := [32]byte(decode(quote["refund_digest"]))
+			long, e := refundExternal.Sign(shortDigest)
+			if e != nil {
+				t.Fatal(e)
+			}
+			refundParams[2] = encode(map[string]any{"pq_key": req["refund_pubkey"], "shrincs_signature": hex.EncodeToString(long)})
+			if _, code, _ := refund(); code == 0 {
+				t.Fatal("underfunded stateless signature")
+			}
+			short, e := refundExternal.Key.SignStateful(shortDigest, 0)
+			if e != nil {
+				t.Fatal(e)
+			}
+			refundParams[2] = encode(map[string]any{"pq_key": req["refund_pubkey"], "shrincs_signature": hex.EncodeToString(short)})
+			signed, code, msg := refund()
+			if code != 0 {
+				t.Fatal(msg)
+			}
+			actual := signed.(map[string]any)
+			shortTx, e := wire.DeserializeTx(decode(actual["hex"]))
+			if e != nil || actual["vsize"] != consensus.TxPolicySize(shortTx) || actual["template_fee_koinu"] != consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), consensus.TxPolicySize(shortTx)) {
+				t.Fatal("incorrect signed refund size or fee", e)
+			}
+			refundParams[1], refundParams[2] = encode(1000000), prepare
 			plan, code, msg := refund()
 			if code != 0 {
 				t.Fatal(msg)

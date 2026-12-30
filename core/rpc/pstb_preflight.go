@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 
+	"dogego/consensus"
 	"dogego/consensus/p2mr"
 	"dogego/consensus/pstb"
 	"dogego/pqcrypto/shrincs"
@@ -55,6 +56,28 @@ func recoveryPlan(tx *wire.Tx, req recordSigner) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"stateless_cost": cost, "funding_koinu": req.Funding, "sighash": pstb.LegacyHash}, nil
+}
+
+// These are policy estimates only. A package or a miner may use other floors.
+func addRecoverySize(plan map[string]any, signed *wire.Tx, body []byte, fee int64) error {
+	final := *signed
+	frame := make([]byte, shrincs.StatelessSignatureSize)
+	frame[0] = shrincs.StatelessIndicator
+	final.Vin = append(append([]wire.TxIn{}, signed.Vin...), wire.TxIn{
+		Witness: [][]byte{make([]byte, pstb.PQKeySize), frame, body, {pstb.Control}},
+	})
+	weight, err := wire.TransactionWeight(&final)
+	if err != nil {
+		return err
+	}
+	vsize := (weight + 3) / 4
+	floor := consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), vsize)
+	plan["stateless_weight"] = weight
+	plan["stateless_vsize"] = vsize
+	plan["stateless_standard_weight"] = weight < consensus.MaxStandardTxWeight
+	plan["stateless_template_fee_koinu"] = floor
+	plan["stateless_below_template_fee"] = fee < floor
+	return nil
 }
 
 func buildPSTBTx(name string, coins []pstbLegacyCoin, outs map[string]json.RawMessage, lock uint32, replace *bool) (*wire.Tx, int, string) {

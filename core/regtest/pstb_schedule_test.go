@@ -12,10 +12,17 @@ import (
 	"dogego/wire"
 )
 
-// RPC can become available before the UTXO snapshot has loaded.
-func waitScheduleInputs(t *testing.T, f *Framework, n *Node, fx *pstbFixture) {
+// gettxout can find the old funding coin through the index while the
+// chainstate snapshot is still loading. Wait for the pre-restart tip.
+func restartScheduleNode(t *testing.T, f *Framework, n *Node, fx *pstbFixture, extra ...string) {
 	t.Helper()
-	f.WaitFor("funding UTXO available", DefaultTimeout, func() bool {
+	tip := n.BestBlockHash()
+	n.Restart(extra...)
+	f.WaitFor("schedule chainstate restored at "+tip, DefaultTimeout, func() bool {
+		var stats utxoStats
+		if n.RPC.Call(&stats, "gettxoutsetinfo") != nil || stats.BestBlock != tip || stats.TxOuts == 0 {
+			return false
+		}
 		var out txOutInfo
 		return n.RPC.Call(&out, "gettxout", TxIDHex(fx.fund), 0, false) == nil && out.Value == 60
 	})
@@ -62,8 +69,7 @@ func TestPSTBScheduledSweepRival(t *testing.T) {
 		t.Fatalf("duplicate schedule: %v", err)
 	}
 	toHeight(t, n, 139, fx.destAddr)
-	n.Restart()
-	waitScheduleInputs(t, f, n, fx)
+	restartScheduleNode(t, f, n, fx)
 	waitSchedule(t, f, n, "waiting for maturity")
 	if inMempool(t, n, id) {
 		t.Fatal("premature broadcast")
@@ -147,8 +153,7 @@ func TestPSTBScheduledGroup(t *testing.T) {
 	if inMempool(t, n, ids[0]) {
 		t.Fatal("first key revealed before group maturity")
 	}
-	n.Restart("-walletbroadcast=0")
-	waitScheduleInputs(t, f, n, fx)
+	restartScheduleNode(t, f, n, fx, "-walletbroadcast=0")
 	n.Generate(1, fx.destAddr)
 	waitSchedule(t, f, n, "broadcast disabled")
 	for _, id := range ids {
@@ -157,8 +162,7 @@ func TestPSTBScheduledGroup(t *testing.T) {
 		}
 	}
 	n.Call(nil, "cancelpstbschedule", ids[0])
-	n.Restart()
-	waitScheduleInputs(t, f, n, fx)
+	restartScheduleNode(t, f, n, fx)
 	var rows []any
 	n.Call(&rows, "listpstbschedules")
 	if len(rows) != 0 {

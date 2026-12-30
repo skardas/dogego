@@ -28,6 +28,51 @@ With `-p2mrheight=120`, use `getp2mrinfo` for next-block status (`unscheduled`, 
 
 **Regtest only.** [DIP-0360](../DIPs/dip-0360.md) keys in `p2mr_wallet.json` are plaintext even when the main wallet is encrypted or locked. Protect backups separately.
 
+### Pre-signed Transaction Binding (PSTB v2)
+
+This branch implements the [spendable commitment draft](https://github.com/skardas/dips/blob/b70a8934c567c374612a5d146a4f08af831fcafb/DIP-PSTB.md) on regtest. Use a fresh data directory and matching refund-aware v2 peers. For example, set `-network=regtest -p2mrheight=120 -pstbheight=130`. Mainnet and testnet have no activation height. Never reuse v1 records, schedules or signing positions.
+
+1. Prepare exact P2PKH coins and a separate source of native P2MR funding before activation. Switch mining payouts and change away from P2PKH. Wait for an enforced block and check version 2 and the activation height in `getpstbinfo`. Never publish a reserved-leaf payment on a network that lacks enforcement.
+2. Call `createpstbrecord inputs signer migration_address` using a fresh policy B key. Supply `pubkeys`, `planned_outputs` (DOGE) and a positive `funding_koinu` (integer base units) in the signer object. To allow refunds, [choose the refund address](#delayed-refunds) in this first step. For an external migration key include `pq_key`. Independently check all ordered prevouts, birth heights, network, delay, funding, payments and final authorization output. The sweep fee equals the sum of legacy inputs plus funding minus payments. The publisher pays a separate transaction fee.
+3. Verify the signing digests and sign with ALL plus ANYONECANPAY (0x81). Repeat the call with `ecdsa_signatures` in input order, using low-S DER hex without the trailing hash type. Back up the signed template and migration key. Keep the template private. Its `template_txid` differs from the final txid.
+4. Pay the agreed amount to the exact returned `funding_address` or `scriptPubKey` in a separate transaction. A sponsor may fund this output. **Only plans signed with a refund address allow independent recovery.** Changing payments, fees or legacy inputs requires a new plan and can strand this value permanently.
+5. After confirmation, call `getpstbanchor {"txid":"FUNDING_TXID","vout":0,"record":"RECORD_HEX"}` with the actual output index. Include `refund_address` in this object for refundable plans. Check the amount and `matures_at`. This includes any additional coinbase wait. The record delay alone is ten regtest blocks. No transaction index or Merkle proof is needed for this lookup.
+6. Call `createpstbsweep inputs outputs signer anchor` with identical legacy inputs, payments, public keys and the returned `anchor` object. The commitment becomes the final input. To sign externally, set `prepare` to true in the signer object, verify the complete transaction and release digest, then replace `prepare` with `shrincs_signature`. To prepare before maturity, pass `{"offline":true}` as the fifth argument and protect the signed bytes.
+7. Use `sendrawtransaction` at maturity or `schedulepstbsweeps [signed_hex,...]` with broadcasting enabled. Group disjoint batches sharing a key. Check `listpstbschedules` after a reorg. An orphaned commitment cannot authorize release. A new funding outpoint requires another release signature. Cancelling a schedule cannot retract a broadcast.
+
+Before funding, inspect `recovery` in the **completed** record. It reports the fallback `stateless_weight`, `stateless_vsize` and `stateless_template_fee_koinu`. If `stateless_standard_weight` is false, split the batch or arrange a compatible relay path. If `stateless_below_template_fee` is true, revise the plan before publication or account for package fees. These checks cover size and the current template floor only. A 695-input sweep can fit the verification budget and still exceed the default weight policy.
+
+Protect the plaintext regtest files `pstb_v2_records.json`, `pstb_v2_sweeps.json` and `p2mr_wallet.json`. The metadata RPC `listpstbrecords` omits signed bytes.
+
+#### Delayed refunds
+
+Check `getpstbinfo.refund_delay` on every regtest peer. Earlier sweep-only v2 builds cannot validate the extension. Existing 40-byte plans remain sweep-only. No refund can be added after signing.
+
+1. Before the first `createpstbrecord` call, choose a fresh policy B address with `getnewp2mraddress "B" false`. Set `refund_address` in the signer object for **both rounds**. For an external sponsor also supply the 48-byte public key as `refund_pubkey` in hex. Verify the address, key, manifest and funding amount before signing. The publisher must independently verify that the output commits to the agreed address and record.
+2. Back up the refund key and the exact anchor object below. A sponsor can keep these separately from the migration wallet. Never give the publisher your private signing keys or template.
+3. Query `getpstbanchor` with that object. `matures_at` is the sweep height. `refund_at` is the first possible refund block, or null without a refund path. Regtest delays are 10 and 300 blocks respectively. Coinbase maturity also applies.
+4. If abandoning the migration, cancel automatic sweep submission before refunding. A broadcast sweep can still confirm. When the next block qualifies, call `createpstbrefund anchor fee_koinu`. This only signs. Inspect the returned hex, fee and destination before using `sendrawtransaction`. The local signer uses stateless SHRINCS. No other wallet coins are selected.
+
+Example anchor and refund request for a 0.10 DOGE commitment, expressed as a JSON-RPC method and parameters.
+
+```json
+{
+  "method": "createpstbrefund",
+  "params": [
+    {"txid":"FUNDING_TXID","vout":0,"record":"RECORD_HEX","refund_address":"POLICY_B_ADDRESS"},
+    2000000
+  ]
+}
+```
+
+The fee is 0.02 DOGE. The single output pays 0.08 DOGE to the committed address. Funding preflight reserves room for a stateless signature, current local relay and block template floors, and a spendable return. Fees can change. Check `template_fee_koinu` and `below_template_fee` on the signed result. Mempool acceptance alone does not guarantee mining.
+
+For an external refund signer, add a third parameter `{"pq_key":"PUBLIC_KEY_HEX","prepare":true}`. Independently verify the network, body, outpoint, UTXO, recipient, fee and `refund_digest`. Repeat with `{"pq_key":"PUBLIC_KEY_HEX","shrincs_signature":"SIGNATURE_HEX"}`. The signer needs no legacy coins or migration key.
+
+Preparation quotes `stateless_relay_fee_koinu` and `stateless_template_fee_koinu` for a 1,571 vB refund. It allows a smaller fee if a shorter stateful signature could fit. Finalization uses the submitted signature's actual size and rechecks the current local relay floor and soft dust fee. Changing the fee requires a fresh signature.
+
+A refund consumes only the funding UTXO. Neither path expires. After both mature, the first confirmed spend wins. Recheck the outpoint and height after a reorganization. A sponsor can end the sweep opportunity once eligible. There is no automatic payout.
+
 ### Chain & sync
 
 | Workflow | Methods | DogeGo notes |
@@ -44,7 +89,7 @@ With `-p2mrheight=120`, use `getp2mrinfo` for next-block status (`unscheduled`, 
 
 | Workflow | Methods | DogeGo notes |
 |----------|---------|--------------|
-| Submit tx | `sendrawtransaction`, `testmempoolaccept` | Witness txs rejected at admission. On mainnet, dust rejects match Core: `dust` (output below `-harddustlimit`) and `rate limited free transaction` (fee misses min relay + 0.01 DOGE per output below `-dustlimit`). Reboot testnet accepts non-standard txs, so the `dust` standardness reject is skipped there. The soft dust fee still applies. See [OPERATOR.md](OPERATOR.md) § Dust policy |
+| Submit tx | `sendrawtransaction`, `testmempoolaccept` | Witness transactions require active P2MR rules and must satisfy the applicable relay policy. On mainnet, dust rejects match Core: `dust` (output below `-harddustlimit`) and `rate limited free transaction` (fee misses min relay + 0.01 DOGE per output below `-dustlimit`). Reboot testnet accepts non-standard txs, so the `dust` standardness reject is skipped there. The soft dust fee still applies. See [OPERATOR.md](OPERATOR.md) § Dust policy |
 | Package | `submitpackage` | Parent→child topological package; CPFP package feerate; `effective-includes` / `replaced-transactions` |
 | Policy | `getmempoolinfo`, `getrawmempool`, `getmempoolentry`, `setmempoolpaused` | `dogego_*` policy fields on info. `bip125-replaceable` is true when the tx signals RBF or an unconfirmed ancestor does. Default `incrementalrelayfee` is 0.0001 DOGE/kB |
 | Persist | `savemempool`, `loadmempool`, `importmempool` | JSON `dogego_mempool.json` only. The file stores arrival times. `loadmempool` returns `loaded`, `skipped`, and `expired`. `importmempool` stamps the current time |

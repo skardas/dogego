@@ -16,6 +16,25 @@ a subprocess with a temporary datadir, a generated `dogecoinconf.json`
 
 ## Running
 
+### Windows with Docker Desktop
+
+When Windows blocks unsigned Go test executables, run these PowerShell
+commands from `core` with Docker Desktop in Linux container mode.
+The first run downloads the pinned Go image and dependencies. Tests run
+without external networking and mount the source read-only. Docker volumes
+`dogego-test-mod` and `dogego-test-build` cache modules and builds.
+
+```powershell
+.\scripts\test-migration.ps1
+.\scripts\test-migration.ps1 -Offline -Regtest
+```
+
+The first command tests consensus, RPC, node and migration record packages.
+The second runs P2MR and PSTB functional tests. Omit `-Offline` to refresh
+dependencies. Use `-Run` to select a Go test name.
+
+### Native Go
+
 ```
 cd core
 go test -tags regtest -count=1 -timeout 15m -v -run '^TestPSTB' ./regtest

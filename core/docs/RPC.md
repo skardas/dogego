@@ -40,6 +40,8 @@ This branch implements the [spendable commitment draft](https://github.com/skard
 6. Call `createpstbsweep inputs outputs signer anchor` with identical legacy inputs, payments, public keys and the returned `anchor` object. The commitment becomes the final input. To sign externally, set `prepare` to true in the signer object, verify the complete transaction and release digest, then replace `prepare` with `shrincs_signature`. To prepare before maturity, pass `{"offline":true}` as the fifth argument and protect the signed bytes.
 7. Use `sendrawtransaction` at maturity or `schedulepstbsweeps [signed_hex,...]` with broadcasting enabled. Group disjoint batches sharing a key. Check `listpstbschedules` after a reorg. An orphaned commitment cannot authorize release. A new funding outpoint requires another release signature. Cancelling a schedule cannot retract a broadcast.
 
+Before funding, inspect `recovery` in the **completed** record. It reports the fallback `stateless_weight`, `stateless_vsize` and `stateless_template_fee_koinu`. If `stateless_standard_weight` is false, split the batch or arrange a compatible relay path. If `stateless_below_template_fee` is true, revise the plan before publication or account for package fees. These checks cover size and the current template floor only. A 695-input sweep can fit the verification budget and still exceed the default weight policy.
+
 Protect the plaintext regtest files `pstb_v2_records.json`, `pstb_v2_sweeps.json` and `p2mr_wallet.json`. The metadata RPC `listpstbrecords` omits signed bytes.
 
 #### Delayed refunds
@@ -67,6 +69,8 @@ The fee is 0.02 DOGE. The single output pays 0.08 DOGE to the committed address.
 
 For an external refund signer, add a third parameter `{"pq_key":"PUBLIC_KEY_HEX","prepare":true}`. Independently verify the network, body, outpoint, UTXO, recipient, fee and `refund_digest`. Repeat with `{"pq_key":"PUBLIC_KEY_HEX","shrincs_signature":"SIGNATURE_HEX"}`. The signer needs no legacy coins or migration key.
 
+Preparation quotes `stateless_relay_fee_koinu` and `stateless_template_fee_koinu` for a 1,571 vB refund. It allows a smaller fee if a shorter stateful signature could fit. Finalization uses the submitted signature's actual size and rechecks the current local relay floor and soft dust fee. Changing the fee requires a fresh signature.
+
 A refund consumes only the funding UTXO. Neither path expires. After both mature, the first confirmed spend wins. Recheck the outpoint and height after a reorganization. A sponsor can end the sweep opportunity once eligible. There is no automatic payout.
 
 ### Chain & sync
@@ -85,7 +89,7 @@ A refund consumes only the funding UTXO. Neither path expires. After both mature
 
 | Workflow | Methods | DogeGo notes |
 |----------|---------|--------------|
-| Submit tx | `sendrawtransaction`, `testmempoolaccept` | Witness txs rejected at admission. On mainnet, dust rejects match Core: `dust` (output below `-harddustlimit`) and `rate limited free transaction` (fee misses min relay + 0.01 DOGE per output below `-dustlimit`). Reboot testnet accepts non-standard txs, so the `dust` standardness reject is skipped there. The soft dust fee still applies. See [OPERATOR.md](OPERATOR.md) § Dust policy |
+| Submit tx | `sendrawtransaction`, `testmempoolaccept` | Witness transactions require active P2MR rules and must satisfy the applicable relay policy. On mainnet, dust rejects match Core: `dust` (output below `-harddustlimit`) and `rate limited free transaction` (fee misses min relay + 0.01 DOGE per output below `-dustlimit`). Reboot testnet accepts non-standard txs, so the `dust` standardness reject is skipped there. The soft dust fee still applies. See [OPERATOR.md](OPERATOR.md) § Dust policy |
 | Package | `submitpackage` | Parent→child topological package; CPFP package feerate; `effective-includes` / `replaced-transactions` |
 | Policy | `getmempoolinfo`, `getrawmempool`, `getmempoolentry`, `setmempoolpaused` | `dogego_*` policy fields on info. `bip125-replaceable` is true when the tx signals RBF or an unconfirmed ancestor does. Default `incrementalrelayfee` is 0.0001 DOGE/kB |
 | Persist | `savemempool`, `loadmempool`, `importmempool` | JSON `dogego_mempool.json` only. The file stores arrival times. `loadmempool` returns `loaded`, `skipped`, and `expired`. `importmempool` stamps the current time |
