@@ -8,6 +8,7 @@ package consensus
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"dogego/chain"
 	"dogego/wire"
@@ -52,7 +53,7 @@ func CalculateSequenceLocks(tx *wire.Tx, prevHeights []int, journal HeaderChain,
 			}
 			coinMTP, err := MedianTimePastAt(journal, ancestor)
 			if err != nil {
-				continue
+				return minHeight, math.MaxInt64 // Cannot establish maturity without the ancestor.
 			}
 			lockSec := int64(in.Sequence&wire.SequenceLocktimeMask) << wire.SequenceLocktimeGranularity
 			if t := coinMTP + lockSec - 1; t > minTime {
@@ -92,13 +93,42 @@ func EvaluateSequenceLocks(block SequenceEvalBlock, journal HeaderChain, minHeig
 // SequenceLocks is CalculateSequenceLocks + EvaluateSequenceLocks for block.
 func SequenceLocks(tx *wire.Tx, block SequenceEvalBlock, prevHeights []int, journal HeaderChain, enforceCSV bool) bool {
 	enforce := EnforceBIP68Sequence(tx) && enforceCSV
+	if enforce && len(prevHeights) != len(tx.Vin) {
+		return false
+	}
 	minH, minT := CalculateSequenceLocks(tx, prevHeights, journal, enforce)
 	return EvaluateSequenceLocks(block, journal, minH, minT)
 }
 
-// SequenceLocksAt applies CSV activation for net at evalBlock.Height.
+// BIP68ActiveAt keeps buried deployments and activates relative locks at
+// H_P in the opt-in regtest profile, without changing BIP112 or BIP113.
+func BIP68ActiveAt(height int64, net chain.Network) bool {
+	return CSVActiveAt(height, net) || (net == chain.Regtest && P2MRActive(height, net))
+}
+
+// SequenceLocksAt evaluates the candidate block, including a reorg branch.
 func SequenceLocksAt(tx *wire.Tx, block SequenceEvalBlock, prevHeights []int, journal HeaderChain, net chain.Network) bool {
-	return SequenceLocks(tx, block, prevHeights, journal, CSVActiveAt(block.Height, net))
+	return SequenceLocks(tx, block, prevHeights, journal, BIP68ActiveAt(block.Height, net))
+}
+
+// The active DIP paths all use the actual spent outputs. A mempool or
+// package parent has no confirmations and can first be mined at height.
+func checkDIPLocks(tx *wire.Tx, spent []PrevOut, height int64, net chain.Network, journal HeaderChain) error {
+	if !EnforceBIP68Sequence(tx) || IsCoinbaseTx(tx) {
+		return nil
+	}
+	if len(spent) != len(tx.Vin) {
+		return ErrSequenceLock
+	}
+	heights := make([]int, len(spent))
+	for i, coin := range spent {
+		h := coin.Height
+		if h <= 0 || h > height {
+			h = height
+		}
+		heights[i] = int(h)
+	}
+	return CheckTxSequenceLocks(tx, SequenceEvalBlock{Height: height}, heights, journal, net)
 }
 
 // CheckTxSequenceLocks rejects txs whose BIP68 locks are not satisfied at evalBlock.

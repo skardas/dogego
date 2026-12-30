@@ -40,7 +40,7 @@ func TestLegacyBlockMempoolTxsSelectsPoolTx(t *testing.T) {
 	if err := pool.Add(rawTx); err != nil {
 		t.Fatal(err)
 	}
-	txs, fees := legacyBlockMempoolTxs(pool, nil, nil, paths, 0, chain.RebootTestnet)
+	txs, fees := legacyBlockMempoolTxs(pool, nil, nil, paths, nil, 0, chain.RebootTestnet)
 	if len(txs) != 1 {
 		t.Fatalf("txs=%d want 1", len(txs))
 	}

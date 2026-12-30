@@ -65,6 +65,8 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 type TemplateTarget struct {
 	Height int64
 	Net    chain.Network
+	// Journal is retained for callers building a template.
+	Journal HeaderChain
 }
 
 // SelectBlockTemplateTxsAt is SelectBlockTemplateTxs for a block at t.Height:
@@ -81,6 +83,9 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 		return true
 	}
 	flags := consensusWitnessFlags(t.Height, t.Net)
+	if flags&ScriptVerifyP2MR != 0 && checkDIPLocks(tx, spent, t.Height, t.Net, t.Journal) != nil {
+		return false
+	}
 	if err := CheckTransactionFlags(tx, true, flags); err != nil {
 		return false
 	}

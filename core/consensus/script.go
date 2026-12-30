@@ -157,6 +157,13 @@ func (a MempoolAdmission) CheckSequenceLocks(tx *wire.Tx) error {
 	if a.Journal == nil {
 		return nil
 	}
+	if height := a.nextBlockHeight(); P2MRActive(height, a.Net) && EnforceBIP68Sequence(tx) {
+		spent, err := resolveSpent(tx, a.View)
+		if err != nil {
+			return err
+		}
+		return checkDIPLocks(tx, spent, height, a.Net, a.Journal)
+	}
 	if !PrevHeightsResolvableForSequenceLocks(tx, a.Index, a.View) {
 		return nil
 	}

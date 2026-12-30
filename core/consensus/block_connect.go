@@ -279,7 +279,15 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 			}
 			dupSpend[k] = struct{}{}
 		}
-		if journal != nil && EnforceBIP68Sequence(tx) {
+		if P2MRActive(height, net) && EnforceBIP68Sequence(tx) {
+			spent, err := resolveSpent(tx, view)
+			if err != nil {
+				return fmt.Errorf("tx %d prevouts: %w", i, err)
+			}
+			if err := checkDIPLocks(tx, spent, height, net, journal); err != nil {
+				return fmt.Errorf("tx %d: %w", i, err)
+			}
+		} else if journal != nil && EnforceBIP68Sequence(tx) {
 			prevH, err := PrevHeightsForTx(tx, nil, journal, height, sameBlock, 0, chainView)
 			if err != nil {
 				return fmt.Errorf("tx %d prev heights: %w", i, err)
