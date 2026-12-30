@@ -155,6 +155,11 @@ func activateEarlyChainRPC(env earlyChainRPCEnv) {
 		}
 	}
 	*env.ChainRPCPaths = paths
+	// Regtest can start mining immediately. Keep RPC in warmup until the
+	// final handler has installed block connection and reorg callbacks.
+	if env.Cfg.Network == chain.Regtest {
+		return
+	}
 	if env.Cfg.RPCAddr == "" && strings.TrimSpace(env.Cfg.WebUIAddr) == "" {
 		return
 	}
