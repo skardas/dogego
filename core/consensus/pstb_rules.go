@@ -3,21 +3,18 @@
 package consensus
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 
 	"dogego/chain"
 	"dogego/consensus/p2mr"
 	"dogego/consensus/pstb"
-	"dogego/pow"
 	"dogego/wire"
 )
 
 // ScriptVerifyPSTB enables the DIP-PSTB rules: every P2PKH spend must be a
-// verified sweep, mixed P2PKH and non-P2PKH inputs are rejected, sweeps are
+// verified sweep, only the final d6 companion is allowed, sweeps are
 // charged to the shared verification budget and new exact P2PKH outputs are
 // forbidden. It is set together with ScriptVerifyP2MR from H_S.
 const ScriptVerifyPSTB ScriptVerifyFlags = 1 << 21
@@ -112,37 +109,46 @@ func anySpentP2PKH(spent []PrevOut) bool {
 	return false
 }
 
-// checkPSTBInputs applies the PSTB input-type rules: if any spent output is
-// exact P2PKH, all must be, and the transaction must carry the sweep
-// witness. It reports whether tx is a sweep.
+// Detect either side of the pair. A reserved leaf with an annex must
+// also trigger this rule, even when no legacy coin is present.
 func checkPSTBInputs(tx *wire.Tx, spent []PrevOut) (bool, error) {
-	if !anySpentP2PKH(spent) {
+	if len(spent) != len(tx.Vin) {
+		return false, ErrPSTBContext
+	}
+	required := anySpentP2PKH(spent)
+	for i, p := range spent {
+		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok && pstb.IsLeaf(tx.Vin[i].Witness) {
+			required = true
+		}
+	}
+	if !required {
 		return false, nil
 	}
-	if !allSpentP2PKH(spent) {
-		return false, ErrPSTBMixedInputs
-	}
-	if !tx.HasWitness() {
+	if len(tx.Vin) < 2 || !tx.HasWitness() {
 		return false, ErrPSTBMissingSweep
 	}
-	if !PMKBReservationFramingOK(tx) {
-		return false, ErrBadPMKBReservation
+	n := len(tx.Vin) - 1
+	if !allSpentP2PKH(spent[:n]) {
+		return false, ErrPSTBMixedInputs
+	}
+	root, ok := p2mr.ParseScriptPubKey(spent[n].PkScript)
+	if !ok {
+		return false, ErrPSTBMixedInputs
+	}
+	if err := pstb.CheckFrame(tx); err != nil {
+		return false, err
+	}
+	if p2mr.LeafHash(pstb.LeafVersion, tx.Vin[n].Witness[2]) != root {
+		return false, pstb.ErrAnchor
 	}
 	return true, nil
 }
 
-// pstbSweepCost frame-checks the sweep witness and returns its cost: Q on
-// input zero against the input limit, plus the legacy hashing
-// cost at transaction level.
 func pstbSweepCost(tx *wire.Tx) (int64, error) {
-	if !PMKBReservationFramingOK(tx) {
-		return 0, ErrBadPMKBReservation
-	}
-	w, err := pstb.ParseWitness(tx.Vin[0].Witness[0])
-	if err != nil {
+	if err := pstb.CheckFrame(tx); err != nil {
 		return 0, err
 	}
-	q, rest, err := pstb.SweepCost(tx, w.PaymentSig)
+	q, rest, err := pstb.SweepCost(tx, tx.Vin[len(tx.Vin)-1].Witness[1])
 	if err != nil {
 		return 0, err
 	}
@@ -156,187 +162,48 @@ func pstbSweepCost(tx *wire.Tx) (int64, error) {
 	return total, nil
 }
 
-// PSTBEnv is the chain context a sweep check needs: the height of the block
-// being validated (or the next block, for the mempool) and the header chain
-// of that block's branch, which supplies the anchor Merkle roots.
-//
-// For a block, use NewBlockPSTBEnv: anchor roots are then read on the connect
-// thread (Resolve) and script workers see only those snapshots, and Confirm
-// checks that the snapshots still belong to the block's own branch. A header reorg racing the connect cannot hand a worker
-// a root from another branch.
-type PSTBEnv struct {
-	Height  int64
-	Journal HeaderChain
+// PSTBEnv carries only the candidate height. The worker already has
+// the branch-specific heights and scripts in its prevout snapshot.
+type PSTBEnv struct{ Height int64 }
 
-	header []byte   // the block's 80-byte header (block mode only)
-	roots  sync.Map // int64 -> [32]byte anchor roots resolved for the block
-}
-
-// NewBlockPSTBEnv returns the PSTB context for connecting the block whose
-// header is header80 at height.
-func NewBlockPSTBEnv(height int64, journal HeaderChain, header80 []byte) *PSTBEnv {
-	return &PSTBEnv{Height: height, Journal: journal, header: append([]byte(nil), header80...)}
-}
-
-func (e *PSTBEnv) readRoot(h int64) ([32]byte, bool) {
-	var r [32]byte
-	if e == nil || e.Journal == nil || isNilIface(e.Journal) || h < 0 || h >= e.Height {
-		return r, false
-	}
-	raw, err := e.Journal.ReadHeaderAt(h)
-	if err != nil || len(raw) < 68 {
-		return r, false
-	}
-	copy(r[:], raw[36:68])
-	return r, true
-}
-
-// Resolve snapshots the anchor root a sweep's proof names. Call it on the
-// connect thread before the transaction's script check is queued.
-func (e *PSTBEnv) Resolve(tx *wire.Tx) {
-	if e == nil || e.header == nil {
-		return
-	}
-	h, ok := PSTBRecordHeight(tx)
-	if !ok {
-		return
-	}
-	if _, done := e.roots.Load(h); done {
-		return
-	}
-	if r, ok := e.readRoot(h); ok {
-		e.roots.Store(h, r)
-	}
-}
-
-// Confirm checks that every resolved anchor root still belongs to the
-// block's branch: the block's parent is on the header chain at Height-1
-// both before and after the roots are re-read. Headers are hash-linked, so
-// the parent fixes all of the block's ancestors. (No lock is taken: header
-// truncation holds the header lock while waiting on chainstate, so waiting
-// for it from a connect could deadlock.)
-func (e *PSTBEnv) Confirm() error {
-	if e == nil || e.header == nil {
-		return nil
-	}
-	// Nothing was read from the header chain: no sweep, nothing to confirm.
-	resolved := false
-	e.roots.Range(func(any, any) bool { resolved = true; return false })
-	if !resolved {
-		return nil
-	}
-	if err := e.parentOnChain(); err != nil {
-		return err
-	}
-	var bad error
-	e.roots.Range(func(k, v any) bool {
-		if r, ok := e.readRoot(k.(int64)); !ok || r != v.([32]byte) {
-			bad = fmt.Errorf("%w: anchor at height %d changed during validation", ErrPSTBContext, k.(int64))
-			return false
-		}
-		return true
-	})
-	if bad != nil {
-		return bad
-	}
-	return e.parentOnChain()
-}
-
-// parentOnChain reports whether the header chain holds the block's parent
-// at Height-1 (a proposal's block is not appended yet, so check the parent).
-func (e *PSTBEnv) parentOnChain() error {
-	if e.Journal == nil || isNilIface(e.Journal) {
+func verifyPSTBSweep(tx *wire.Tx, w *witnessTxContext) error {
+	if w.pstbEnv == nil {
 		return ErrPSTBContext
 	}
-	parent, err := e.Journal.ReadHeaderAt(e.Height - 1)
-	if err != nil || len(parent) != 80 {
-		return fmt.Errorf("%w: header chain moved while the block was validated", ErrPSTBContext)
-	}
-	if ph := pow.BlockHashLE(parent); !bytes.Equal(ph[:], e.header[4:36]) {
-		return fmt.Errorf("%w: header chain moved while the block was validated", ErrPSTBContext)
-	}
-	return nil
-}
-
-func (e *PSTBEnv) context(net chain.Network) (pstb.Context, error) {
-	if e == nil || e.Journal == nil || isNilIface(e.Journal) {
-		return pstb.Context{}, ErrPSTBContext
-	}
-	return pstb.Context{
-		Genesis:          GenesisWire(net),
-		Height:           e.Height,
-		ActivationHeight: PSTBActivationHeight(net),
-		Delay:            PSTBDelay(net),
-		MerkleRootAt: func(h int64) ([32]byte, bool) {
-			if e.header != nil {
-				// Block mode: only roots resolved on the connect thread.
-				v, ok := e.roots.Load(h)
-				if !ok {
-					return [32]byte{}, false
-				}
-				return v.([32]byte), true
-			}
-			return e.readRoot(h)
-		},
-	}, nil
-}
-
-// verifyPSTBSweep runs the full sweep check on input zero: proof, record,
-// delay, birth height, signed transaction and SHRINCS payment
-// signature. The ECDSA signatures are checked per input by the legacy path.
-func verifyPSTBSweep(tx *wire.Tx, w *witnessTxContext) error {
-	ctx, err := w.pstbEnv.context(w.net)
-	if err != nil {
-		return err
-	}
-	keys, err := pstb.LegacyKeys(tx)
-	if err != nil {
-		return err
-	}
+	ctx := pstb.Context{Genesis: w.genesis, Height: w.pstbEnv.Height, ActivationHeight: PSTBActivationHeight(w.net), Delay: PSTBDelay(w.net)}
 	spent := make([]pstb.SpentOutput, len(w.spent))
 	for i, p := range w.spent {
-		spent[i] = pstb.SpentOutput{Value: p.Value, PkScript: p.PkScript}
+		spent[i] = pstb.SpentOutput{Height: p.Height, Value: p.Value, PkScript: p.PkScript}
 	}
-	// Height 0 means the view did not know the coin's confirmation height
-	// (a height-0 coin is unspendable). Without it the record cannot be
-	// checked, so the sweep fails instead of being judged with birth 0.
-	birth := w.spent[0].Height
-	if birth <= 0 {
-		return fmt.Errorf("%w: birth height of the first coin unknown", ErrPSTBContext)
-	}
-	_, err = pstb.VerifySweep(ctx, tx, spent, keys, birth)
-	return err
+	return pstb.VerifySweep(ctx, tx, spent)
 }
 
-// IsPSTBSweep reports whether tx carries a PSTB sweep witness on a P2PKH-only
-// input set.
 func IsPSTBSweep(tx *wire.Tx, view PrevOutView) bool {
-	if tx == nil || !tx.HasWitness() || view == nil {
+	if view == nil || pstb.CheckFrame(tx) != nil {
 		return false
 	}
 	spent, err := resolveSpent(tx, view)
 	if err != nil {
 		return false
 	}
-	return HasPMKBReservation(tx, spent)
+	ok, err := checkPSTBInputs(tx, spent)
+	return ok && err == nil
 }
 
-// PSTBRecordHeight returns the publication height a sweep's proof names.
-func PSTBRecordHeight(tx *wire.Tx) (int64, bool) {
-	if tx == nil || len(tx.Vin) == 0 || len(tx.Vin[0].Witness) != 1 {
-		return 0, false
+// PSTBFundingMaturity returns the first height satisfying both relative
+// locks on a confirmed commitment. All other inputs are checked separately.
+func PSTBFundingMaturity(net chain.Network, height int64, coinbase bool) int64 {
+	delay := PSTBDelay(net)
+	if coinbase {
+		delay = max(delay, coinbaseMaturityForCoin(net, height))
 	}
-	w, err := pstb.ParseWitness(tx.Vin[0].Witness[0])
-	if err != nil {
-		return 0, false
-	}
-	return int64(w.Proof.Height), true
+	return height + delay
 }
 
 // RecheckMempoolTxPSTB re-validates a pooled transaction against the PSTB
 // rules for the next block on the selected branch: the P2PKH output ban,
 // the input-type rule and, for P2PKH spends, the full sweep check (record,
-// Merkle proof, first coin's birth height and delay). It is the
+// funding outpoint, coin heights and delay). It is the
 // removeForReorg / activation-edge check of DIP-PSTB "Automatic mempool
 // checks".
 func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
@@ -344,7 +211,7 @@ func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 	if !PSTBActive(next, adm.Net) {
 		// PSTB turned off (reorg below H_S): the reserved witness is opaque
 		// again and nonstandard, so a sweep cannot stay in the pool.
-		if adm.View != nil && IsPSTBSweep(tx, adm.View) && !adm.AcceptNonStandard {
+		if pstb.CheckFrame(tx) == nil {
 			return fmt.Errorf("%w: pstb inactive for the next block", ErrNonStandardWitness)
 		}
 		return nil
@@ -360,10 +227,12 @@ func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 	if err != nil {
 		return err
 	}
-	if !anySpentP2PKH(spent) {
+	if ok, e := checkPSTBInputs(tx, spent); e != nil {
+		return e
+	} else if !ok {
 		return nil
 	}
-	return VerifyScriptFlagsEnv(tx, adm.View, flags, adm.Net, &PSTBEnv{Height: next, Journal: adm.Journal})
+	return VerifyScriptFlagsEnv(tx, adm.View, flags, adm.Net, &PSTBEnv{Height: next})
 }
 
 // ErrPSTBOlderRecord is the relay rejection of Optional relay policy "Older commitment
@@ -371,29 +240,30 @@ func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 // earlier-published record is kept even against a higher fee.
 var ErrPSTBOlderRecord = fmt.Errorf("%w: pstb-older-record-in-mempool", ErrNonStandardTx)
 
-func sweepRecord(tx *wire.Tx) (c [32]byte, h int64, ok bool) {
-	if tx == nil || len(tx.Vin) == 0 || len(tx.Vin[0].Witness) != 1 {
-		return c, 0, false
+func sweepRecord(tx *wire.Tx, view PrevOutView) (c [32]byte, h int64, ok bool) {
+	if view == nil || pstb.CheckFrame(tx) != nil {
+		return
 	}
-	w, err := pstb.ParseWitness(tx.Vin[0].Witness[0])
-	if err != nil {
-		return c, 0, false
+	in := tx.Vin[len(tx.Vin)-1]
+	coin, found := view.Lookup(in.PrevHash, in.PrevIdx)
+	if !found || coin.Height <= 0 {
+		return
 	}
-	c, ok = pstb.ParseRecordScript(w.CarrierTx.Vout[w.Proof.Vout].PkScript)
-	return c, int64(w.Proof.Height), ok
+	copy(c[:], in.Witness[2][8:])
+	return c, coin.Height, true
 }
 
 // CheckOlderRecordPreference applies the optional relay rule after PSTB
 // activation: if a sweep already in the mempool spends any of the same
 // coins under a different record with a lower publication height, the new
-// sweep is declined. Equal heights and fee changes under the same record
+// sweep is declined. Equal heights and duplicate publications of the same record
 // fall through to the ordinary replacement rules. Miners may still include
 // a different valid sweep.
 func (a MempoolAdmission) CheckOlderRecordPreference(tx *wire.Tx) error {
 	if a.RBFPool == nil || !PSTBActive(a.nextBlockHeight(), a.Net) {
 		return nil
 	}
-	newC, newH, ok := sweepRecord(tx)
+	newC, newH, ok := sweepRecord(tx, a.View)
 	if !ok {
 		return nil
 	}
@@ -412,7 +282,7 @@ func (a MempoolAdmission) CheckOlderRecordPreference(tx *wire.Tx) error {
 		if err != nil {
 			continue
 		}
-		oldC, oldH, ok := sweepRecord(old)
+		oldC, oldH, ok := sweepRecord(old, a.View)
 		if ok && oldC != newC && oldH < newH {
 			return fmt.Errorf("%w: %s uses a record from height %d (new record %d)", ErrPSTBOlderRecord, id, oldH, newH)
 		}

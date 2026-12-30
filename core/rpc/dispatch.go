@@ -222,7 +222,7 @@ func SupportedMethods() []string {
 		"signp2mrtransaction",
 		"getp2mrinfo",
 		"createpstbrecord",
-		"getpstbproof",
+		"getpstbanchor",
 		"createpstbsweep",
 		"listpstbrecords",
 		"schedulepstbsweeps",
@@ -578,15 +578,15 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		}
 		setResult(res)
 		return out
-	case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule", "createpstbrecord", "getpstbproof", "createpstbsweep", "listpstbrecords", "getpstbinfo":
+	case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule", "createpstbrecord", "getpstbanchor", "createpstbsweep", "listpstbrecords", "getpstbinfo":
 		var res interface{}
 		var code int
 		var msg string
 		switch method {
 		case "createpstbrecord":
 			res, code, msg = execCreatePSTBRecord(chainName, paths, j, params)
-		case "getpstbproof":
-			res, code, msg = execGetPSTBProof(chainName, paths, txIndex, raw, j, params)
+		case "getpstbanchor":
+			res, code, msg = execGetPSTBAnchor(chainName, paths, params)
 		case "createpstbsweep":
 			res, code, msg = execCreatePSTBSweep(chainName, paths, j, params)
 		case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule":

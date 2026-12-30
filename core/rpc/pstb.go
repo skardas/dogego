@@ -23,8 +23,8 @@ import (
 // DIP-PSTB wallet RPCs:
 //
 //	createpstbrecord inputs signer migration_address [label]
-//	getpstbproof carrier_txid [selector]
-//	createpstbsweep inputs outputs signer proof [options]
+//	getpstbanchor {txid,vout,record}
+//	createpstbsweep inputs outputs signer anchor [options]
 //	listpstbrecords
 //	getpstbinfo
 
@@ -179,6 +179,12 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 			return nil, code, msg
 		}
 	}
+	if !consensus.PSTBActive(paths.Utxo.TipHeight(), net) {
+		return nil, -8, "PSTB v2 funding requires activation"
+	}
+	if req.Funding <= 0 || req.Funding > consensus.MaxMoney {
+		return nil, -8, "positive funding_koinu required"
+	}
 	keys := make([][]byte, len(coins))
 	for i, c := range coins {
 		keys[i] = c.pubkey
@@ -189,7 +195,6 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	}
 	genesis := consensus.GenesisWire(net)
 	a := pstb.Outpoint(coins[0].prev, coins[0].vout)
-	m := pstb.AuthorizationMessage(genesis, root, a, uint32(birth), keys)
 	sorted, list := pstb.KeyList(keys)
 	outs, code, msg := parseCreateOutputsParam(req.Outputs)
 	if code != 0 || len(outs) == 0 {
@@ -199,13 +204,27 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if code != 0 {
 		return nil, code, msg
 	}
+	delay := consensus.PSTBDelay(net)
+	m, err := pstb.AuthorizationMessage(genesis, root, req.Funding, delay, tx, legacySpent(coins), keys)
+	if err != nil {
+		return nil, -8, err.Error()
+	}
 	tx.Vout = append(tx.Vout, wire.TxOut{PkScript: pstb.AuthorizationScript(m)})
 	if err := consensus.CheckTransactionFlags(tx, true, consensus.ScriptVerifyPSTB); err != nil {
 		return nil, -8, err.Error()
 	}
-	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
-	if err := consensus.CheckTxInputsAtHeight(tx, view, max(paths.Utxo.TipHeight()+1, consensus.PSTBActivationHeight(net)), net); err != nil {
-		return nil, -8, err.Error()
+	value := req.Funding
+	for _, cn := range coins {
+		if cn.entry.Value < 0 || cn.entry.Value > consensus.MaxMoney-value {
+			return nil, -8, "input value out of range"
+		}
+		value += cn.entry.Value
+	}
+	for _, o := range tx.Vout {
+		value -= o.Value
+	}
+	if value < 0 {
+		return nil, -8, "payment exceeds legacy inputs plus funding"
 	}
 	plan, err := recoveryPlan(tx, req)
 	if err != nil {
@@ -217,8 +236,8 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	}
 	if req.Signatures == nil {
 		return map[string]any{"complete": false, "message": hex.EncodeToString(m[:]), "genesis_wire": hex.EncodeToString(genesis[:]),
-			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]), "anchor": hex.EncodeToString(a), "birth": birth, "list_k": hex.EncodeToString(list),
-			"unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}, 0, ""
+			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]), "first_outpoint": hex.EncodeToString(a), "birth": birth, "list_k": hex.EncodeToString(list),
+			"fee_koinu": value, "funding_koinu": req.Funding, "delay": delay, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}, 0, ""
 	}
 	x := pstb.SignedID(tx)
 	c := pstb.Record(m, x)
@@ -230,7 +249,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if err != nil {
 		return nil, -4, err.Error()
 	}
-	rec := pstbrecords.Record{
+	rec := pstbrecords.Record{Funding: req.Funding,
 		C: hex.EncodeToString(c[:]), M: hex.EncodeToString(m[:]), Base: hex.EncodeToString(tx.SerializeForHash()),
 		MigrationRoot: hex.EncodeToString(root[:]), PQKey: hex.EncodeToString(pq[:]),
 		FirstTxid: txidToRPC(coins[0].prev), FirstVout: coins[0].vout, Birth: birth, Keys: keyHex, Label: label,
@@ -239,14 +258,13 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if err := st.Put(rec); err != nil {
 		return nil, -4, "createpstbrecord: cannot save the signed base: " + err.Error()
 	}
-	data := append([]byte(pstb.RecordTag), c[:]...)
 	return map[string]interface{}{
 		"complete": true, "recovery": plan,
-		"record":         rec.C,
-		"data":           hex.EncodeToString(data),
-		"scriptPubKey":   hex.EncodeToString(pstb.RecordScript(c)),
+		"record":        rec.C,
+		"funding_koinu": req.Funding, "fee_koinu": value, "funding_address": chain.WitnessAddressFromScript(net, pstb.RecordScript(c, delay)),
+		"scriptPubKey":   hex.EncodeToString(pstb.RecordScript(c, delay)),
 		"message":        rec.M,
-		"signed_txid":    txidToRPC(x),
+		"template_txid":  txidToRPC(x),
 		"migration_root": rec.MigrationRoot,
 		"first_input":    map[string]interface{}{"txid": rec.FirstTxid, "vout": rec.FirstVout},
 		"birth":          birth,
@@ -254,116 +272,55 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		"delay":          consensus.PSTBDelay(net),
 	}, 0, ""
 }
+func legacySpent(coins []pstbLegacyCoin) []pstb.SpentOutput {
+	spent := make([]pstb.SpentOutput, len(coins))
+	for i, cn := range coins {
+		spent[i] = pstb.SpentOutput{Value: cn.entry.Value, Height: cn.entry.Height, PkScript: cn.entry.PkScript}
+	}
+	return spent
+}
 
-func execGetPSTBProof(chainName string, paths *DataPaths, ix *store.TxIndex, raw *store.RawBlockStore, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
-	if len(params) < 1 {
-		return nil, -8, "getpstbproof: carrier txid required"
+type fundingRef struct {
+	Txid   string  `json:"txid"`
+	Vout   *uint32 `json:"vout"`
+	Record string  `json:"record"`
+}
+
+func resolveFunding(paths *DataPaths, net chain.Network, raw json.RawMessage) (ref fundingRef, c [32]byte, entry store.UtxoEntry, err error) {
+	if paths == nil || paths.Utxo == nil || decodeSignerOptions(raw, &ref) != nil || ref.Vout == nil {
+		return ref, c, entry, fmt.Errorf("expected {txid,vout,record} and a UTXO view")
 	}
-	if ix == nil || raw == nil || j == nil {
-		return nil, -18, "getpstbproof: transaction index and raw blocks are required"
+	x, e := hex.DecodeString(ref.Record)
+	if e != nil || len(x) != 32 {
+		return ref, c, entry, fmt.Errorf("invalid record digest")
 	}
-	var id string
-	if err := json.Unmarshal(params[0], &id); err != nil {
-		return nil, -8, "getpstbproof: txid must be a string"
+	copy(c[:], x)
+	ref.Txid = strings.ToLower(ref.Txid)
+	if _, err = decodeRPCPrevHashHex(ref.Txid); err != nil {
+		return
 	}
-	id = strings.ToLower(strings.TrimSpace(id))
-	blockLE, _, err := ix.Lookup(id)
-	if err != nil {
-		return nil, -5, "getpstbproof: transaction is not in a block"
+	entry, ok := paths.Utxo.Lookup(ref.Txid, *ref.Vout)
+	if !ok || entry.Value <= 0 || !consensus.PSTBActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.RecordScript(c, consensus.PSTBDelay(net))) {
+		err = fmt.Errorf("missing, spent or mismatched PSTB v2 funding output")
 	}
-	payload, err := raw.Get(blockLE)
-	if err != nil || len(payload) < 80 {
-		return nil, -5, "getpstbproof: block payload missing"
+	return
+}
+
+func execGetPSTBAnchor(chainName string, paths *DataPaths, params []json.RawMessage) (interface{}, int, string) {
+	net, err := networkFromRPCChainName(chainName)
+	if err != nil || len(params) != 1 {
+		return nil, -8, "expected {txid,vout,record}"
 	}
-	height, err := j.HeightByDisplayHash(txidToRPC(blockLE))
-	if err != nil {
-		return nil, -5, "getpstbproof: block is not on the active chain"
-	}
-	txs, err := wire.ParseBlockTxs(payload)
-	if err != nil {
-		return nil, -8, "getpstbproof: " + err.Error()
-	}
-	ids := make([][32]byte, len(txs))
-	pos := -1
-	for i, tx := range txs {
-		ids[i] = tx.TxHash()
-		if txidToRPC(ids[i]) == id {
-			pos = i
-		}
-	}
-	if pos < 0 {
-		return nil, -5, "getpstbproof: transaction not found in its block"
-	}
-	carrier := txs[pos]
-	vout, c, err := selectRecord(carrier, params)
+	ref, _, entry, err := resolveFunding(paths, net, params[0])
 	if err != nil {
 		return nil, -8, err.Error()
 	}
-	proof := pstb.Proof{Height: uint32(height), Position: uint32(pos), Vout: uint32(vout), Carrier: carrier.SerializeForHash(), Branch: pstb.BranchFor(ids, pos)}
-	if pstb.AnchorRoot(proof) != wire.BlockMerkleRoot(txs) {
-		return nil, -1, "getpstbproof: internal error: branch does not match the block"
-	}
-	return map[string]interface{}{
-		"record":         hex.EncodeToString(c[:]),
-		"height":         height,
-		"position":       pos,
-		"vout":           vout,
-		"depth":          len(proof.Branch),
-		"proof":          hex.EncodeToString(pstb.EncodeProof(proof)),
-		"stateless_fits": len(pstb.EncodeProof(proof)) <= maxStatelessProof,
-		"proof_size":     len(pstb.EncodeProof(proof)),
-		"matures_at":     pstbFirstQualifying(networkFromChainName(chainName), height),
-	}, 0, ""
-}
-
-func pstbFirstQualifying(net chain.Network, h int64) int64 {
-	first := h + consensus.PSTBDelay(net)
-	if hd := consensus.PSTBActivationHeight(net); hd != consensus.NoActivationHeight && hd > first {
-		first = hd
-	}
-	return first
-}
-
-// parsePSTBProof decodes a proof produced by getpstbproof.
-func parsePSTBProof(b []byte) (pstb.Proof, error) {
-	var p pstb.Proof
-	if len(b) < 13 {
-		return p, fmt.Errorf("proof too short")
-	}
-	le := func(o int) uint32 { return uint32(b[o]) | uint32(b[o+1])<<8 | uint32(b[o+2])<<16 | uint32(b[o+3])<<24 }
-	p.Height, p.Position, p.Vout = le(0), le(4), le(8)
-	off := 12
-	r := bytes.NewReader(b[off:])
-	n, err := wire.ReadCompactSize(r)
-	if err != nil {
-		return p, err
-	}
-	off += len(b[off:]) - r.Len()
-	if uint64(len(b)-off) < n {
-		return p, fmt.Errorf("truncated carrier")
-	}
-	p.Carrier = b[off : off+int(n)]
-	off += int(n)
-	if off >= len(b) {
-		return p, fmt.Errorf("missing branch depth")
-	}
-	depth := int(b[off])
-	off++
-	if depth > pstb.MaxDepth || len(b)-off != 32*depth {
-		return p, fmt.Errorf("bad branch")
-	}
-	for i := 0; i < depth; i++ {
-		var s [32]byte
-		copy(s[:], b[off:off+32])
-		p.Branch = append(p.Branch, s)
-		off += 32
-	}
-	return p, nil
+	return map[string]any{"anchor": ref, "height": entry.Height, "funding_koinu": entry.Value, "csv_height": entry.Height + consensus.PSTBDelay(net), "matures_at": consensus.PSTBFundingMaturity(net, entry.Height, entry.Coinbase)}, 0, ""
 }
 
 func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
 	if len(params) < 4 {
-		return nil, -8, "createpstbsweep: inputs, outputs, signer and proof are required"
+		return nil, -8, "createpstbsweep: inputs, outputs, signer and funding reference are required"
 	}
 	net, err := networkFromRPCChainName(chainName)
 	if err != nil {
@@ -391,42 +348,9 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if code != 0 {
 		return nil, code, "createpstbsweep: " + msg
 	}
-	var proofHex string
-	if err := json.Unmarshal(params[3], &proofHex); err != nil {
-		return nil, -8, "createpstbsweep: proof must be a hex string"
-	}
-	pb, err := hex.DecodeString(strings.TrimSpace(proofHex))
+	ref, c, entry, err := resolveFunding(paths, net, params[3])
 	if err != nil {
-		return nil, -8, "createpstbsweep: proof is not hex"
-	}
-	if len(pb) > maxStatelessProof {
-		return nil, -8, "proof too large for stateless recovery"
-	}
-	proof, err := parsePSTBProof(pb)
-	if err != nil {
-		return nil, -8, "createpstbsweep: " + err.Error()
-	}
-	carrier, err := wire.DeserializeTx(proof.Carrier)
-	if err != nil || uint64(proof.Vout) >= uint64(len(carrier.Vout)) {
-		return nil, -8, "createpstbsweep: bad carrier in proof"
-	}
-	c, ok := pstb.ParseRecordScript(carrier.Vout[proof.Vout].PkScript)
-	if !ok {
-		return nil, -8, "createpstbsweep: proof output is not a PSTB record"
-	}
-	// Check the proof against the local chain before a stateful SHRINCS
-	// position is spent on a sweep that cannot verify.
-	if j == nil {
-		return nil, -4, "createpstbsweep: header chain unavailable"
-	}
-	h80, err := j.ReadHeaderAt(int64(proof.Height))
-	if err != nil || len(h80) != 80 {
-		return nil, -8, fmt.Sprintf("createpstbsweep: proof height %d is not on the local chain", proof.Height)
-	}
-	var mr [32]byte
-	copy(mr[:], h80[36:68])
-	if pstb.AnchorRoot(proof) != mr {
-		return nil, -8, fmt.Sprintf("createpstbsweep: proof does not match the block at height %d", proof.Height)
+		return nil, -8, err.Error()
 	}
 	st, err := pstbRecordStore(paths)
 	if err != nil {
@@ -435,6 +359,9 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	rec, ok := st.Get(hex.EncodeToString(c[:]))
 	if !ok {
 		return nil, -4, "createpstbsweep: record is not in this wallet (missing signed base)"
+	}
+	if entry.Value != rec.Funding {
+		return nil, -8, "funding amount mismatch"
 	}
 	if rec.FirstTxid != txidToRPC(coins[0].prev) || rec.FirstVout != coins[0].vout {
 		return nil, -8, fmt.Sprintf("createpstbsweep: input 0 must be the record's first coin %s:%d", rec.FirstTxid, rec.FirstVout)
@@ -475,16 +402,22 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if !bytes.Equal(tx.SerializeForHash(), base) {
 		return nil, -8, "signed transaction mismatch: cannot change inputs, outputs or fee"
 	}
+	delay := consensus.PSTBDelay(net)
+	prev, err := decodeRPCPrevHashHex(ref.Txid)
+	if err != nil {
+		return nil, -8, err.Error()
+	}
+	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: prev, PrevIdx: *ref.Vout, Sequence: uint32(delay)})
 	flags := consensus.ScriptVerifyPSTB | consensus.ScriptVerifyP2MR | consensus.ScriptVerifyWitness
 	if err := consensus.CheckTransactionFlags(tx, true, flags); err != nil {
 		return nil, -8, err.Error()
 	}
-	recoveryCost, err := checkRecovery(tx, len(pb))
+	recoveryCost, err := checkRecovery(tx)
 	if err != nil {
 		return nil, -8, err.Error()
 	}
 	height := paths.Utxo.TipHeight() + 1
-	first := pstbFirstQualifying(net, int64(proof.Height))
+	first := consensus.PSTBFundingMaturity(net, entry.Height, entry.Coinbase)
 	if height < first {
 		if !opts.Offline {
 			return nil, -8, fmt.Sprintf("record immature until height %d", first)
@@ -495,44 +428,31 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if err := consensus.CheckTxInputsAtHeight(tx, view, height, net); err != nil {
 		return nil, -8, err.Error()
 	}
-	if tx.LockTime != 0 {
-		mtp, err := tipMedianTimePast(j)
-		if err != nil || !consensus.IsFinalTx(tx, height, mtp) {
-			return nil, -8, "non-final sweep"
-		}
-	}
-	spent := make([]pstb.SpentOutput, len(coins))
-	for i, cn := range coins {
-		spent[i] = pstb.SpentOutput{Value: cn.entry.Value, PkScript: cn.entry.PkScript}
-	}
-	prefix := pstb.BuildPrefix(pq, proof)
-	// Check canonical framing before requesting a signature or advancing any counter.
-	frame := make([]byte, len(prefix)+shrincs.StatelessSignatureSize)
-	copy(frame, prefix)
-	frame[len(prefix)] = shrincs.StatelessIndicator
-	framed, err := pstb.ParseWitness(frame)
-	if err != nil || !bytes.Equal(framed.Prefix, prefix) || !bytes.Equal(pb, pstb.EncodeProof(proof)) {
-		return nil, -8, "invalid or non-canonical witness proof"
-	}
-	genesis := consensus.GenesisWire(net)
-	birth := coins[0].entry.Height
-	if birth <= 0 || birth != rec.Birth || birth >= int64(proof.Height) {
-		return nil, -8, "invalid anchor birth"
-	}
-	keys := make([][]byte, len(coins))
-	for i, cn := range coins {
-		keys[i] = cn.pubkey
-	}
+	spent := append(legacySpent(coins), pstb.SpentOutput{Value: entry.Value, PkScript: entry.PkScript, Height: entry.Height})
+	n := len(coins)
+	frame := make([]byte, shrincs.StatelessSignatureSize)
+	frame[0] = shrincs.StatelessIndicator
+	tx.Vin[n].Witness = [][]byte{pq[:], frame, pstb.Body(c, delay), {pstb.Control}}
 	root, err := pstb.MigrationRoot(pq)
 	if err != nil || rec.MigrationRoot != hex.EncodeToString(root[:]) {
-		return nil, -4, "invalid migration root"
+		return nil, -4, "invalid migration key"
 	}
-	m := pstb.AuthorizationMessage(genesis, root, pstb.Outpoint(coins[0].prev, coins[0].vout), uint32(birth), keys)
-	last := tx.Vout[len(tx.Vout)-1]
-	if last.Value != 0 || !bytes.Equal(last.PkScript, pstb.AuthorizationScript(m)) || rec.M != hex.EncodeToString(m[:]) || pstb.Record(m, pstb.SignedID(tx)) != c || rec.C != hex.EncodeToString(c[:]) {
-		return nil, -8, "invalid signed record or key set"
+	genesis := consensus.GenesisWire(net)
+	ctx := pstb.Context{Genesis: genesis, Height: height, ActivationHeight: consensus.PSTBActivationHeight(net), Delay: delay}
+	digest, err := pstb.ReleaseDigest(ctx, tx, spent)
+	if err != nil {
+		return nil, -8, err.Error()
 	}
-	digest := pstb.PaymentDigest(genesis, tx, spent, prefix)
+	// Recheck persisted signatures before consuming a signer position.
+	unsigned := *tx
+	unsigned.Vin = append([]wire.TxIn(nil), tx.Vin[:n]...)
+	ders := make([]string, n)
+	for i, in := range unsigned.Vin {
+		ders[i] = hex.EncodeToString(in.Script[1:in.Script[0]])
+	}
+	if _, _, err = legacySigningPlan(&unsigned, coins, ders); err != nil || !bytes.Equal(unsigned.SerializeForHash(), base) {
+		return nil, -8, "invalid stored signatures"
+	}
 	if req.Prepare {
 		if req.Payment != "" {
 			return nil, -8, "unexpected signature during preparation"
@@ -541,7 +461,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		if err != nil {
 			return nil, -8, err.Error()
 		}
-		return map[string]any{"complete": false, "signed_base": rec.Base, "prevouts": prev, "genesis_wire": hex.EncodeToString(genesis[:]), "prefix": hex.EncodeToString(prefix), "payment_digest": hex.EncodeToString(digest[:]), "stateless_cost": recoveryCost, "matures_at": first}, 0, ""
+		return map[string]any{"complete": false, "signed_base": rec.Base, "prevouts": prev, "genesis_wire": hex.EncodeToString(genesis[:]), "funding": ref, "funding_koinu": entry.Value, "funding_script": hex.EncodeToString(entry.PkScript), "complete_base": hex.EncodeToString(tx.SerializeForHash()), "payment_digest": hex.EncodeToString(digest[:]), "stateless_cost": recoveryCost, "matures_at": first}, 0, ""
 	}
 	var sig []byte
 	if req.Payment != "" {
@@ -569,11 +489,8 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if !shrincs.Verify(pq[:], sig, digest) {
 		return nil, -4, "createpstbsweep: SHRINCS signature does not verify"
 	}
-	tx.Vin[0].Witness = [][]byte{append(append([]byte(nil), prefix...), sig...)}
-	if len(tx.Vin[0].Witness[0]) > pstb.MaxItemSize {
-		return nil, -8, fmt.Sprintf("createpstbsweep: PSTB item is %d bytes (max %d)", len(tx.Vin[0].Witness[0]), pstb.MaxItemSize)
-	}
-	env := consensus.PSTBEnv{Height: height, Journal: j}
+	tx.Vin[n].Witness[1] = sig
+	env := consensus.PSTBEnv{Height: height}
 	if err := consensus.VerifyScriptFlagsEnv(tx, view, flags, net, &env); err != nil {
 		return nil, -8, "sweep verification: " + err.Error()
 	}
@@ -587,12 +504,12 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	}
 	return map[string]interface{}{
 		"complete": true, "stateless_cost": recoveryCost, "matures_at": first, "hex": hex.EncodeToString(rawTx),
-		"txid":      txidToRPC(tx.TxHash()),
-		"record":    rec.C,
-		"signature": mode,
-		"cost":      q + rest,
-		"item_size": len(tx.Vin[0].Witness[0]),
-		"vsize":     consensus.TxPolicySize(tx),
+		"txid":           txidToRPC(tx.TxHash()),
+		"record":         rec.C,
+		"signature":      mode,
+		"cost":           q + rest,
+		"signature_size": len(sig),
+		"vsize":          consensus.TxPolicySize(tx),
 	}, 0, ""
 }
 
@@ -604,7 +521,7 @@ func execListPSTBRecords(paths *DataPaths) (interface{}, int, string) {
 	out := []interface{}{}
 	for _, r := range st.All() {
 		out = append(out, map[string]interface{}{
-			"record": r.C, "migration_root": r.MigrationRoot,
+			"record": r.C, "funding_koinu": r.Funding, "migration_root": r.MigrationRoot,
 			"first_input": map[string]interface{}{"txid": r.FirstTxid, "vout": r.FirstVout},
 			"birth":       r.Birth, "keys": r.Keys, "label": r.Label,
 		})
@@ -624,10 +541,10 @@ func execGetPSTBInfo(chainName string, j HeaderJournal) (interface{}, int, strin
 		}
 	}
 	res := map[string]interface{}{
-		"active_next_block": consensus.PSTBActive(tip+1, net),
-		"delay":             consensus.PSTBDelay(net),
-		"node_pstb":         chain.PSTBRelayEnabled(net),
-		"service_bit":       25,
+		"version": 2, "leaf_version": "d6", "active_next_block": consensus.PSTBActive(tip+1, net),
+		"delay":       consensus.PSTBDelay(net),
+		"node_pstb":   chain.PSTBRelayEnabled(net),
+		"service_bit": 25,
 		"costs": map[string]interface{}{
 			"shrincs_stateful":  p2mr.CostSHRINCSStateful,
 			"shrincs_stateless": p2mr.CostSHRINCSStateless,

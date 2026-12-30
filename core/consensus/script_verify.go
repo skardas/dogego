@@ -107,7 +107,7 @@ func VerifyScriptFlagsEnv(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags
 
 // VerifyScriptAtHeight applies ScriptFlagsForChain then VerifyScriptFlags.
 func VerifyScriptAtHeight(tx *wire.Tx, view PrevOutView, spendHeight int64, net chain.Network, journal HeaderChain) error {
-	return VerifyScriptFlagsNet(tx, view, ScriptFlagsForChain(spendHeight, net, journal), net)
+	return VerifyScriptFlagsEnv(tx, view, ScriptFlagsForChain(spendHeight, net, journal), net, &PSTBEnv{Height: spendHeight})
 }
 
 func verifyInput(tx *wire.Tx, idx int, pkScript []byte, flags ScriptVerifyFlags) error {

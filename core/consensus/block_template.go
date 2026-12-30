@@ -8,9 +8,9 @@ package consensus
 import (
 	"dogego/chain"
 	"dogego/consensus/p2mr"
+	"dogego/consensus/pstb"
 	"dogego/wire"
 	"encoding/hex"
-	"errors"
 	"slices"
 
 	"dogego/mempool"
@@ -66,8 +66,7 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 type TemplateTarget struct {
 	Height int64
 	Net    chain.Network
-	// Journal is the header chain the block extends; it supplies PSTB
-	// anchor roots. Without it, PSTB sweeps are left out once PSTB is active.
+	// Journal is retained for callers building a template.
 	Journal HeaderChain
 }
 
@@ -126,14 +125,11 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 			return false
 		}
 		if sweep {
-			if t.Journal == nil || isNilIface(t.Journal) {
-				return false
-			}
 			w, err := newWitnessTxContext(tx, spent, t.Net)
 			if err != nil {
 				return false
 			}
-			w.pstbEnv = &PSTBEnv{Height: t.Height, Journal: t.Journal}
+			w.pstbEnv = &PSTBEnv{Height: t.Height}
 			if err := verifyPSTBSweep(tx, w); err != nil {
 				return false
 			}
@@ -146,13 +142,16 @@ func templateVerificationCost(tx *wire.Tx, spent []PrevOut, target *TemplateTarg
 	if target != nil {
 		return TxVerificationCost(tx, spent, consensusWitnessFlags(target.Height, target.Net))
 	}
-	// Without a height, price recognizable sweeps conservatively. Only
-	// opaque reservations may use the pre-activation interpretation.
-	cost, err := TxVerificationCost(tx, spent, ScriptVerifyP2MR|ScriptVerifyPSTB)
-	if err != nil && !errors.Is(err, ErrVerificationBudget) && HasPMKBReservation(tx, spent) {
-		return TxVerificationCost(tx, spent, ScriptVerifyP2MR)
+	// Without a target, price a native commitment spend under PSTB.
+	// Ordinary transactions still use the P2MR-only interpretation.
+	flags := ScriptVerifyP2MR
+	for i, p := range spent {
+		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok && i < len(tx.Vin) && pstb.IsLeaf(tx.Vin[i].Witness) {
+			flags |= ScriptVerifyPSTB
+			break
+		}
 	}
-	return cost, err
+	return TxVerificationCost(tx, spent, flags)
 }
 
 func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight int, target *TemplateTarget) (BlockTemplateSelection, error) {

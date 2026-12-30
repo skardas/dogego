@@ -50,8 +50,8 @@ func TestPSTBScheduledSweepRival(t *testing.T) {
 	toHeight(t, n, 130, fx.miner.Address)
 	carrier := publishRecord(t, n, 2, fx.miner, c1["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{carrier}, BlockOptions{})
-	proof := getProof(t, n, TxIDHex(carrier))
-	owner := mustSweep(t, n, a, map[string]any{fx.destAddr: 59.9}, keys, proof["proof"].(string), nil)
+	anchor := getAnchor(t, n, TxIDHex(carrier), c1)
+	owner := mustSweep(t, n, a, map[string]any{fx.destAddr: 59.9}, keys, anchor["anchor"], nil)
 	raw, id := owner["hex"].(string), owner["txid"].(string)
 	var job map[string]any
 	n.Call(&job, "schedulepstbsweeps", []string{raw})
@@ -61,7 +61,7 @@ func TestPSTBScheduledSweepRival(t *testing.T) {
 	if err := n.RPC.Call(nil, "schedulepstbsweeps", []string{raw}); err == nil || !strings.Contains(err.Error(), "overlapping") {
 		t.Fatalf("duplicate schedule: %v", err)
 	}
-	toHeight(t, n, 139, fx.miner.Address)
+	toHeight(t, n, 139, fx.destAddr)
 	n.Restart()
 	waitScheduleInputs(t, f, n, fx)
 	waitSchedule(t, f, n, "waiting for maturity")
@@ -94,8 +94,8 @@ func TestPSTBScheduledSweepRival(t *testing.T) {
 		t.Fatal("expected owner sweep and C2 in block 141")
 	}
 	waitSchedule(t, f, n, "confirmed")
-	p2 := getProof(t, peer, rival)
-	if p2["matures_at"] != float64(151) {
+	p2 := getAnchor(t, peer, rival, c2)
+	if p2["csv_height"] != float64(151) {
 		t.Fatal(p2)
 	}
 	toHeight(t, peer, 150, fx.destAddr)
@@ -106,7 +106,7 @@ func TestPSTBScheduledSweepRival(t *testing.T) {
 	if out := getTxOut(t, n, id, 0, false); out == nil || out.Value != 59.9 {
 		t.Fatalf("owner output %v", out)
 	}
-	_, err := createSweep(t, peer, a, map[string]any{rivalDest: 59.8}, keys, p2["proof"].(string), nil)
+	_, err := createSweep(t, peer, a, map[string]any{rivalDest: 59.8}, keys, p2["anchor"], nil)
 	if err == nil || !strings.Contains(err.Error(), "not an unspent confirmed coin") {
 		t.Fatalf("C2 at maturity: %v", err)
 	}
@@ -127,8 +127,8 @@ func TestPSTBScheduledGroup(t *testing.T) {
 		rec := createRecord(t, n, inputs, keys, newP2MRAddr(t, n, "B", false), map[string]any{fx.destAddr: []float64{59.9, 9.9}[i]})
 		carrier := publishRecord(t, n, int64(2+i), fx.miner, rec["scriptPubKey"].(string))
 		mineOK(t, n, []*wire.Tx{carrier}, BlockOptions{})
-		p := getProof(t, n, TxIDHex(carrier))
-		sweep := mustSweep(t, n, inputs, map[string]any{fx.destAddr: []float64{59.9, 9.9}[i]}, keys, p["proof"].(string), nil)
+		p := getAnchor(t, n, TxIDHex(carrier), rec)
+		sweep := mustSweep(t, n, inputs, map[string]any{fx.destAddr: []float64{59.9, 9.9}[i]}, keys, p["anchor"], nil)
 		raws = append(raws, sweep["hex"].(string))
 		ids = append(ids, sweep["txid"].(string))
 	}
@@ -176,9 +176,9 @@ func TestPSTBScheduledGroup(t *testing.T) {
 	}
 }
 
-// A proof from a discarded block must not release the signed transaction
+// An anchor from a discarded block must not release the signed transaction
 // even after the original maturity height is reached on the new branch.
-func TestPSTBScheduledStaleProof(t *testing.T) {
+func TestPSTBScheduledStaleAnchor(t *testing.T) {
 	f := New(t)
 	n := pstbNode(f)
 	n.Opts.Wallet = true
@@ -188,8 +188,8 @@ func TestPSTBScheduledStaleProof(t *testing.T) {
 	toHeight(t, n, 130, fx.miner.Address)
 	carrier := publishRecord(t, n, 2, fx.miner, rec["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{carrier}, BlockOptions{})
-	p := getProof(t, n, TxIDHex(carrier))
-	sw := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, p["proof"].(string), nil)
+	p := getAnchor(t, n, TxIDHex(carrier), rec)
+	sw := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, p["anchor"], nil)
 	raw := sw["hex"].(string)
 	bad := decodeTx(t, raw)
 	bad.Vout[0].Value--
@@ -204,7 +204,7 @@ func TestPSTBScheduledStaleProof(t *testing.T) {
 	}
 	waitSchedule(t, f, n, "blocked:")
 	if inMempool(t, n, sw["txid"].(string)) {
-		t.Fatal("stale proof relayed")
+		t.Fatal("stale anchor relayed")
 	}
 	if getTxOut(t, n, TxIDHex(fx.fund), 0, false) == nil {
 		t.Fatal("funding coin missing")

@@ -11,6 +11,7 @@ import (
 	"dogego/applog"
 	"dogego/chain"
 	"dogego/consensus"
+	"dogego/consensus/pstb"
 	"dogego/mempool"
 	"dogego/wire"
 )
@@ -37,22 +38,7 @@ type pstbWallet struct {
 
 var localSweeps = &pstbWallet{pending: map[string]struct{}{}}
 
-// isSweepShape reports a PSTB witness on input zero and no other witness.
-func isSweepShape(tx *wire.Tx) bool {
-	if tx == nil || len(tx.Vin) == 0 || len(tx.Vin[0].Witness) != 1 {
-		return false
-	}
-	item := tx.Vin[0].Witness[0]
-	if len(item) < 4 || string(item[:4]) != consensus.PMKBPrefix {
-		return false
-	}
-	for i := 1; i < len(tx.Vin); i++ {
-		if len(tx.Vin[i].Witness) != 0 {
-			return false
-		}
-	}
-	return true
-}
+func isSweepShape(tx *wire.Tx) bool { return pstb.CheckFrame(tx) == nil }
 
 // NoteLocalTx records a locally submitted transaction when it is a sweep.
 func (w *pstbWallet) NoteLocalTx(raw []byte) {

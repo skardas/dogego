@@ -105,11 +105,11 @@ var (
 	ErrSuperfluousWitness = errors.New("superfluous-witness")
 )
 
-// PSTB reservation framing (DIP-P2MR "P2PKH witness reservation").
+// PMKB reservation framing (DIP-P2MR "P2PKH witness reservation").
 const (
-	PMKBPrefix       = pstb.WitnessPrefix
+	PMKBPrefix       = "PMKB"
 	PMKBMinItemSize  = 4
-	PMKBMaxItemSize  = pstb.MaxItemSize
+	PMKBMaxItemSize  = 8192
 	p2pkhScriptBytes = 25
 )
 
@@ -172,7 +172,7 @@ func HasPMKBReservation(tx *wire.Tx, spent []PrevOut) bool {
 // CheckWitnessContainer applies the transaction-level witness rules that do
 // not need signatures. Before activation any witness is invalid. From
 // activation, a transaction spending only exact P2PKH outputs may carry a
-// witness only in the reserved PSTB framing; witnesses on other non-witness
+// witness only in the reserved PMKB framing; witnesses on other non-witness
 // inputs are rejected per input during script verification.
 func CheckWitnessContainer(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) error {
 	if flags&ScriptVerifyPSTB != 0 && !IsCoinbaseTx(tx) {
@@ -252,6 +252,14 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 		if !scriptCastToBool(prog) {
 			return fmt.Errorf("script-verify: witness program evaluates false")
 		}
+		if flags&ScriptVerifyPSTB != 0 && ver == p2mr.WitnessVersion && pstb.IsLeaf(in.Witness) {
+			if ok, err := checkPSTBInputs(tx, w.spent); err != nil {
+				return err
+			} else if !ok {
+				return pstb.ErrAnchor
+			}
+			return verifyPSTBSweep(tx, w)
+		}
 		return verifyWitnessProgram(tx, idx, ver, prog, w)
 	}
 	if isP2SHScript(pk) {
@@ -282,20 +290,11 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 			}
 		}
 	}
-	// Non-witness input: an empty witness, or the PSTB item on input zero of a
+	// Non-witness input: an empty witness, or the PMKB item on input zero of a
 	// P2PKH-only transaction (framing checked by CheckWitnessContainer). The
 	// legacy checker sees an empty witness view for that input.
 	if len(in.Witness) != 0 && !(w.p2pkhOnly && idx == 0) {
 		return ErrUnexpectedWitness
-	}
-	if flags&ScriptVerifyPSTB != 0 && w.p2pkhOnly {
-		// DIP-PSTB sweep: input zero carries the proof, record and
-		// SHRINCS checks; every input still passes the legacy P2PKH check.
-		if idx == 0 {
-			if err := verifyPSTBSweep(tx, w); err != nil {
-				return err
-			}
-		}
 	}
 	return verifyInput(tx, idx, pk, flags)
 }
@@ -336,15 +335,20 @@ func resolveSpent(tx *wire.Tx, view PrevOutView) ([]PrevOut, error) {
 }
 
 // TxVerificationCost prices the signatures of tx under the shared budget and
-// applies the input and transaction limits. Only native P2MR inputs are
-// charged by this deployment. Errors are consensus failures.
+// applies the input and transaction limits. Native P2MR spends and any active
+// PSTB sweep share the block budget. Errors are consensus failures.
 func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (int64, error) {
 	if flags&ScriptVerifyP2MR == 0 || IsCoinbaseTx(tx) {
 		return 0, nil
 	}
-	if flags&ScriptVerifyPSTB != 0 && allSpentP2PKH(spent) && tx.HasWitness() {
-		// DIP-PSTB sweep: Q on input zero plus legacy hashing.
-		return pstbSweepCost(tx)
+	if flags&ScriptVerifyPSTB != 0 {
+		ok, err := checkPSTBInputs(tx, spent)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			return pstbSweepCost(tx)
+		}
 	}
 	var total int64
 	for i := range tx.Vin {
@@ -563,7 +567,7 @@ var ErrNonStandardWitness = fmt.Errorf("%w: bad-witness-nonstandard", ErrNonStan
 //     (non-reserved) leaf version;
 //   - spending witness versions 1 and 3..16, or P2SH-wrapped programs, is
 //     nonstandard;
-//   - the reserved PSTB item is nonstandard unless pol allows it (PSTB);
+//   - the reserved PMKB item is nonstandard unless explicitly allowed;
 //   - any other witness is nonstandard.
 func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error {
 	if tx == nil || IsCoinbaseTx(tx) || view == nil {
@@ -599,6 +603,11 @@ func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error 
 		}
 		var root [32]byte
 		copy(root[:], prog)
+		if pol.AllowPSTB && pstb.IsLeaf(tx.Vin[i].Witness) {
+			if ok, err := checkPSTBInputs(tx, spent); err == nil && ok {
+				continue
+			}
+		}
 		if !p2mr.IsStandardSpend(tx.Vin[i].Witness, root) {
 			return fmt.Errorf("%w: input %d p2mr annex or reserved leaf", ErrNonStandardWitness, i)
 		}

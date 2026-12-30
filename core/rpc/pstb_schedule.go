@@ -74,19 +74,31 @@ func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network
 	return nil
 }
 
-// Validate against the current UTXOs and the embedded inclusion proof.
+func (s *sweepScheduler) maturity(g *pstbrecords.Group, paths *DataPaths) int64 {
+	var first int64
+	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
+	for _, tx := range g.Sweeps {
+		in := tx.Vin[len(tx.Vin)-1]
+		if e, ok := view.Lookup(in.PrevHash, in.PrevIdx); ok {
+			first = max(first, consensus.PSTBFundingMaturity(s.net, e.Height, e.Coinbase))
+		}
+	}
+	return first
+}
+
+// Validate all pending inputs against the current UTXOs before any broadcast.
 // At registration only, simulate the first eligible height without relaying.
-func (s *sweepScheduler) verify(g *pstbrecords.Group, i int, paths *DataPaths, j HeaderJournal, height int64) error {
+func (s *sweepScheduler) verify(g *pstbrecords.Group, i int, paths *DataPaths, height int64) error {
 	tx := g.Sweeps[i]
 	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
 	if !consensus.IsPSTBSweep(tx, view) {
-		return errors.New("missing or non-P2PKH sweep inputs")
+		return errors.New("missing or invalid PSTB inputs")
 	}
 	flags := consensus.ScriptVerifyPSTB | consensus.ScriptVerifyP2MR | consensus.ScriptVerifyWitness
 	if err := consensus.CheckTxInputsAtHeight(tx, view, height, s.net); err != nil {
 		return err
 	}
-	return consensus.VerifyScriptFlagsEnv(tx, view, flags, s.net, &consensus.PSTBEnv{Height: height, Journal: j})
+	return consensus.VerifyScriptFlagsEnv(tx, view, flags, s.net, &consensus.PSTBEnv{Height: height})
 }
 
 func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j HeaderJournal, pool *mempool.Pool, blocks *store.RawBlockStore, ix *store.TxIndex, relay func([]byte) error, tip string) string {
@@ -94,7 +106,10 @@ func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j Heade
 	if err != nil || h != paths.Utxo.TipHeight() {
 		return "waiting for chain sync"
 	}
-	if h+1 < pstbFirstQualifying(s.net, g.LatestRecord) {
+	if !consensus.PSTBActive(h, s.net) {
+		return "blocked: PSTB inactive"
+	}
+	if h+1 < s.maturity(g, paths) {
 		return "waiting for maturity"
 	}
 	var pending []int
@@ -102,7 +117,7 @@ func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j Heade
 		if txConfirmed(ix, id) {
 			continue
 		}
-		if err := s.verify(g, i, paths, j, h+1); err != nil {
+		if err := s.verify(g, i, paths, h+1); err != nil {
 			return "blocked: " + err.Error()
 		}
 		if !pool.ContainsTxID(id) {
@@ -140,7 +155,7 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 		if state == "" {
 			state = "queued"
 		}
-		return map[string]any{"id": id, "txids": g.TxIDs, "first_height": pstbFirstQualifying(s.net, g.LatestRecord), "status": state}
+		return map[string]any{"id": id, "txids": g.TxIDs, "first_height": s.maturity(g, paths), "status": state}
 	}
 	if method == "listpstbschedules" {
 		if len(params) != 0 {
@@ -176,9 +191,9 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 		if err := next.Add(g); err != nil {
 			return nil, -8, err.Error()
 		}
-		height := max(paths.Utxo.TipHeight()+1, pstbFirstQualifying(s.net, g.LatestRecord))
+		height := max(paths.Utxo.TipHeight()+1, s.maturity(g, paths))
 		for i := range g.Sweeps {
-			if err := s.verify(g, i, paths, j, height); err != nil {
+			if err := s.verify(g, i, paths, height); err != nil {
 				return nil, -8, fmt.Sprintf("sweep %d: %v", i, err)
 			}
 		}

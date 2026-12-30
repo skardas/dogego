@@ -139,7 +139,7 @@ func checkMempoolTx(tx *wire.Tx, adm MempoolAdmission, verifyScript bool) error 
 			spendHeight = tip + 1
 		}
 	}
-	return VerifyScriptFlagsEnv(tx, adm.View, ScriptFlagsForMempool(spendHeight, adm.Net, adm.Journal), adm.Net, &PSTBEnv{Height: spendHeight, Journal: adm.Journal})
+	return VerifyScriptFlagsEnv(tx, adm.View, ScriptFlagsForMempool(spendHeight, adm.Net, adm.Journal), adm.Net, &PSTBEnv{Height: spendHeight})
 }
 
 // CheckFinal rejects transactions not final for the next block (Core CheckFinalTx / non-final).

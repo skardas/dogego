@@ -3,15 +3,16 @@ package pstb
 
 import (
 	"bytes"
-	"crypto/sha256"
+
 	_ "embed"
 	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
 
-	"dogego/chain"
-	"dogego/pqcrypto/shrincs"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+
 	"dogego/wire"
 )
 
@@ -40,104 +41,97 @@ func TestDIPVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, priv, err := shrincs.GenerateKey(bytes.Repeat([]byte{9}, 48))
+	// Generated with dips/tests/test_pstb.py and the independent SHRINCS reference.
+	ctx := Context{Genesis: [32]byte(v["G"]), Height: 1540, ActivationHeight: 50, Delay: 1440}
+	old := *tx
+	old.Vin = old.Vin[:2]
+	check("T0", old.SerializeForHash())
+	keys, err := LegacyKeys(&old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("P", pub[:])
-	root, err := MigrationRoot(pub)
-	if err != nil {
-		t.Fatal(err)
+	spent := []SpentOutput{{3, 5000000000, v["PK0"]}, {4, 5000000000, v["PK1"]}, {100, 100000000, RecordScript([32]byte(v["C"]), 1440)}}
+	check("ROOT", spent[2].PkScript[2:])
+	for i, pk := range keys {
+		key, err := secp256k1.ParsePubKey(pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := tx.Vin[i].Script
+		sig, err := ecdsa.ParseDERSignature(sc[1:sc[0]])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range []*wire.Tx{&old, tx} {
+			h, err := wire.CalcSignatureHashLegacy(spent[i].PkScript, LegacyHash, candidate, i)
+			if err != nil || !sig.Verify(h[:], key) {
+				t.Fatalf("input %d ECDSA mismatch: %v", i, err)
+			}
+		}
 	}
-	check("R", root[:])
-	genesis := [32]byte{1}
-	script := tx.Vin[0].Script
-	pk := script[len(script)-33:]
-	keys, list := KeyList([][]byte{pk, pk})
-	check("K", list)
-	m := AuthorizationMessage(genesis, root, Outpoint(tx.Vin[0].PrevHash, 0), 5, keys)
-	check("M", m[:])
-	x := SignedID(tx)
+	x, y := SignedID(&old), SignedID(tx)
 	check("X", x[:])
-	c := Record(m, x)
-	check("C", c[:])
-	if len(RecordScript(c)) != 38 || !bytes.Equal(RecordScript(c)[2:6], []byte("PSTB")) {
-		t.Fatal("record tag")
-	}
-	proof := Proof{Height: 100, Position: 1, Carrier: v["CAR"]}
-	for i := 0; i < 12; i++ {
-		proof.Branch = append(proof.Branch, sha256.Sum256([]byte{byte(i)}))
-	}
-	mr := AnchorRoot(proof)
-	check("MR", mr[:])
-	prefix := BuildPrefix(pub, proof)
-	if string(prefix[:4]) != "PMKB" {
-		t.Fatal("P2MR reservation")
-	}
-	spent := []SpentOutput{{Value: 100000000, PkScript: chain.P2PKHScriptFromPubKeyHash([20]byte(chain.Hash160(pk)))}}
-	d := PaymentDigest(genesis, tx, spent, prefix)
-	check("D", d[:])
-	sig, err := priv.SignStateless(d, nil)
+	check("Y", y[:])
+	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], Body([32]byte(v["C"]), 1440), {Control}}
+	d, err := ReleaseDigest(ctx, tx, spent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx.Vin[0].Witness = [][]byte{append(prefix, sig...)}
-	ctx := Context{Genesis: genesis, Height: 1540, ActivationHeight: 50, Delay: DelayMainnet, MerkleRootAt: func(h int64) ([32]byte, bool) { return mr, h == 100 }}
-	verify := func(want error) {
+	check("D", d[:])
+	check("M", tx.Vout[1].PkScript[2:])
+	if err := VerifySweep(ctx, tx, spent); err != nil {
+		t.Fatal(err)
+	}
+	reject := func(name string) {
 		t.Helper()
-		_, err := VerifySweep(ctx, tx, spent, keys, 5)
-		if !errors.Is(err, want) {
-			t.Fatalf("got %v, want %v", err, want)
+		if VerifySweep(ctx, tx, spent) == nil {
+			t.Fatalf("accepted %s", name)
 		}
 	}
-	verify(nil)
 	ctx.Height--
-	verify(ErrImmature)
+	reject("early")
 	ctx.Height++
-	ctx.Genesis[1]++
-	verify(ErrRecord)
-	ctx.Genesis[1]--
-	spent[0].Value--
-	verify(ErrPaymentSig)
-	spent[0].Value++
-	tx.Vout[1].Value++
-	verify(ErrRecord)
-	tx.Vout[1].Value--
-	tx.Vout[1].PkScript[2] ^= 1
-	verify(ErrRecord)
-	tx.Vout[1].PkScript[2] ^= 1
+	spent[2].Height++
+	reject("reorg")
+	spent[2].Height--
+	ctx.ActivationHeight = 101
+	reject("before activation")
+	ctx.ActivationHeight = 50
+	spent[0].Height = 0
+	reject("unknown birth")
+	spent[0].Height = 3
+	spent[1].Height++
+	reject("changed birth")
+	spent[1].Height--
+	spent[2].Value++
+	reject("changed funding amount")
+	spent[2].Value--
+	tx.Vin[2].PrevIdx++
+	reject("release for another outpoint")
+	tx.Vin[2].PrevIdx--
 	tx.Vout[0].Value--
-	verify(ErrRecord)
+	reject("changed payment")
 	tx.Vout[0].Value++
-	tx.Vin[0].Script[3] ^= 1
-	verify(ErrRecord)
-	tx.Vin[0].Script[3] ^= 1
-	tx.Vin[0].Witness[0][0] = 'X'
-	verify(ErrWitness)
-	tx.Vin[0].Witness[0][0] = 'P'
-	tx.Vin[0].Witness[0] = append(tx.Vin[0].Witness[0], 0)
-	verify(ErrWitness)
-}
-
-func FuzzParseWitness(f *testing.F) {
-	f.Add([]byte("PMKB"))
-	f.Add([]byte("PSTB"))
-	f.Fuzz(func(t *testing.T, b []byte) {
-		w, err := ParseWitness(b)
-		if err == nil && !bytes.Equal(BuildPrefix(w.PQKey, w.Proof), w.Prefix) {
-			t.Fatal("noncanonical prefix")
-		}
-	})
+	tx.Vin[0], tx.Vin[1] = tx.Vin[1], tx.Vin[0]
+	reject("changed order")
+	tx.Vin[0], tx.Vin[1] = tx.Vin[1], tx.Vin[0]
+	for _, seq := range []uint32{0, 1439, 1441, 1440 | 1<<22, 1440 | 1<<31} {
+		tx.Vin[2].Sequence = seq
+		reject("sequence")
+	}
+	tx.Vin[2].Sequence = 1440
+	tx.Vin[2].Witness[1][10] ^= 1
+	reject("modified signature")
 }
 
 func TestLegacyKeyFraming(t *testing.T) {
 	// Structurally valid DER for (1,1). The script interpreter verifies ECDSA.
-	s := append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, 1, 33, 2}, make([]byte, 32)...)
+	s := append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, LegacyHash, 33, 2}, make([]byte, 32)...)
 	tx := &wire.Tx{Vin: []wire.TxIn{{Script: s}, {Script: s}}}
 	if k, err := LegacyKeys(tx); err != nil || len(k) != 2 || !bytes.Equal(k[1], s[11:]) {
 		t.Fatal(k, err)
 	}
-	for _, flag := range []byte{0, 2, 3, 0x81, 0x41} {
+	for _, flag := range []byte{0, 2, 3, 1, 0x41} {
 		b := bytes.Clone(s)
 		b[9] = flag
 		tx.Vin[1].Script = b

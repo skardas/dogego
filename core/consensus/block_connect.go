@@ -244,8 +244,7 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 
 	var pstbEnv *PSTBEnv
 	if flags&ScriptVerifyPSTB != 0 {
-		h80 := hdr.EncodeWire80()
-		pstbEnv = NewBlockPSTBEnv(height, journal, h80[:])
+		pstbEnv = &PSTBEnv{Height: height}
 	}
 
 	sameBlock := make(map[[32]byte]struct{})
@@ -307,7 +306,6 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
 		if scriptChecks {
-			pstbEnv.Resolve(tx)
 			if scripts != nil {
 				// Snapshot prevout scripts before addTx. Workers never read the live view.
 				if err := scripts.enqueueTx(i, tx, view, flags, net, pstbEnv); err != nil {
@@ -329,9 +327,6 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 		if err := scripts.wait(); err != nil {
 			return err
 		}
-	}
-	if err := pstbEnv.Confirm(); err != nil {
-		return err
 	}
 	if nTx == 0 {
 		return fmt.Errorf("bad-blk-length")

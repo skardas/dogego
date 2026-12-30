@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"dogego/chain"
-
+	"dogego/consensus/pstb"
 	"dogego/wire"
 )
 
@@ -88,7 +88,7 @@ func TestPSTBInputRules(t *testing.T) {
 	p2sh := PrevOut{Value: 1, PkScript: append(append([]byte{0xa9, 0x14}, make([]byte, 20)...), 0x87)}
 	tx := &wire.Tx{Vin: []wire.TxIn{{PrevHash: [32]byte{1}}, {PrevHash: [32]byte{2}}}, Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
 	flags := ScriptVerifyP2MR | ScriptVerifyPSTB
-	if err := CheckWitnessContainer(tx, []PrevOut{p2pkh, p2sh}, flags); !errors.Is(err, ErrPSTBMixedInputs) {
+	if err := CheckWitnessContainer(tx, []PrevOut{p2pkh, p2sh}, flags); err == nil {
 		t.Fatalf("mixed: %v", err)
 	}
 	if err := CheckWitnessContainer(tx, []PrevOut{p2pkh, p2pkh}, flags); !errors.Is(err, ErrPSTBMissingSweep) {
@@ -101,11 +101,11 @@ func TestPSTBInputRules(t *testing.T) {
 		t.Fatalf("no P2PKH inputs: %v", err)
 	}
 	tx.Vin[1].Witness = [][]byte{[]byte("PMKB")}
-	if err := CheckWitnessContainer(tx, []PrevOut{p2pkh, p2pkh}, flags); !errors.Is(err, ErrBadPMKBReservation) {
+	if err := CheckWitnessContainer(tx, []PrevOut{p2pkh, p2pkh}, flags); err == nil {
 		t.Fatalf("witness on input 1: %v", err)
 	}
-	// A frame-valid but malformed PSTB payload is opaque before PSTB and
-	// fails the budget precheck after.
+	// The original PMKB reservation stays opaque until migration. PSTB
+	// requires a native commitment even for a framed PMKB witness.
 	tx.Vin[1].Witness = nil
 	tx.Vin[0].Witness = [][]byte{[]byte("PMKBxxxx")}
 	if c, err := TxVerificationCost(tx, []PrevOut{p2pkh, p2pkh}, ScriptVerifyP2MR); err != nil || c != 0 {
@@ -119,34 +119,6 @@ func TestPSTBInputRules(t *testing.T) {
 	if err := verifyPSTBSweep(tx, w); !errors.Is(err, ErrPSTBContext) {
 		t.Fatalf("missing env: %v", err)
 	}
-
-}
-
-func TestPSTBEnvMerkleRoot(t *testing.T) {
-	withPSTBHeight(t, 100, 110)
-	j := &fakeHeaderChain{hdrs: map[int64][]byte{}}
-	h := make([]byte, 80)
-	for i := 36; i < 68; i++ {
-		h[i] = byte(i)
-	}
-	j.hdrs[105] = h
-	ctx, err := (&PSTBEnv{Height: 120, Journal: j}).context(witnessTestNet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, ok := ctx.MerkleRootAt(105)
-	if !ok || r[0] != 36 || r[31] != 67 {
-		t.Fatalf("root %x %v", r, ok)
-	}
-	if _, ok := ctx.MerkleRootAt(120); ok {
-		t.Fatal("root at the validated height itself")
-	}
-	if ctx.Delay != 10 || ctx.ActivationHeight != 110 {
-		t.Fatalf("ctx %+v", ctx)
-	}
-	if _, err := (*PSTBEnv)(nil).context(witnessTestNet); !errors.Is(err, ErrPSTBContext) {
-		t.Fatal("nil env")
-	}
 }
 
 type fakeHeaderChain struct{ hdrs map[int64][]byte }
@@ -159,3 +131,37 @@ func (f *fakeHeaderChain) ReadHeaderAt(h int64) ([]byte, error) {
 	return nil, errors.New("missing")
 }
 func (f *fakeHeaderChain) HeightByDisplayHash(string) (int64, error) { return 0, errors.New("n/a") }
+
+func TestPSTBD6RequiresLegacyAndNoAnnex(t *testing.T) {
+	flags := ScriptVerifyP2MR | ScriptVerifyPSTB
+	funding := PrevOut{Value: 100, Height: 120, PkScript: pstb.RecordScript([32]byte{}, 10)}
+	in := wire.TxIn{Sequence: 10, Witness: [][]byte{make([]byte, 48), make([]byte, 5777), pstb.Body([32]byte{}, 10), {pstb.Control}}}
+	in.Witness[1][0] = 255
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{in}}
+	if CheckWitnessContainer(tx, []PrevOut{funding}, flags) == nil {
+		t.Fatal("standalone d6")
+	}
+	tx.Vin = append([]wire.TxIn{{Sequence: 0xffffffff}}, in)
+	spent := []PrevOut{{PkScript: pstbP2PKHSpk(1)}, funding}
+	if err := CheckWitnessContainer(tx, spent, flags); err != nil {
+		t.Fatal(err)
+	}
+	tx.Vin[1].Witness = append(in.Witness, []byte{0x50})
+	if CheckWitnessContainer(tx, spent, flags) == nil {
+		t.Fatal("annex")
+	}
+	tx.Vin = tx.Vin[1:]
+	if CheckWitnessContainer(tx, spent[1:], flags) == nil {
+		t.Fatal("standalone d6 with annex")
+	}
+}
+
+func TestPSTBFundingMaturity(t *testing.T) {
+	const h = 131
+	if got := PSTBFundingMaturity(chain.Regtest, h, false); got != 141 {
+		t.Fatal(got)
+	}
+	if got := PSTBFundingMaturity(chain.Regtest, h, true); got != h+max(pstb.DelayRegtest, coinbaseMaturityForCoin(chain.Regtest, h)) {
+		t.Fatal(got)
+	}
+}

@@ -3,8 +3,10 @@
 package consensus
 
 import (
-	"bytes"
+	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	"dogego/consensus/p2mr"
@@ -13,94 +15,6 @@ import (
 	"dogego/wire"
 )
 
-// A sweep whose first coin has no known confirmation height (Height 0 from
-// a mempool or chain-scan view) fails closed instead of being checked with
-// birth 0.
-func TestPSTBSweepUnknownBirthFailsClosed(t *testing.T) {
-	withPSTBHeight(t, 100, 110)
-	pk := append([]byte{0x02}, bytes.Repeat([]byte{9}, 32)...)
-	sig := append(bytes.Repeat([]byte{0x30}, 70), 0x01)
-	ss := append(append([]byte{byte(len(sig))}, sig...), append([]byte{byte(len(pk))}, pk...)...)
-	tx := &wire.Tx{Version: 2,
-		Vin:  []wire.TxIn{{PrevHash: [32]byte{1}, Script: ss, Sequence: 0xffffffff, Witness: [][]byte{[]byte("PMKBxxxx")}}},
-		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
-	}
-	w := &witnessTxContext{
-		spent:   []PrevOut{{Value: 2, PkScript: pstbP2PKHSpk(1), Height: 0}},
-		net:     witnessTestNet,
-		pstbEnv: &PSTBEnv{Height: 130, Journal: &fakeHeaderChain{hdrs: map[int64][]byte{}}},
-	}
-	if err := verifyPSTBSweep(tx, w); !errors.Is(err, ErrPSTBContext) {
-		t.Fatalf("unknown birth: %v", err)
-	}
-}
-
-func headerWithRoot(prev [32]byte, root byte) []byte {
-	h := make([]byte, 80)
-	h[0] = 1
-	copy(h[4:36], prev[:])
-	for i := 36; i < 68; i++ {
-		h[i] = root
-	}
-	return h
-}
-
-// In block mode the script workers read anchor roots only from snapshots
-// taken on the connect thread, and Confirm rejects the block when the
-// header chain moved to another branch meanwhile.
-func TestPSTBEnvBlockSnapshot(t *testing.T) {
-	withPSTBHeight(t, 100, 110)
-	j := &fakeHeaderChain{hdrs: map[int64][]byte{}}
-	var prev [32]byte
-	for h := int64(100); h < 130; h++ {
-		j.hdrs[h] = headerWithRoot(prev, byte(h))
-		prev = pow.BlockHashLE(j.hdrs[h])
-	}
-	block := headerWithRoot(pow.BlockHashLE(j.hdrs[129]), 0xbb)
-	env := NewBlockPSTBEnv(130, j, block)
-	ctx, err := env.context(witnessTestNet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := ctx.MerkleRootAt(105); ok {
-		t.Fatal("worker read the journal directly")
-	}
-	// A block without sweeps resolves nothing and needs no header chain.
-	if err := NewBlockPSTBEnv(130, nil, block).Confirm(); err != nil {
-		t.Fatalf("no sweeps: %v", err)
-	}
-	r, _ := env.readRoot(105)
-	env.roots.Store(int64(105), r)
-	if got, ok := ctx.MerkleRootAt(105); !ok || got != r {
-		t.Fatal("snapshot not served")
-	}
-	if err := env.Confirm(); err != nil {
-		t.Fatalf("unchanged chain: %v", err)
-	}
-	// A reorg replaced the anchor block (and so every later header).
-	j.hdrs[105] = headerWithRoot([32]byte{7}, 0xee)
-	if err := env.Confirm(); !errors.Is(err, ErrPSTBContext) {
-		t.Fatalf("changed anchor: %v", err)
-	}
-	j.hdrs[105] = headerWithRoot(pow.BlockHashLE(j.hdrs[104]), 105)
-	// The parent left the header chain.
-	j.hdrs[129] = headerWithRoot(pow.BlockHashLE(j.hdrs[128]), 0x01)
-	if err := env.Confirm(); !errors.Is(err, ErrPSTBContext) {
-		t.Fatalf("parent gone: %v", err)
-	}
-	// Mempool mode keeps reading the journal.
-	mctx, _ := (&PSTBEnv{Height: 130, Journal: j}).context(witnessTestNet)
-	if _, ok := mctx.MerkleRootAt(105); !ok {
-		t.Fatal("mempool mode root")
-	}
-	// A typed-nil journal is treated as missing.
-	var nilJ *fakeHeaderChain
-	if _, err := (&PSTBEnv{Height: 130, Journal: nilJ}).context(witnessTestNet); !errors.Is(err, ErrPSTBContext) {
-		t.Fatalf("typed nil journal: %v", err)
-	}
-}
-
-// pstbSweepCost is safe to call on an unframed transaction.
 func TestPSTBSweepCostRequiresFraming(t *testing.T) {
 	tx := &wire.Tx{Version: 2,
 		Vin: []wire.TxIn{
@@ -109,7 +23,7 @@ func TestPSTBSweepCostRequiresFraming(t *testing.T) {
 		},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}
-	if _, err := pstbSweepCost(tx); !errors.Is(err, ErrBadPMKBReservation) {
+	if _, err := pstbSweepCost(tx); !errors.Is(err, pstb.ErrWitness) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -177,17 +91,18 @@ func TestChainPrevOutViewHeights(t *testing.T) {
 
 func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 	withPSTBHeight(t, 100, 110)
-	carrier := &wire.Tx{Version: 1, Vin: []wire.TxIn{{PrevIdx: 0xffffffff, Script: []byte{1, 1}}}, Vout: []wire.TxOut{{PkScript: pstb.RecordScript([32]byte{})}}}
-	prefix := pstb.BuildPrefix([48]byte{}, pstb.Proof{Carrier: carrier.SerializeForHash()})
 	sig := make([]byte, 5777)
 	sig[0] = 255
 	tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, 697), Vout: []wire.TxOut{{PkScript: p2mr.ScriptPubKey([32]byte{1})}, {PkScript: pstb.AuthorizationScript([32]byte{})}}}
-	tx.Vin[0].Witness = [][]byte{append(prefix, sig...)}
 	spent := make([]PrevOut, 697)
 	for i := range spent {
 		spent[i].PkScript = pstbP2PKHSpk(1)
 		tx.Vin[i].PrevIdx = uint32(i)
+		tx.Vin[i].Sequence = ^uint32(0)
 	}
+	tx.Vin[696].Witness = [][]byte{make([]byte, 48), sig, pstb.Body([32]byte{}, 10), {pstb.Control}}
+	tx.Vin[696].Sequence = 10
+	spent[696].PkScript = pstb.RecordScript([32]byte{}, 10)
 	target := &TemplateTarget{Net: witnessTestNet, Height: 109}
 	if c, err := templateVerificationCost(tx, spent, target); err != nil || c != 0 {
 		t.Fatalf("reservation: %d %v", c, err)
@@ -198,8 +113,61 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 			t.Fatalf("697 inputs: %v", err)
 		}
 	}
-	tx.Vin = tx.Vin[:696]
-	if c, err := templateVerificationCost(tx, spent[:696], target); err != nil || c != 39726 {
+	tx.Vin = tx.Vin[1:]
+	if c, err := templateVerificationCost(tx, spent[1:], target); err != nil || c != 39670 {
 		t.Fatalf("696 inputs: %d %v", c, err)
+	}
+}
+
+// Use the DIP's independently signed template to exercise legacy script
+// execution, the original reserved-leaf rules and the new age check together.
+func TestPSTBV2BranchValidation(t *testing.T) {
+	data, err := os.ReadFile("pstb/testdata/dip.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := map[string][]byte{}
+	for _, field := range strings.Fields(string(data)) {
+		k, h, _ := strings.Cut(field, "=")
+		v[k], err = hex.DecodeString(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := wire.DeserializeTx(v["TX"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], pstb.Body([32]byte(v["C"]), 1440), {pstb.Control}}
+	spent := []PrevOut{{Height: 3, Value: 5000000000, PkScript: v["PK0"]}, {Height: 4, Value: 5000000000, PkScript: v["PK1"]}, {Height: 100, Value: 100000000, PkScript: p2mr.ScriptPubKey([32]byte(v["ROOT"]))}}
+	view := mapView{}
+	coins := make([]pstb.SpentOutput, len(spent))
+	for i, p := range spent {
+		in := tx.Vin[i]
+		view[outpointKey(in.PrevHash, in.PrevIdx)] = p
+		coins[i] = pstb.SpentOutput{Height: p.Height, Value: p.Value, PkScript: p.PkScript}
+	}
+	flags := ScriptVerifyWitness | ScriptVerifyP2MR
+	if err := VerifyScriptFlagsNet(tx, view, flags, witnessTestNet); err != nil {
+		t.Fatalf("P2MR compatibility: %v", err)
+	}
+	flags |= ScriptVerifyPSTB
+	if err := CheckWitnessContainer(tx, spent, flags); err != nil {
+		t.Fatal(err)
+	}
+	if cost, err := TxVerificationCost(tx, spent, flags); err != nil || cost != 202 {
+		t.Fatalf("cost %d: %v", cost, err)
+	}
+	ctx := pstb.Context{Genesis: [32]byte(v["G"]), Height: 1540, ActivationHeight: 50, Delay: 1440}
+	if err := pstb.VerifySweep(ctx, tx, coins); err != nil {
+		t.Fatal(err)
+	}
+	coins[2].Height++
+	if err := pstb.VerifySweep(ctx, tx, coins); !errors.Is(err, pstb.ErrImmature) {
+		t.Fatalf("later inclusion: %v", err)
+	}
+	coins[2].Height = 49
+	if err := pstb.VerifySweep(ctx, tx, coins); !errors.Is(err, pstb.ErrAnchor) {
+		t.Fatalf("pre-activation: %v", err)
 	}
 }

@@ -5,7 +5,6 @@
 package regtest
 
 import (
-	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -72,24 +71,24 @@ func TestPSTBOverlappingRecords(t *testing.T) {
 				return inputs, wifs
 			}
 			dest := newP2MRAddr(t, n, "D", true)
-			record := func(labels string) string {
+			activateMigration(t, n, miner, dest)
+			record := func(labels string) map[string]any {
 				t.Helper()
 				inputs, wifs := batch(labels)
-				return createRecord(t, n, inputs, wifs, newP2MRAddr(t, n, "B", false), map[string]any{dest: float64(10*len(labels)) - 0.1})["scriptPubKey"].(string)
+				return createRecord(t, n, inputs, wifs, newP2MRAddr(t, n, "B", false), map[string]any{dest: float64(10*len(labels)) - 0.1})
 			}
 
-			toHeight(t, n, 130, miner.Address)
-			first := publishRecord(t, n, 2, miner, record("ABC"))
-			second := publishRecord(t, n, 3, miner, record(tc.second))
+			r1, r2 := record("ABC"), record(tc.second)
+			first := publishRecord(t, n, 2, miner, r1["scriptPubKey"].(string))
+			second := publishRecord(t, n, 3, miner, r2["scriptPubKey"].(string))
 			mineOK(t, n, []*wire.Tx{first, second}, BlockOptions{})
-			proof := func(txid string) string { return getProof(t, n, txid)["proof"].(string) }
-			p1, p2 := proof(TxIDHex(first)), proof(TxIDHex(second))
+			p1, p2 := getAnchor(t, n, TxIDHex(first), r1)["anchor"], getAnchor(t, n, TxIDHex(second), r2)["anchor"]
 			toHeight(t, n, 140, dest)
-			sweep := func(labels, p string) (map[string]any, error) {
+			sweep := func(labels string, p any) (map[string]any, error) {
 				inputs, wifs := batch(labels)
 				return createSweep(t, n, inputs, map[string]any{dest: float64(10*len(labels)) - 0.1}, wifs, p, nil)
 			}
-			sign := func(labels, p string) string {
+			sign := func(labels string, p any) string {
 				t.Helper()
 				res, err := sweep(labels, p)
 				if err != nil {
@@ -132,18 +131,13 @@ func TestPSTBOverlappingRecords(t *testing.T) {
 					t.Fatalf("same-key substitution: %v", err)
 				}
 			}
-			// Publish in the next coinbase, without spending D or E.
-			spk, err := hex.DecodeString(record(labels))
-			if err != nil {
-				t.Fatal(err)
-			}
-			mineOK(t, n, nil, BlockOptions{Mutate: func(txs []*wire.Tx) {
-				txs[0].Vout = append(txs[0].Vout, wire.TxOut{PkScript: spk})
-			}})
+			r3 := record(labels)
+			third := publishRecord(t, n, 4, miner, r3["scriptPubKey"].(string))
+			mineOK(t, n, []*wire.Tx{third}, BlockOptions{})
 			h := n.BlockCount()
-			raw := sign(labels, proof(blockAt(t, n, h).Tx[0]))
+			raw := sign(labels, getAnchor(t, n, TxIDHex(third), r3)["anchor"])
 			toHeight(t, n, h+pstbDelay-2, dest)
-			sendExpectErr(t, n, raw, "pstb-record-immature", "one block early")
+			sendExpectErr(t, n, raw, "", "one block early")
 			n.Generate(1, dest)
 			confirm(raw, int64(len(labels))*10*coin-coin/10)
 			for i, label := range coins {

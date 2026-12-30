@@ -17,15 +17,14 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// A group is released together, after the last proof matures. Only the
+// A group is released together, after the last funding coin matures. Only the
 // original signed bytes are persisted. Never trust a cached release height.
 type Group struct {
-	Sweeps       []*wire.Tx
-	TxIDs        []string
-	Raw          []string
-	LatestRecord int64
-	keys         map[[33]byte]bool
-	inputs       map[[36]byte]bool
+	Sweeps []*wire.Tx
+	TxIDs  []string
+	Raw    []string
+	keys   map[[33]byte]bool
+	inputs map[[36]byte]bool
 }
 
 func DecodeGroup(raw []string) (*Group, error) {
@@ -43,16 +42,18 @@ func DecodeGroup(raw []string) (*Group, error) {
 			return nil, errors.New("invalid sweep transaction")
 		}
 		canonical, err := tx.Serialize()
-		h, ok := consensus.PSTBRecordHeight(tx)
-		if !ok || err != nil || !bytes.Equal(b, canonical) {
+		if pstb.CheckFrame(tx) != nil || err != nil || !bytes.Equal(b, canonical) {
 			return nil, errors.New("expected a canonical signed PSTB sweep")
 		}
-		for _, in := range tx.Vin {
+		for i, in := range tx.Vin {
 			point := [36]byte(pstb.Outpoint(in.PrevHash, in.PrevIdx))
 			if g.inputs[point] {
 				return nil, errors.New("overlapping scheduled inputs")
 			}
 			g.inputs[point] = true
+			if i == len(tx.Vin)-1 {
+				continue
+			}
 			pub, err := consensus.LastScriptPush(in.Script)
 			if err != nil {
 				return nil, err
@@ -63,7 +64,6 @@ func DecodeGroup(raw []string) (*Group, error) {
 			}
 			g.keys[[33]byte(key.SerializeCompressed())] = true
 		}
-		g.LatestRecord = max(g.LatestRecord, h)
 		g.Sweeps = append(g.Sweeps, tx)
 		g.TxIDs = append(g.TxIDs, wire.TxHashRPCDisplay(tx.TxHash()))
 	}
@@ -90,7 +90,7 @@ func (s Schedule) Add(g *Group) error {
 	return nil
 }
 
-const scheduleFile = "pstb_sweeps.json"
+const scheduleFile = "pstb_v2_sweeps.json"
 
 func LoadSchedule(dir string) (Schedule, error) {
 	s := make(Schedule)

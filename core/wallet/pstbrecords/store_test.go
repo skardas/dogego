@@ -5,6 +5,7 @@ package pstbrecords
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -17,7 +18,7 @@ func TestPutGetPersist(t *testing.T) {
 	if err := s.Put(Record{C: "aa", Base: "11", Birth: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(Record{C: "aa", Base: "22", Birth: 6}); err != nil {
+	if err := s.Put(Record{C: "aa", Base: "22", Birth: 6, Funding: 12345}); err != nil {
 		t.Fatal(err)
 	}
 	r, ok := s.Get("aa")
@@ -25,17 +26,18 @@ func TestPutGetPersist(t *testing.T) {
 		t.Fatalf("got %+v %v", r, ok)
 	}
 	st, err := os.Stat(filepath.Join(dir, FileName))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	// Windows file access is governed by ACLs, which FileMode does not expose.
+	if err != nil || !st.Mode().IsRegular() || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("file mode %v %v", st, err)
 	}
 	openMu.Lock()
-	delete(opened, filepath.Join(dir, FileName))
+	delete(opened, s.path)
 	openMu.Unlock()
 	s2, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := s2.Get("aa"); !ok || r.Birth != 6 {
+	if r, ok := s2.Get("aa"); !ok || r.Birth != 6 || r.Funding != 12345 {
 		t.Fatalf("reload %+v", r)
 	}
 }
@@ -77,5 +79,22 @@ func TestStaleWriteDoesNotReplaceRecord(t *testing.T) {
 	}
 	if got, ok := fresh.Get("aa"); !ok || got.Base != "11" {
 		t.Fatalf("lost record: %+v", got)
+	}
+}
+
+func TestPSTBV2StoreIsolation(t *testing.T) {
+	dir := t.TempDir()
+	for _, file := range []string{"pstb_records.json", "pstb_sweeps.json"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("old format"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(dir)
+	if err != nil || len(s.All()) != 0 {
+		t.Fatal("opened a legacy template", err)
+	}
+	g, err := LoadSchedule(dir)
+	if err != nil || len(g) != 0 {
+		t.Fatal("opened a legacy schedule", err)
 	}
 }

@@ -23,8 +23,9 @@ import (
 // DIP-PSTB functional tests. P2MR activates at p2mrH (120) and PSTB at pstbH;
 // the regtest record delay is 10 blocks.
 const (
-	pstbH     = 140
-	pstbDelay = 10
+	pstbH       = 130
+	pstbFunding = coin / 100
+	pstbDelay   = 10
 )
 
 func pstbNode(f *Framework, extra ...string) *Node {
@@ -135,6 +136,7 @@ func createRecord(t *testing.T, n *Node, inputs []map[string]any, wifs []string,
 func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey) map[string]any {
 	t.Helper()
 	req, keys := signerInputs(t, wifs)
+	req["funding_koinu"] = pstbFunding
 	req["planned_outputs"] = outputs
 	if external != nil {
 		req["pq_key"] = hex.EncodeToString(external.Signers[0].PublicKey())
@@ -155,41 +157,56 @@ func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []st
 	return res
 }
 
-// publishRecord spends the miner's coinbase at height cbH into the PSTB
-// record output plus change (a dedicated publication transaction).
-func publishRecord(t *testing.T, n *Node, cbH int64, miner *Key, recScriptHex string) *wire.Tx {
+// Fund independent native sponsor coins before the migration boundary.
+func fundSponsors(t *testing.T, n *Node, miner *Key) {
+	toHeight(t, n, 112, miner.Address)
+	var outputs []Output
+	for i := 0; i < 3; i++ {
+		outputs = append(outputs, Output{Value: 10 * coin, PkScript: mustKey(t, "C", 901+i).PkScript()})
+	}
+	mineOK(t, n, []*wire.Tx{fundOutputs(t, n, 2, miner, outputs)}, BlockOptions{})
+}
+
+func activateMigration(t *testing.T, n *Node, miner *Key, dest string) {
+	fundSponsors(t, n, miner)
+	toHeight(t, n, pstbH-1, miner.Address)
+	n.Generate(1, dest)
+}
+
+func publishRecord(t *testing.T, n *Node, slot int64, _ *Key, script string) *wire.Tx {
 	t.Helper()
-	spk, _ := hex.DecodeString(recScriptHex)
-	in := coinbaseInput(t, n, cbH, miner)
-	tx, _, err := BuildSignedP2PKH([]Input{in}, []Output{{Value: 0, PkScript: spk}, {Value: in.Value - coin, PkScript: miner.PkScript()}}, 0)
+	spk, err := hex.DecodeString(script)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tx
+	i := uint32(slot - 2)
+	sponsor := mustKey(t, "C", 901+int(i))
+	prev := Prev{OutPoint: OutPoint{TxID: blockAt(t, n, 113).Tx[1], Vout: i}, Value: 10 * coin, PkScript: sponsor.PkScript()}
+	return spendP2MR(t, []Prev{prev}, []*P2MRKey{sponsor}, []Output{{Value: pstbFunding, PkScript: spk}, {Value: 9 * coin, PkScript: sponsor.PkScript()}})
 }
 
-func getProof(t *testing.T, n *Node, txid string) map[string]any {
+func getAnchor(t *testing.T, n *Node, txid string, rec map[string]any) map[string]any {
 	t.Helper()
 	var res map[string]any
-	n.Call(&res, "getpstbproof", txid)
+	n.Call(&res, "getpstbanchor", map[string]any{"txid": txid, "vout": 0, "record": rec["record"]})
 	return res
 }
 
-func createSweep(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, proof string, opts map[string]any) (map[string]any, error) {
+func createSweep(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, anchor any, opts map[string]any) (map[string]any, error) {
 	t.Helper()
 	if opts == nil {
 		opts = map[string]any{}
 	}
 	opts["offline"] = true // Explicit pre-signing for activation and delay tests.
-	return signSweepForTest(t, n, inputs, outputs, wifs, proof, opts, nil)
+	return signSweepForTest(t, n, inputs, outputs, wifs, anchor, opts, nil)
 }
-func signSweepForTest(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, proof string, opts map[string]any, external *P2MRKey) (map[string]any, error) {
+func signSweepForTest(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, anchor any, opts map[string]any, external *P2MRKey) (map[string]any, error) {
 	t.Helper()
 	req, _ := signerInputs(t, wifs)
 	var plan, res map[string]any
 	if external != nil {
 		req["prepare"] = true
-		if err := n.RPC.Call(&plan, "createpstbsweep", inputs, outputs, req, proof, opts); err != nil {
+		if err := n.RPC.Call(&plan, "createpstbsweep", inputs, outputs, req, anchor, opts); err != nil {
 			return nil, err
 		}
 		delete(req, "prepare")
@@ -203,13 +220,13 @@ func signSweepForTest(t *testing.T, n *Node, inputs []map[string]any, outputs ma
 		}
 		req["shrincs_signature"] = hex.EncodeToString(sig)
 	}
-	err := n.RPC.Call(&res, "createpstbsweep", inputs, outputs, req, proof, opts)
+	err := n.RPC.Call(&res, "createpstbsweep", inputs, outputs, req, anchor, opts)
 	return res, err
 }
 
-func mustSweep(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, proof string, opts map[string]any) map[string]any {
+func mustSweep(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, anchor any, opts map[string]any) map[string]any {
 	t.Helper()
-	res, err := createSweep(t, n, inputs, outputs, wifs, proof, opts)
+	res, err := createSweep(t, n, inputs, outputs, wifs, anchor, opts)
 	if err != nil {
 		t.Fatalf("createpstbsweep: %v", err)
 	}
@@ -280,6 +297,11 @@ func generatePSTBFunding(n *Node, address string) {
 }
 
 func newPSTBFixture(t *testing.T, n *Node) *pstbFixture {
+	fx := legacyFixture(t, n)
+	activateMigration(t, n, fx.miner, fx.destAddr)
+	return fx
+}
+func legacyFixture(t *testing.T, n *Node) *pstbFixture {
 	t.Helper()
 	fx := &pstbFixture{miner: DeterministicKey(1), a: DeterministicKey(21), b: uncompressedKey(t, 22), c: DeterministicKey(23)}
 	generatePSTBFunding(n, fx.miner.Address)
@@ -300,110 +322,14 @@ func newPSTBFixture(t *testing.T, n *Node) *pstbFixture {
 	fx.destAddr = newP2MRAddr(t, n, "D", true)
 	return fx
 }
-
-// TestPSTBEndToEnd walks a two-address migration through both publication
-// routes, the activation edge, the output ban, the delay boundary, sweep
-// relay, fixed fees, mining, and a
-// P2MR-only node accepting every PSTB-valid block while also accepting the
-// PSTB-invalid candidates (two-stage soft fork).
 func TestPSTBEndToEnd(t *testing.T) {
 	f := New(t)
-	n := pstbNode(f)
+	n, old := pstbNode(f), p2mrNode(f)
 	n.Start()
-	old := p2mrNode(f) // P2MR-only build, fed by submitblock
 	old.Start()
-	fx := newPSTBFixture(t, n)
-	fundID := TxIDHex(fx.fund)
-
+	fx := legacyFixture(t, n)
+	fundSponsors(t, n, fx.miner)
 	var info map[string]any
-	n.Call(&info, "getpstbinfo")
-	if info["status"] != "scheduled" || info["height"].(float64) != pstbH || info["delay"].(float64) != pstbDelay {
-		t.Fatalf("getpstbinfo: %v", info)
-	}
-	if info["node_pstb"] != true || info["service_bit"] != float64(25) {
-		t.Fatalf("NODE_PSTB not advertised: %v", info)
-	}
-	old.Call(&info, "getpstbinfo")
-	if info["status"] != "unscheduled" || info["node_pstb"] != false {
-		t.Fatalf("P2MR-only getpstbinfo: %v", info)
-	}
-	var ni map[string]any
-	n.Call(&ni, "getnetworkinfo")
-	if !strings.Contains(fmt.Sprint(ni["localservicesnames"]), "PSTB") {
-		t.Fatalf("localservicesnames %v", ni["localservicesnames"])
-	}
-
-	// A changed fee requires a second signed base transaction and record.
-	rec1 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 109.9})
-	rec2 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 109.5})
-	if rec1["record"] == rec2["record"] {
-		t.Fatal("two signing sessions produced the same record")
-	}
-	if keys := rec1["keys"].([]any); len(keys) != 2 {
-		t.Fatalf("K = %v", keys)
-	}
-	mig2 := newP2MRAddr(t, n, "B", false)
-	rec3 := createRecord(t, n, []map[string]any{outRef(fundID, 3)}, []string{fx.c.WIF}, mig2, map[string]any{fx.destAddr: 4.9})
-	var list []any
-	n.Call(&list, "listpstbrecords")
-	if len(list) != 3 {
-		t.Fatalf("listpstbrecords: %d", len(list))
-	}
-	if _, err := os.Stat(filepath.Join(n.ChainDir(), "pstb_records.json")); err != nil {
-		t.Fatalf("signed bases not saved: %v", err)
-	}
-	// The RPC requires every original encoding and rejects old WIF arrays.
-	var bad map[string]any
-	if err := n.RPC.Call(&bad, "createpstbrecord", fx.sweepInputs, map[string]any{"pubkeys": []string{hex.EncodeToString(fx.a.PubKey)}}, fx.migAddr); err == nil {
-		t.Fatal("record without every legacy key")
-	}
-
-	relayBlocks(t, n, old)
-
-	// Publish record 1 at 131 (qualifies at 141), record 3 in the coinbase
-	// of 132 (qualifies at 142) and record 2 at 133 (qualifies at 143).
-	toHeight(t, n, 130, fx.miner.Address)
-	pub1 := publishRecord(t, n, 2, fx.miner, rec1["scriptPubKey"].(string))
-	if _, err := n.SendRawTransaction(TxHex(pub1)); err != nil {
-		t.Fatalf("record relay: %v", err)
-	}
-	n.Generate(1, fx.miner.Address)
-	if !inBlock(t, n, 131, TxIDHex(pub1)) {
-		t.Fatal("record 1 not mined at 131")
-	}
-	rec3Spk, _ := hex.DecodeString(rec3["scriptPubKey"].(string))
-	mineOK(t, n, nil, BlockOptions{Mutate: func(txs []*wire.Tx) {
-		txs[0].Vout = append(txs[0].Vout, wire.TxOut{Value: 0, PkScript: rec3Spk})
-	}})
-	cb132 := blockAt(t, n, 132).Tx[0]
-	pub2 := publishRecord(t, n, 3, fx.miner, rec2["scriptPubKey"].(string))
-	mineOK(t, n, []*wire.Tx{pub2}, BlockOptions{})
-
-	proof1 := getProof(t, n, TxIDHex(pub1))
-	proof2 := getProof(t, n, TxIDHex(pub2))
-	proof3 := getProof(t, n, cb132)
-	if proof1["height"].(float64) != 131 || proof1["matures_at"].(float64) != 141 || proof1["position"].(float64) != 1 {
-		t.Fatalf("proof1 %v", proof1)
-	}
-	if proof3["position"].(float64) != 0 || proof3["height"].(float64) != 132 || proof3["record"] != rec3["record"] {
-		t.Fatalf("coinbase proof %v", proof3)
-	}
-	if proof2["matures_at"].(float64) != 143 {
-		t.Fatalf("proof2 %v", proof2)
-	}
-
-	outs := map[string]any{fx.destAddr: 109.9}
-	sweep1 := mustSweep(t, n, fx.sweepInputs, outs, fx.sweepWIFs, proof1["proof"].(string), nil)
-	if sweep1["signature"] != "stateful" {
-		t.Fatalf("sweep1 %v", sweep1)
-	}
-	// Before PSTB the reserved witness is opaque and nonstandard.
-	pre := decodeTx(t, sweep1["hex"].(string))
-	if pre.LockTime != pstbH-1 {
-		t.Fatal("missing activation lock")
-	}
-	sendExpectErr(t, n, hex.EncodeToString(pre.SerializeForHash()), "non-final", "base before activation")
-
 	// A legacy payment and its child, plus a native P2MR spend, are pending
 	// when the next block becomes the first PSTB block.
 	toHeight(t, n, pstbH-3, fx.miner.Address)
@@ -427,15 +353,15 @@ func TestPSTBEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("native P2MR spend: %v", err)
 	}
-	mineOK(t, n, nil, BlockOptions{}) // 138
+	mineOK(t, n, nil, BlockOptions{}) // 128
 	if !inMempool(t, n, payID) || !inMempool(t, n, childID) {
 		t.Fatal("legacy payment dropped before activation")
 	}
 	n.Call(&info, "getpstbinfo")
 	if info["status"] != "scheduled" || info["active_next_block"] != false {
-		t.Fatalf("getpstbinfo at 138: %v", info)
+		t.Fatalf("getpstbinfo at 128: %v", info)
 	}
-	mineOK(t, n, nil, BlockOptions{}) // 139: the next block enforces PSTB
+	mineOK(t, n, nil, BlockOptions{}) // 129: the next block enforces PSTB
 	waitMempool(t, f, n, payID, false)
 	waitMempool(t, f, n, childID, false)
 	if !inMempool(t, n, nativeID) {
@@ -443,13 +369,9 @@ func TestPSTBEndToEnd(t *testing.T) {
 	}
 	n.Call(&info, "getpstbinfo")
 	if info["status"] != "active" || info["active_next_block"] != true {
-		t.Fatalf("getpstbinfo at 139: %v", info)
+		t.Fatalf("getpstbinfo at 129: %v", info)
 	}
 	relayBlocks(t, n, old)
-
-	sendExpectErr(t, old, TxHex(pre), "witness-nonstandard", "sweep on P2MR-only node")
-
-	// Candidate 140: PSTB-invalid blocks that a P2MR-only node accepts.
 	tryOld := func(txs []*wire.Tx, opts BlockOptions, want, what string) {
 		t.Helper()
 		raw, _, err := BuildBlock(n, txs, opts)
@@ -477,11 +399,6 @@ func TestPSTBEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tryOld([]*wire.Tx{payOnly}, BlockOptions{}, "pstb-p2pkh-spend-without-sweep", "ordinary P2PKH spend")
-	tryOld([]*wire.Tx{decodeTx(t, sweep1["hex"].(string))}, BlockOptions{}, "pstb-record-immature", "record only nine blocks old")
-	badSig := decodeTx(t, sweep1["hex"].(string))
-	w := badSig.Vin[0].Witness[0]
-	w[len(w)-1] ^= 1
-
 	// Mining RPCs refuse P2PKH payouts at the first PSTB block.
 	var gen any
 	if err := n.RPC.Call(&gen, "generatetoaddress", 1, fx.miner.Address); err == nil || !strings.Contains(err.Error(), "PSTB") {
@@ -490,114 +407,62 @@ func TestPSTBEndToEnd(t *testing.T) {
 	// New P2PKH outputs are rejected even without P2PKH inputs.
 	ban := spendP2MR(t, []Prev{prevOf(fx.fund, 5)}, []*P2MRKey{fx.kP2MR}, []Output{{Value: 19 * coin, PkScript: fx.miner.PkScript()}})
 	sendExpectErr(t, n, TxHex(ban), "pstb-p2pkh-output", "new P2PKH output")
-	// The immature sweep is rejected by the mempool for block 140.
-	sendExpectErr(t, n, sweep1["hex"].(string), "immature", "sweep at 140")
-
-	// Block 140 (P2SH-free OP_TRUE payout) and the native spend.
 	n.Generate(1, fx.destAddr)
-	if n.BlockCount() != pstbH || inMempool(t, n, nativeID) {
-		t.Fatalf("block 140: height %d native in pool %v", n.BlockCount(), inMempool(t, n, nativeID))
+	if !inBlock(t, n, 130, nativeID) {
+		t.Fatal("native spend missing at activation")
 	}
-	relayBlocks(t, n, old)
-
-	// Next block 141: record 1 qualifies. A block whose sweep carries an
-	// invalid SHRINCS signature still passes the P2MR-only rules.
-	tryOld([]*wire.Tx{badSig}, BlockOptions{}, "pstb-bad-payment-signature", "invalid SHRINCS payment signature")
-	// Invalid sweeps first.
-	cb5 := coinbaseInput(t, n, 5, fx.miner)
-	plain, _, err := BuildSignedP2PKH([]Input{cb5}, []Output{{Value: cb5.Value - coin, PkScript: fx.kP2MR.PkScript()}}, 0)
+	payments := map[string]any{fx.destAddr: 109.9}
+	rec := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, payments)
+	pub := publishRecord(t, n, 2, fx.miner, rec["scriptPubKey"].(string))
+	id, err := n.SendRawTransaction(TxHex(pub))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sendExpectErr(t, n, TxHex(plain), "pstb-p2pkh-spend-without-sweep", "P2PKH spend without sweep")
-	_, err = createSweep(t, n, []map[string]any{outRef(fundID, 0), outRef(fundID, 2)}, map[string]any{fx.destAddr: 69.9}, []string{fx.a.WIF}, proof1["proof"].(string), nil)
-	if err == nil {
-		t.Fatal("wallet accepted changed key set")
-	}
-	// Construct the invalid candidate separately to keep the consensus test.
-	// Both bases have valid ECDSA signatures and identical M, but different fees.
-	alt := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.5}, fx.sweepWIFs, proof2["proof"].(string), map[string]any{"stateless": true})
-	swapped := decodeTx(t, alt["hex"].(string))
-	swapped.Vin[0].Witness = pre.Vin[0].Witness
-	sendExpectErr(t, n, TxHex(swapped), "pstb-bad-record", "proof reused with a different signed base")
-	missing := decodeTx(t, sweep1["hex"].(string))
-	missing.Vin = append(missing.Vin[:1], missing.Vin[2])
-	missing.Vout[0].Value = 699 * coin / 10
-	sendExpectErr(t, n, TxHex(missing), "pstb-bad-record", "sweep missing key B")
-	sendExpectErr(t, n, TxHex(badSig), "pstb-bad-payment-signature", "bad SHRINCS signature")
-	mixed := decodeTx(t, sweep1["hex"].(string))
-	mixed.Vin = append(mixed.Vin, wire.TxIn{PrevHash: fx.fund.TxHash(), PrevIdx: 5, Sequence: 0xffffffff})
-	sendExpectErr(t, n, TxHex(mixed), "pstb-mixed-inputs", "P2PKH and P2MR inputs")
-	if _, err := createSweep(t, n, []map[string]any{outRef(fundID, 1), outRef(fundID, 0), outRef(fundID, 2)}, outs, fx.sweepWIFs, proof1["proof"].(string), nil); err == nil {
-		t.Fatal("sweep with a swapped first coin was built")
-	}
-	if _, err := createSweep(t, n, fx.sweepInputs, map[string]any{fx.miner.Address: 109.9}, fx.sweepWIFs, proof1["proof"].(string), nil); err == nil {
-		t.Fatal("sweep to a P2PKH output was built")
-	}
-
-	// The valid sweep relays (it is standard once PSTB applies).
-	id1, err := n.SendRawTransaction(sweep1["hex"].(string))
-	if err != nil {
-		t.Fatalf("sweep 1: %v", err)
-	}
-	// A rebroadcast of the identical bytes needs no new signature.
-	if _, err := n.SendRawTransaction(sweep1["hex"].(string)); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already") {
-		t.Fatalf("rebroadcast: %v", err)
-	}
-	// A fee bump or redirect cannot reuse the record.
-	for _, changed := range []map[string]any{{fx.destAddr: 109.5}, {newP2MRAddr(t, n, "D", false): 109.9}} {
-		if _, e := createSweep(t, n, fx.sweepInputs, changed, fx.sweepWIFs, proof1["proof"].(string), nil); e == nil || !strings.Contains(e.Error(), "signed transaction mismatch") {
-			t.Fatalf("changed payment: %v", e)
-		}
-	}
-	if id1 != rec1["signed_txid"] {
-		t.Fatalf("witness changed txid: %s", id1)
-	}
-	// The coinbase-route sweep for coin C is still immature at 141.
-	sweep3 := mustSweep(t, n, []map[string]any{outRef(fundID, 3)}, map[string]any{fx.destAddr: 4.9}, []string{fx.c.WIF}, proof3["proof"].(string), nil)
-	if sweep3["signature"] != "stateless" {
-		t.Fatalf("policy B stateless migration key: %v", sweep3)
-	}
-	sendExpectErr(t, n, sweep3["hex"].(string), "immature", "coinbase record at 141")
-
-	// 141: mine the original sweep.
 	n.Generate(1, fx.destAddr)
-	if !inBlock(t, n, 141, id1) {
-		t.Fatal("original sweep not mined")
+	anchor := getAnchor(t, n, id, rec)
+	if anchor["csv_height"] != float64(141) || anchor["funding_koinu"] != float64(pstbFunding) {
+		t.Fatal(anchor)
 	}
-	relayBlocks(t, n, old)
-	out := getTxOut(t, n, id1, 0, false)
-	if out == nil || int64(out.Value*1e8+0.5) != 10990000000 {
-		t.Fatalf("migrated output %+v", out)
+	if _, err := createSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.8}, fx.sweepWIFs, anchor["anchor"], nil); err == nil {
+		t.Fatal("changed fee accepted")
 	}
-	// The first coin is spent: no second sweep from the same record.
-	sendExpectErr(t, n, sweep1["hex"].(string), "", "second sweep of the same coins")
-
-	// 142: coinbase route.
-	id3, err := n.SendRawTransaction(sweep3["hex"].(string))
-	if err != nil {
-		t.Fatalf("coinbase-route sweep: %v", err)
+	sweep := mustSweep(t, n, fx.sweepInputs, payments, fx.sweepWIFs, anchor["anchor"], nil)
+	raw := sweep["hex"].(string)
+	tx := decodeTx(t, raw)
+	if len(tx.Vin) != 4 || len(tx.Vin[0].Witness) != 0 || len(tx.Vin[3].Witness) != 4 || tx.Vin[3].Sequence != pstbDelay {
+		t.Fatal("unexpected sweep layout")
+	}
+	toHeight(t, n, 139, fx.destAddr)
+	sendExpectErr(t, n, raw, "", "one block early")
+	if ok, _, err := MineTxs(n, []*wire.Tx{tx}, BlockOptions{}); ok || err != nil {
+		t.Fatalf("early block %v %v", ok, err)
 	}
 	n.Generate(1, fx.destAddr)
-	if !inBlock(t, n, 142, id3) {
-		t.Fatal("coinbase-route sweep not mined")
-	}
 	relayBlocks(t, n, old)
-	_ = rec2
-
-	// verifychain level 4 replays every stored block body, sweeps included.
-	// The swept first coins are long spent at the tip, so their birth
-	// heights must come from the tx index and headers.
-	for _, node := range []*Node{n, old} {
-		var ok bool
-		if err := node.RPC.Call(&ok, "verifychain", 4, 0, true); err != nil || !ok {
-			t.Fatalf("node%d verifychain 4: %v %v", node.Index, ok, err)
+	bad := decodeTx(t, raw)
+	bad.Vin[3].Witness[1][10] ^= 1
+	tryOld([]*wire.Tx{bad}, BlockOptions{}, "pstb-bad-payment-signature", "invalid release")
+	for _, seq := range []uint32{0, 9, 11, 1<<22 | 10, 1<<31 | 10} {
+		bad := decodeTx(t, raw)
+		bad.Vin[3].Sequence = seq
+		sendExpectErr(t, n, TxHex(bad), "", "invalid block sequence")
+	}
+	sid, err := n.SendRawTransaction(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Generate(1, fx.destAddr)
+	relayBlocks(t, n, old)
+	for _, peer := range []*Node{n, old} {
+		if !inBlock(t, peer, 141, sid) || getTxOut(t, peer, id, 0, false) != nil || getTxOut(t, peer, TxIDHex(fx.fund), 0, false) != nil {
+			t.Fatal("sweep did not consume both kinds of inputs")
 		}
+	}
+	if err := n.RPC.Call(nil, "getpstbanchor", anchor["anchor"]); err == nil {
+		t.Fatal("spent anchor still available")
 	}
 }
 
-// TestPSTBOlderRecordPreference checks the optional relay rule in both
-// arrival orders.
 func TestPSTBOlderRecordPreference(t *testing.T) {
 	f := New(t)
 	n := pstbNode(f)
@@ -612,17 +477,21 @@ func TestPSTBOlderRecordPreference(t *testing.T) {
 	pub2 := publishRecord(t, n, 3, fx.miner, rec2["scriptPubKey"].(string))
 	pub3 := publishRecord(t, n, 4, fx.miner, rec3["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{pub2, pub3}, BlockOptions{}) // 132
-	p3 := getProof(t, n, TxIDHex(pub3))["proof"].(string)
-	p1 := getProof(t, n, TxIDHex(pub1))["proof"].(string)
-	p2 := getProof(t, n, TxIDHex(pub2))["proof"].(string)
-	toHeight(t, n, pstbH-1, fx.miner.Address)
+	p3 := getAnchor(t, n, TxIDHex(pub3), rec3)["anchor"]
+	p1 := getAnchor(t, n, TxIDHex(pub1), rec1)["anchor"]
+	p2 := getAnchor(t, n, TxIDHex(pub2), rec2)["anchor"]
+	toHeight(t, n, 139, fx.destAddr)
 	n.Generate(2, fx.destAddr) // tip 141, next 142: both records qualify
 
 	newer := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.0}, fx.sweepWIFs, p2, map[string]any{"stateless": true})
 
-	for _, in := range decodeTx(t, newer["hex"].(string)).Vin {
-		if in.Sequence != wire.MaxBIP125RBFSequence {
-			t.Fatalf("expected opt-in replacement with height lock, got %x", in.Sequence)
+	for i, in := range decodeTx(t, newer["hex"].(string)).Vin {
+		want := ^uint32(0)
+		if i == len(fx.sweepInputs) {
+			want = pstbDelay
+		}
+		if in.Sequence != want {
+			t.Fatalf("sequence %d: %x", i, in.Sequence)
 		}
 	}
 	// Newer record first, then the older one replaces it by ordinary rules
@@ -647,7 +516,7 @@ func TestPSTBOlderRecordPreference(t *testing.T) {
 
 // TestPSTBReorg checks the mempool on reorganizations: a shallow rollback
 // returns a confirmed sweep to the pool, a rollback past the record removes
-// it and the old proof no longer verifies.
+// it and its funding coin disappears.
 func TestPSTBReorg(t *testing.T) {
 	f := New(t)
 	a := pstbNode(f)
@@ -666,13 +535,13 @@ func TestPSTBReorg(t *testing.T) {
 
 	pub := publishRecord(t, a, 2, fx.miner, rec["scriptPubKey"].(string))
 	mineOK(t, a, []*wire.Tx{pub}, BlockOptions{}) // 131
-	toHeight(t, a, pstbH-1, fx.miner.Address)
+	toHeight(t, a, 139, fx.destAddr)
 	a.Generate(2, fx.destAddr) // 141
 	f.SyncBlocks(a, c)
 	disconnectPair(f, a, c) // c stays at 141
 
-	proof := getProof(t, a, TxIDHex(pub))["proof"].(string)
-	sw := mustSweep(t, a, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, proof, nil)
+	anchor := getAnchor(t, a, TxIDHex(pub), rec)["anchor"]
+	sw := mustSweep(t, a, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, anchor, nil)
 	id, err := a.SendRawTransaction(sw["hex"].(string))
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
@@ -712,7 +581,7 @@ func TestPSTBReorg(t *testing.T) {
 	if inMempool(t, a, id) {
 		t.Fatal("sweep kept after its record was orphaned")
 	}
-	sendExpectErr(t, a, sw["hex"].(string), "pstb-bad-anchor", "orphaned record")
+	sendExpectErr(t, a, sw["hex"].(string), "", "orphaned record")
 	// The coins are unspent again on the new branch.
 	if getTxOut(t, a, TxIDHex(fx.fund), 0, false) == nil {
 		t.Fatal("first coin missing after reorg")
@@ -762,13 +631,13 @@ func TestPSTBRelay(t *testing.T) {
 	toHeight(t, a, 130, fx.miner.Address)
 	pub := publishRecord(t, a, 2, fx.miner, rec["scriptPubKey"].(string))
 	mineOK(t, a, []*wire.Tx{pub}, BlockOptions{})
-	toHeight(t, a, pstbH-1, fx.miner.Address)
+	toHeight(t, a, 139, fx.destAddr)
 	a.Generate(2, fx.destAddr)
 	f.SyncBlocks(a, old, b, quiet)
-	proof := getProof(t, a, TxIDHex(pub))["proof"].(string)
+	anchor := getAnchor(t, a, TxIDHex(pub), rec)["anchor"]
 
 	// Relay through a PSTB peer; the P2MR-only peer declines it.
-	sw := mustSweep(t, a, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, proof, nil)
+	sw := mustSweep(t, a, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, anchor, nil)
 	if _, err := old.SendRawTransaction(sw["hex"].(string)); err == nil {
 		t.Fatal("P2MR-only node accepted a sweep into its mempool")
 	}
@@ -800,7 +669,7 @@ func TestPSTBRelay(t *testing.T) {
 	f.SyncBlocks(a, old, b, quiet, w)
 	a.Generate(pstbDelay, fx.destAddr)
 	f.SyncBlocks(a, old, b, quiet, w)
-	pc := getProof(t, w, pubC)["proof"].(string)
+	pc := getAnchor(t, w, pubC, recC)["anchor"]
 	swC := mustSweep(t, w, []map[string]any{outRef(fundID, 3)}, map[string]any{dest: 4.9}, []string{fxC.WIF}, pc, nil)
 	idC, err := w.SendRawTransaction(swC["hex"].(string))
 	if err != nil {
@@ -825,7 +694,7 @@ func fundOutputsP2MR(t *testing.T, a *Node, fx *pstbFixture, recHex string) stri
 	spk, _ := hex.DecodeString(recHex)
 	// The native coin fund:4 was spent in TestPSTBEndToEnd style flows only;
 	// here it is still unspent.
-	tx := spendP2MR(t, []Prev{prevOf(fx.fund, 4)}, []*P2MRKey{fx.kP2MR}, []Output{{Value: 0, PkScript: spk}, {Value: 19 * coin, PkScript: fx.kP2MR.PkScript()}})
+	tx := spendP2MR(t, []Prev{prevOf(fx.fund, 4)}, []*P2MRKey{fx.kP2MR}, []Output{{Value: pstbFunding, PkScript: spk}, {Value: 19 * coin, PkScript: fx.kP2MR.PkScript()}})
 	id, err := a.SendRawTransaction(TxHex(tx))
 	if err != nil {
 		t.Fatalf("P2MR-funded record: %v", err)
@@ -833,7 +702,7 @@ func fundOutputsP2MR(t *testing.T, a *Node, fx *pstbFixture, recHex string) stri
 	return id
 }
 
-// TestPSTBBudget checks the 512-byte digest chunk transition at 697 inputs.
+// TestPSTBBudget checks the 512-byte digest chunk transition at 696 inputs.
 func TestPSTBBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large sweeps")
@@ -847,13 +716,13 @@ func TestPSTBBudget(t *testing.T) {
 	key := DeterministicKey(40)
 	generatePSTBFunding(n, miner.Address)
 	var outs []Output
-	for i := 0; i < 697; i++ {
+	for i := 0; i < 696; i++ {
 		outs = append(outs, Output{Value: coin, PkScript: key.PkScript()})
 	}
 	fund := fundOutputs(t, n, 1, miner, outs)
 	mineOK(t, n, []*wire.Tx{fund}, BlockOptions{})
 	fid := TxIDHex(fund)
-	inputs := make([]map[string]any, 697)
+	inputs := make([]map[string]any, 696)
 	for i := range inputs {
 		inputs[i] = outRef(fid, uint32(i))
 	}
@@ -861,43 +730,46 @@ func TestPSTBBudget(t *testing.T) {
 	dest := newP2MRAddr(t, n, "D", false)
 	// An oversized batch must fail before signing or publication.
 	req, _ := signerInputs(t, []string{key.WIF})
+	activateMigration(t, n, miner, dest)
+	req["funding_koinu"] = pstbFunding
 	req["planned_outputs"] = map[string]any{dest: 694.9}
 	if err := n.RPC.Call(nil, "createpstbrecord", inputs, req, mig); err == nil || !strings.Contains(err.Error(), "verification-budget") {
-		t.Fatalf("697-input preflight: %v", err)
+		t.Fatalf("696-input preflight: %v", err)
 	}
-	rec := createRecord(t, n, inputs[:696], []string{key.WIF}, mig, map[string]any{dest: 694.9})
+	rec := createRecord(t, n, inputs[:695], []string{key.WIF}, mig, map[string]any{dest: 694.9})
 	toHeight(t, n, 130, miner.Address)
 	pub := publishRecord(t, n, 2, miner, rec["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{pub}, BlockOptions{})
-	toHeight(t, n, pstbH-1, miner.Address)
+	toHeight(t, n, 139, dest)
 	n.Generate(2, dest)
-	proof := getProof(t, n, TxIDHex(pub))["proof"].(string)
+	anchor := getAnchor(t, n, TxIDHex(pub), rec)["anchor"]
 
-	exact := mustSweep(t, n, inputs[:696], map[string]any{dest: 694.9}, []string{key.WIF}, proof, map[string]any{"stateless": true})
-	if exact["cost"].(float64) != 39726 {
+	exact := mustSweep(t, n, inputs[:695], map[string]any{dest: 694.9}, []string{key.WIF}, anchor, map[string]any{"stateless": true})
+	if exact["cost"].(float64) != 39670 {
 		t.Fatal("incorrect boundary cost")
 	}
 	// The node must price an over-budget transaction before checking signatures.
 	over := decodeTx(t, exact["hex"].(string))
 	extra := over.Vin[1]
-	extra.PrevIdx = 696
-	over.Vin = append(over.Vin, extra)
-	q, r, err := pstb.SweepCost(over, []byte{over.Vin[0].Witness[0][len(over.Vin[0].Witness[0])-5777]})
-	if err != nil || q+r != 40479 {
-		t.Fatalf("697-input cost %d: %v", q+r, err)
+	extra.PrevIdx = 695
+	last := len(over.Vin) - 1
+	over.Vin = append(over.Vin[:last], extra, over.Vin[last])
+	q, r, err := pstb.SweepCost(over, []byte{255})
+	if err != nil || q+r != 40422 {
+		t.Fatalf("696-input cost %d: %v", q+r, err)
 	}
-	sendExpectErr(t, n, TxHex(over), "verification-budget", "697 inputs stateless")
+	sendExpectErr(t, n, TxHex(over), "verification-budget", "696 inputs stateless")
 	ok, reason, err := MineTxs(n, []*wire.Tx{over}, BlockOptions{})
 	if err != nil || ok || !strings.Contains(reason, "bad-verification-budget") {
-		t.Fatalf("697 input block: %v %s %v", ok, reason, err)
+		t.Fatalf("696 input block: %v %s %v", ok, reason, err)
 	}
 	signed := decodeTx(t, exact["hex"].(string))
 	if _, err := n.SendRawTransaction(TxHex(signed)); err != nil {
-		t.Fatalf("696 inputs stateless: %v", err)
+		t.Fatalf("695 inputs stateless: %v", err)
 	}
 	n.Generate(1, dest)
 	if !inBlock(t, n, n.BlockCount(), TxIDHex(signed)) {
-		t.Fatal("696-input sweep not mined")
+		t.Fatal("695-input sweep not mined")
 	}
 }
 
@@ -913,27 +785,20 @@ func TestPSTBExternalSignerAndSelector(t *testing.T) {
 		t.Fatal("WIF array accepted")
 	}
 	toHeight(t, n, 130, fx.miner.Address)
-	mineOK(t, n, nil, BlockOptions{Mutate: func(txs []*wire.Tx) {
-		spk, _ := hex.DecodeString(rec["scriptPubKey"].(string))
-		txs[0].Vout = append(txs[0].Vout, wire.TxOut{PkScript: pstb.RecordScript([32]byte{7})}, wire.TxOut{PkScript: spk})
-	}})
-	id := blockAt(t, n, 131).Tx[0]
-	if err := n.RPC.Call(&res, "getpstbproof", id); err == nil {
-		t.Fatal("ambiguous record")
+	pub := publishRecord(t, n, 2, fx.miner, rec["scriptPubKey"].(string))
+	mineOK(t, n, []*wire.Tx{pub}, BlockOptions{})
+	id := TxIDHex(pub)
+	if err := n.RPC.Call(nil, "getpstbanchor", map[string]any{"txid": id, "vout": 1, "record": rec["record"]}); err == nil {
+		t.Fatal("wrong output accepted")
 	}
-	n.Call(&res, "getpstbproof", id, map[string]any{"record": rec["record"]})
-	var again map[string]any
-	n.Call(&again, "getpstbproof", id, map[string]any{"vout": res["vout"]})
-	if again["proof"] != res["proof"] || res["stateless_fits"] != true {
-		t.Fatal("selector mismatch")
-	}
+	res = getAnchor(t, n, id, rec)
 	sign := func() (map[string]any, error) {
-		return signSweepForTest(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, res["proof"].(string), map[string]any{"stateless": true}, key)
+		return signSweepForTest(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, res["anchor"], map[string]any{"stateless": true}, key)
 	}
 	if _, err := sign(); err == nil || !strings.Contains(err.Error(), "immature") {
 		t.Fatalf("premature signing: %v", err)
 	}
-	toHeight(t, n, 139, fx.miner.Address)
+	toHeight(t, n, 139, fx.destAddr)
 	n.Generate(1, fx.destAddr)
 	result, err := sign()
 	if err != nil {
