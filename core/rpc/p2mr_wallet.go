@@ -90,15 +90,7 @@ func p2mrWalletActive(net chain.Network, paths *DataPaths) bool {
 
 // A raw transaction or PSBT may have been constructed outside this wallet.
 func prematureP2MRPayment(net chain.Network, paths *DataPaths, tx *wire.Tx) bool {
-	if p2mrWalletActive(net, paths) {
-		return false
-	}
-	for _, out := range tx.Vout {
-		if _, ok := p2mr.ParseScriptPubKey(out.PkScript); ok {
-			return true
-		}
-	}
-	return false
+	return !p2mrWalletActive(net, paths) && consensus.HasP2MROutput(tx)
 }
 
 func execGetNewP2MRAddress(chainName string, paths *DataPaths, params []json.RawMessage) (interface{}, int, string) {

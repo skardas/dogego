@@ -9,6 +9,40 @@ import (
 	"dogego/wire"
 )
 
+// RemoveMatchingWithDescendants removes a set of transactions and its
+// descendant closure under one lock. The predicate must not call back into
+// the pool. Notify listeners only after all affected entries are gone.
+func (p *Pool) RemoveMatchingWithDescendants(match func(*wire.Tx) bool) {
+	p.mu.Lock()
+	var ids []string
+	seen := make(map[string]bool)
+	for id, tx := range p.txs {
+		if match(tx) {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	for i := 0; i < len(ids); i++ {
+		tx := p.txs[ids[i]]
+		hash := tx.TxHash()
+		for vout := range tx.Vout {
+			for _, child := range p.spenders[spentOutpoint{hash: hash, idx: uint32(vout)}] {
+				if !seen[child] {
+					seen[child] = true
+					ids = append(ids, child)
+				}
+			}
+		}
+	}
+	for _, id := range ids {
+		p.removeByDisplayTxidLocked(id)
+	}
+	p.mu.Unlock()
+	for _, id := range ids {
+		p.notifyRemoved(id)
+	}
+}
+
 type blockTxIter func(fn func(uint32, *wire.Tx) error) error
 
 // RemoveForBlock drops mempool transactions included in the block and any that double-spend
