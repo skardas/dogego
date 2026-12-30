@@ -1846,7 +1846,7 @@ func Run(ctx context.Context, cfg Config) error {
 				applog.Line("block", "genesis raw block ready (Core-style chainparams)")
 			}
 		}
-		if contigSeed >= 0 {
+		if contigSeed >= 0 && cfg.Network != chain.Regtest {
 			go runGenesis()
 		} else {
 			runGenesis()
@@ -1906,7 +1906,7 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 			ReconcileGenesisWithContiguous(blockStore)
 		}
-		if contigSeed >= 0 {
+		if contigSeed >= 0 && cfg.Network != chain.Regtest {
 			go runGenesisAfterPurge()
 		} else {
 			runGenesisAfterPurge()
@@ -1920,7 +1920,7 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 			return blockStore.RefreshContiguousTip()
 		}
-		if contigSeed >= 0 {
+		if contigSeed >= 0 && cfg.Network != chain.Regtest {
 			// Soft-seed already set coverage; RefreshContiguousTip/extend loads locators.jnl under
 			// contiguousMu and would stall P2P dial. Background only.
 			go func() {
