@@ -21,8 +21,7 @@ import (
 	"dogego/wire"
 )
 
-// DIP-PSTB functional tests. P2MR activates at p2mrH (120) and PSTB at pstbH;
-// the regtest record delay is 10 blocks.
+// P2MR at 117, preparation at 118, mandatory migration at 130.
 const (
 	pstbH       = 130
 	pstbFunding = coin / 100
@@ -30,7 +29,7 @@ const (
 )
 
 func pstbNode(f *Framework, extra ...string) *Node {
-	args := append([]string{fmt.Sprintf("-p2mrheight=%d", p2mrH), fmt.Sprintf("-pstbheight=%d", pstbH), "-acceptnonstdtxn=false"}, extra...)
+	args := append([]string{"-p2mrheight=117", "-pstbcommitheight=118", fmt.Sprintf("-pstbheight=%d", pstbH), "-acceptnonstdtxn=false"}, extra...)
 	return f.AddNode(NodeOptions{ExtraArgs: args})
 }
 
@@ -334,6 +333,93 @@ func legacyFixture(t *testing.T, n *Node) *pstbFixture {
 	fx.destAddr = newP2MRAddr(t, n, "D", true)
 	return fx
 }
+func TestPSTBPreparedSweepAtCutover(t *testing.T) {
+	f := New(t)
+	n := pstbNode(f)
+	n.Opts.Wallet = true
+	n.Start()
+	fx := legacyFixture(t, n)
+	fundSponsors(t, n, fx.miner)
+	toHeight(t, n, 117, fx.miner.Address)
+	outputs := map[string]any{fx.destAddr: 109.9}
+	req, _ := signerInputs(t, fx.sweepWIFs)
+	req["funding_koinu"], req["planned_outputs"] = pstbFunding, outputs
+	if err := n.RPC.Call(nil, "createpstbrecord", fx.sweepInputs, req, fx.migAddr); err == nil {
+		t.Fatal("wallet prepared before H_C was confirmed")
+	}
+	n.Generate(1, fx.miner.Address)
+	var info map[string]any
+	n.Call(&info, "getpstbinfo")
+	if info["status"] != "preparing" || info["commit_height"] != float64(118) || info["height"] != float64(130) {
+		t.Fatal(info)
+	}
+	rec := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, outputs)
+	pub := publishRecord(t, n, 2, fx.miner, rec["scriptPubKey"].(string))
+	// Legacy inputs and new P2PKH outputs remain valid during preparation.
+	pay := fundOutputs(t, n, 4, fx.miner, []Output{{Value: 7 * coin, PkScript: fx.a.PkScript()}})
+	mineOK(t, n, []*wire.Tx{pub, pay}, BlockOptions{})
+	meta := getAnchor(t, n, TxIDHex(pub), rec)
+	if meta["csv_height"] != float64(129) || meta["matures_at"] != float64(130) {
+		t.Fatal(meta)
+	}
+	sw := mustSweep(t, n, fx.sweepInputs, outputs, fx.sweepWIFs, meta["anchor"], map[string]any{"stateless": true})
+	raw, id := sw["hex"].(string), sw["txid"].(string)
+	tx := decodeTx(t, raw)
+	if tx.LockTime != 129 {
+		t.Fatal("missing signed height lock")
+	}
+	for _, in := range tx.Vin[:len(tx.Vin)-1] {
+		if in.Sequence != wire.SequenceFinal-1 {
+			t.Fatal("inactive legacy height lock")
+		}
+	}
+	var job map[string]any
+	n.Call(&job, "schedulepstbsweeps", []string{raw})
+	if job["first_height"] != float64(130) {
+		t.Fatal(job)
+	}
+	toHeight(t, n, 128, fx.miner.Address)
+	waitSchedule(t, f, n, "waiting for maturity")
+	if inMempool(t, n, id) {
+		t.Fatal("premature release")
+	}
+	// Check ordinary transaction finality on the signed template itself.
+	// The commitment input is absent, so its CSV lock cannot mask a failure.
+	base := *tx
+	base.Vin = tx.Vin[:len(tx.Vin)-1]
+	if consensus.IsFinalTx(&base, 129, 0) || !consensus.IsFinalTx(&base, 130, 0) {
+		t.Fatal("wrong legacy finality boundary")
+	}
+	if ok, reason, err := MineTxs(n, []*wire.Tx{&base}, BlockOptions{}); err != nil || ok || !strings.Contains(reason, "non-final") {
+		t.Fatalf("expected non-final template at 129: %v %s %v", ok, reason, err)
+	}
+	if ok, reason, err := MineTxs(n, []*wire.Tx{tx}, BlockOptions{}); err != nil || ok || reason == "" {
+		t.Fatalf("accepted sweep for block 129: %v %s %v", ok, reason, err)
+	}
+	beforeCutover := n.Generate(1, fx.miner.Address)[0]
+	waitMempool(t, f, n, id, true)
+	if ok, reason, err := MineTxs(n, []*wire.Tx{&base}, BlockOptions{}); err != nil || ok || !strings.Contains(reason, "pstb-p2pkh-spend-without-sweep") {
+		t.Fatalf("expected mandatory migration at 130: %v %s %v", ok, reason, err)
+	}
+	n.Generate(1, fx.destAddr)
+	if !inBlock(t, n, 130, id) {
+		t.Fatal("prepared sweep missing from first mandatory block")
+	}
+
+	// Disconnect both blocks. The commitment survives but the next block
+	// is back in preparation, so the scheduler must pause again.
+	n.Call(nil, "invalidateblock", beforeCutover)
+	n.Call(&info, "getpstbinfo")
+	if n.BlockCount() != 128 || info["status"] != "preparing" || info["active_next_block"] != false {
+		t.Fatal(info)
+	}
+	waitSchedule(t, f, n, "waiting for maturity")
+	waitMempool(t, f, n, id, false)
+	if getTxOut(t, n, TxIDHex(pub), 0, false) == nil {
+		t.Fatal("commitment not restored after rollback")
+	}
+}
+
 func TestPSTBEndToEnd(t *testing.T) {
 	f := New(t)
 	n, old := pstbNode(f), p2mrNode(f)
@@ -370,7 +456,7 @@ func TestPSTBEndToEnd(t *testing.T) {
 		t.Fatal("legacy payment dropped before activation")
 	}
 	n.Call(&info, "getpstbinfo")
-	if info["status"] != "scheduled" || info["active_next_block"] != false {
+	if info["status"] != "preparing" || info["active_next_block"] != false {
 		t.Fatalf("getpstbinfo at 128: %v", info)
 	}
 	mineOK(t, n, nil, BlockOptions{}) // 129: the next block enforces PSTB
@@ -498,7 +584,7 @@ func TestPSTBOlderRecordPreference(t *testing.T) {
 	newer := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.0}, fx.sweepWIFs, p2, map[string]any{"stateless": true})
 
 	for i, in := range decodeTx(t, newer["hex"].(string)).Vin {
-		want := ^uint32(0)
+		want := wire.SequenceFinal - 1
 		if i == len(fx.sweepInputs) {
 			want = pstbDelay
 		}

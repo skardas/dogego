@@ -145,11 +145,7 @@ func (a MempoolAdmission) standardPolicy() StandardPolicy {
 	if P2MRActive(a.nextBlockHeight(), a.Net) {
 		pol.P2MR = true
 	}
-	if PSTBActive(a.nextBlockHeight(), a.Net) {
-		// DIP-PSTB: a verified sweep is standard once PSTB applies to the
-		// next block; before that the reserved witness stays nonstandard.
-		pol.AllowPSTB = true
-	}
+	pol.PSTBFlags = pstbFlagsAt(a.nextBlockHeight(), a.Net)
 	return pol
 }
 

@@ -84,7 +84,7 @@ func (s *sweepScheduler) maturity(g *pstbrecords.Group, paths *DataPaths) (int64
 	for _, tx := range g.Sweeps {
 		in := tx.Vin[len(tx.Vin)-1]
 		e, ok := view.Lookup(in.PrevHash, in.PrevIdx)
-		if !ok || e.Height <= 0 || !consensus.PSTBActive(e.Height, s.net) {
+		if !ok || e.Height <= 0 || !consensus.PSTBCommitActive(e.Height, s.net) {
 			known = false
 			continue
 		}
@@ -113,8 +113,11 @@ func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j Heade
 	if err != nil || h != paths.Utxo.TipHeight() {
 		return "waiting for chain sync"
 	}
-	if !consensus.PSTBActive(h, s.net) {
+	if !consensus.PSTBCommitActive(h, s.net) {
 		return "blocked: PSTB inactive"
+	}
+	if !consensus.PSTBActive(h+1, s.net) {
+		return "waiting for maturity"
 	}
 	if first, _ := s.maturity(g, paths); h+1 < first {
 		return "waiting for maturity"

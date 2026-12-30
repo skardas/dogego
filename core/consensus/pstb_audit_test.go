@@ -90,7 +90,7 @@ func TestChainPrevOutViewHeights(t *testing.T) {
 }
 
 func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
-	withPSTBHeight(t, 100, 110)
+	withPSTBHeight(t, 98, 110)
 	sig := make([]byte, 5777)
 	sig[0] = 255
 	tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, 697), Vout: []wire.TxOut{{PkScript: p2mr.ScriptPubKey([32]byte{1})}, {PkScript: pstb.AuthorizationScript([32]byte{})}}}
@@ -103,9 +103,13 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 	tx.Vin[696].Witness = [][]byte{make([]byte, 48), sig, pstb.Body([32]byte{}, 10), {pstb.Control}}
 	tx.Vin[696].Sequence = 10
 	spent[696].PkScript = pstb.RecordScript([32]byte{}, 10)
-	target := &TemplateTarget{Net: witnessTestNet, Height: 109}
+	target := &TemplateTarget{Net: witnessTestNet, Height: 98}
 	if c, err := templateVerificationCost(tx, spent, target); err != nil || c != 0 {
 		t.Fatalf("reservation: %d %v", c, err)
+	}
+	target.Height = 109
+	if _, err := templateVerificationCost(tx, spent, target); !errors.Is(err, pstb.ErrImmature) {
+		t.Fatalf("sweep before mandatory activation: %v", err)
 	}
 	target.Height++
 	for _, tt := range []*TemplateTarget{target, nil} {
@@ -158,7 +162,7 @@ func TestPSTBV2BranchValidation(t *testing.T) {
 	if cost, err := TxVerificationCost(tx, spent, flags); err != nil || cost != 202 {
 		t.Fatalf("cost %d: %v", cost, err)
 	}
-	ctx := pstb.Context{Genesis: [32]byte(v["G"]), Height: 1540, ActivationHeight: 50, Delay: 1440}
+	ctx := pstb.Context{Genesis: [32]byte(v["G"]), Height: 1540, CommitHeight: 50, ActivationHeight: 50, Delay: 1440}
 	if err := pstb.VerifySweep(ctx, tx, coins); err != nil {
 		t.Fatal(err)
 	}

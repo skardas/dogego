@@ -175,10 +175,10 @@ func HasPMKBReservation(tx *wire.Tx, spent []PrevOut) bool {
 // witness only in the reserved PMKB framing; witnesses on other non-witness
 // inputs are rejected per input during script verification.
 func CheckWitnessContainer(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) error {
-	if flags&ScriptVerifyPSTB != 0 && !IsCoinbaseTx(tx) {
+	if flags&pstbFlags != 0 && !IsCoinbaseTx(tx) {
 		// DIP-PSTB: every P2PKH spend is a sweep; detect it from the spent
 		// outputs even when the witness is missing.
-		if _, err := checkPSTBInputs(tx, spent); err != nil {
+		if _, err := checkPSTBInputs(tx, spent, flags); err != nil {
 			return err
 		}
 	}
@@ -252,8 +252,8 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 		if !scriptCastToBool(prog) {
 			return fmt.Errorf("script-verify: witness program evaluates false")
 		}
-		if flags&ScriptVerifyPSTB != 0 && ver == p2mr.WitnessVersion && pstb.IsLeaf(in.Witness) {
-			if ok, err := checkPSTBInputs(tx, w.spent); err != nil {
+		if flags&pstbFlags != 0 && ver == p2mr.WitnessVersion && pstb.IsLeaf(in.Witness) {
+			if ok, err := checkPSTBInputs(tx, w.spent, flags); err != nil {
 				return err
 			} else if !ok {
 				return pstb.ErrAnchor
@@ -341,8 +341,8 @@ func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (
 	if flags&ScriptVerifyP2MR == 0 || IsCoinbaseTx(tx) {
 		return 0, nil
 	}
-	if flags&ScriptVerifyPSTB != 0 {
-		ok, err := checkPSTBInputs(tx, spent)
+	if flags&pstbFlags != 0 {
+		ok, err := checkPSTBInputs(tx, spent, flags)
 		if err != nil {
 			return 0, err
 		}
@@ -482,8 +482,8 @@ func CheckBlockWitness(txs []*wire.Tx, height int64, net chain.Network) error {
 // consensusWitnessFlags returns ScriptVerifyP2MR when witness data is valid
 // at height, for checks that run even when script execution is skipped.
 func consensusWitnessFlags(height int64, net chain.Network) ScriptVerifyFlags {
-	if PSTBActive(height, net) {
-		return ScriptVerifyWitness | ScriptVerifyP2MR | ScriptVerifyPSTB
+	if phase := pstbFlagsAt(height, net); phase != 0 {
+		return ScriptVerifyWitness | ScriptVerifyP2MR | phase
 	}
 	if P2MRActive(height, net) {
 		return ScriptVerifyWitness | ScriptVerifyP2MR
@@ -603,8 +603,8 @@ func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error 
 		}
 		var root [32]byte
 		copy(root[:], prog)
-		if pol.AllowPSTB && pstb.IsLeaf(tx.Vin[i].Witness) {
-			if ok, err := checkPSTBInputs(tx, spent); err == nil && ok {
+		if pol.PSTBFlags&pstbFlags != 0 && pstb.IsLeaf(tx.Vin[i].Witness) {
+			if ok, err := checkPSTBInputs(tx, spent, pol.PSTBFlags); err == nil && ok {
 				continue
 			}
 		}

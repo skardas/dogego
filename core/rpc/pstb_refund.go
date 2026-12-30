@@ -64,7 +64,8 @@ func refundSigner(paths *DataPaths, f [32]byte, external string) (pk [48]byte, s
 }
 
 func refundHeight(net chain.Network, e store.UtxoEntry) int64 {
-	return max(consensus.PSTBFundingMaturity(net, e.Height, e.Coinbase), e.Height+pstb.RefundDelay(consensus.PSTBDelay(net)))
+	// Refunds depend on H_C, never on the mandatory sweep height.
+	return max(consensus.PSTBCoinMaturity(net, e.Height, e.Coinbase), e.Height+pstb.RefundDelay(consensus.PSTBDelay(net)))
 }
 
 func refundTx(prev [32]byte, index uint32, amount, delay int64, c, f [32]byte, pk [48]byte) *wire.Tx {
@@ -148,7 +149,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 		return nil, -8, "refund would be dust"
 	}
 	view := consensus.UtxoPrevOutView{Source: paths.Utxo}
-	flags := consensus.ScriptVerifyPSTB | consensus.ScriptVerifyP2MR | consensus.ScriptVerifyWitness
+	flags := consensus.ScriptFlagsForChain(height, net, nil)
 	if err := consensus.CheckTransactionFlags(tx, true, flags); err != nil {
 		return nil, -8, err.Error()
 	}
@@ -162,7 +163,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	if err := consensus.CheckSoftDustFee(tx, view); err != nil {
 		return nil, -8, err.Error()
 	}
-	ctx := pstb.Context{Genesis: consensus.GenesisWire(net), Height: height, ActivationHeight: consensus.PSTBActivationHeight(net), Delay: delay}
+	ctx := pstb.Context{Genesis: consensus.GenesisWire(net), Height: height, CommitHeight: consensus.PSTBCommitHeight(net), ActivationHeight: consensus.PSTBActivationHeight(net), Delay: delay}
 	coin := pstb.SpentOutput{Value: entry.Value, Height: entry.Height, PkScript: entry.PkScript}
 	digest, err := pstb.RefundDigest(ctx, tx, coin)
 	if err != nil {

@@ -26,6 +26,8 @@ func BuildSoftforksForTip(j consensus.HeaderChain, tip int64, net chain.Network)
 		soft = append(soft, map[string]interface{}{"id": "p2mr", "height": h, "reject": map[string]interface{}{"status": tip >= h}})
 	}
 	if h := consensus.PSTBActivationHeight(net); h != consensus.NoActivationHeight {
+		hc := consensus.PSTBCommitHeight(net)
+		soft = append(soft, map[string]interface{}{"id": "pstbcommit", "height": hc, "reject": map[string]interface{}{"status": tip >= hc}})
 		soft = append(soft, map[string]interface{}{"id": "pstb", "height": h, "reject": map[string]interface{}{"status": tip >= h}})
 	}
 	bip9 := map[string]interface{}{}

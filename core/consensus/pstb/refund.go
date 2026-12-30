@@ -85,7 +85,7 @@ func RefundDigest(ctx Context, tx *wire.Tx, coin SpentOutput) ([32]byte, error) 
 	in := tx.Vin[0]
 	w := in.Witness
 	if ctx.Delay <= 0 || ctx.Delay > 65535/30 || int64(in.Sequence) != RefundDelay(ctx.Delay) ||
-		coin.Height <= 0 || coin.Height < ctx.ActivationHeight || coin.Value < tx.Vout[0].Value {
+		ctx.CommitHeight <= 0 || coin.Height < ctx.CommitHeight || coin.Value < tx.Vout[0].Value {
 		return zero, ErrAnchor
 	}
 	if ctx.Height < coin.Height || ctx.Height-coin.Height < RefundDelay(ctx.Delay) {

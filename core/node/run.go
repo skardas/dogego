@@ -282,6 +282,12 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("%w - only one dogego node per network datadir; stop the other process first", err)
 	}
 	defer procLock.Release()
+	if cfg.Network == chain.Regtest {
+		if err := pinPSTBHeights(chainDataAbs, consensus.P2MRActivationHeight(cfg.Network),
+			consensus.PSTBCommitHeight(cfg.Network), consensus.PSTBActivationHeight(cfg.Network)); err != nil {
+			return fmt.Errorf("regtest PSTB deployment: %w", err)
+		}
+	}
 	updateChecker := cfg.UpdateChecker
 	if updateChecker == nil {
 		updateChecker = version.NewUpdateChecker(baseDataAbs)

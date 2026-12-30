@@ -57,6 +57,8 @@ func execGetDeploymentInfo(j HeaderJournal, raw *store.RawBlockStore, paths *Dat
 		deployments["p2mr"] = map[string]interface{}{"type": "buried", "height": h, "active": height >= h}
 	}
 	if h := consensus.PSTBActivationHeight(net); h != consensus.NoActivationHeight {
+		hc := consensus.PSTBCommitHeight(net)
+		deployments["pstbcommit"] = map[string]interface{}{"type": "buried", "height": hc, "active": height >= hc}
 		deployments["pstb"] = map[string]interface{}{"type": "buried", "height": h, "active": height >= h}
 	}
 	for _, dep := range p.Deployments {

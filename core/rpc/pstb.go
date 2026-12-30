@@ -180,8 +180,8 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 			return nil, code, msg
 		}
 	}
-	if !consensus.PSTBActive(paths.Utxo.TipHeight(), net) {
-		return nil, -8, "PSTB v2 funding requires activation"
+	if !consensus.PSTBCommitActive(paths.Utxo.TipHeight(), net) {
+		return nil, -8, "PSTB funding requires a confirmed preparation block"
 	}
 	if req.Funding <= 0 || req.Funding > consensus.MaxMoney {
 		return nil, -8, "positive funding_koinu required"
@@ -204,6 +204,12 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	tx, code, msg := buildPSTBTx(chainName, coins, outs, req.LockTime, req.Replaceable)
 	if code != 0 {
 		return nil, code, msg
+	}
+	// Lock each old signature to H_S even if an external signer takes
+	// both RPC rounds across the mandatory activation boundary.
+	tx.LockTime = uint32(consensus.PSTBActivationHeight(net) - 1)
+	for i := range tx.Vin {
+		tx.Vin[i].Sequence = pstb.LegacySequence(tx.LockTime)
 	}
 	delay := consensus.PSTBDelay(net)
 	refund, err := pstbRefundRoot(net, req.RefundAddress)
@@ -253,7 +259,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -8, err.Error()
 	}
 	if req.Signatures == nil {
-		return map[string]any{"complete": false, "refund_address": req.RefundAddress, "refund_delay": refundDelay, "message": hex.EncodeToString(m[:]), "genesis_wire": hex.EncodeToString(genesis[:]),
+		return map[string]any{"complete": false, "sweep_height": consensus.PSTBActivationHeight(net), "locktime": tx.LockTime, "refund_address": req.RefundAddress, "refund_delay": refundDelay, "message": hex.EncodeToString(m[:]), "genesis_wire": hex.EncodeToString(genesis[:]),
 			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]), "first_outpoint": hex.EncodeToString(a), "birth": birth, "list_k": hex.EncodeToString(list),
 			"fee_koinu": value, "funding_koinu": req.Funding, "delay": delay, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}, 0, ""
 	}
@@ -282,7 +288,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -4, "createpstbrecord: cannot save the signed base: " + err.Error()
 	}
 	return map[string]interface{}{
-		"complete": true, "recovery": plan,
+		"complete": true, "recovery": plan, "sweep_height": consensus.PSTBActivationHeight(net), "locktime": tx.LockTime,
 		"record": rec.C, "refund_address": req.RefundAddress, "refund_delay": refundDelay,
 		"funding_koinu": req.Funding, "fee_koinu": value, "funding_address": chain.WitnessAddressFromScript(net, pstb.FundingScript(c, delay, refund)),
 		"scriptPubKey":   hex.EncodeToString(pstb.FundingScript(c, delay, refund)),
@@ -328,7 +334,7 @@ func resolveFunding(paths *DataPaths, net chain.Network, raw json.RawMessage) (r
 		return ref, c, entry, e
 	}
 	entry, ok := paths.Utxo.Lookup(ref.Txid, *ref.Vout)
-	if !ok || entry.Value <= 0 || !consensus.PSTBActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.FundingScript(c, consensus.PSTBDelay(net), refund)) {
+	if !ok || entry.Value <= 0 || !consensus.PSTBCommitActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.FundingScript(c, consensus.PSTBDelay(net), refund)) {
 		err = fmt.Errorf("missing, spent or mismatched PSTB v2 funding output")
 	}
 	return
@@ -428,7 +434,12 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if len(tx.Vin) != len(saved.Vin) {
 		return nil, -8, "signed transaction mismatch: input count"
 	}
+	// Reconstruct the scheduled lock independently of the saved bytes.
+	if saved.LockTime != 0 || entry.Height < consensus.PSTBActivationHeight(net) {
+		tx.LockTime = uint32(consensus.PSTBActivationHeight(net) - 1)
+	}
 	for i := range tx.Vin {
+		tx.Vin[i].Sequence = pstb.LegacySequence(tx.LockTime)
 		tx.Vin[i].Script = saved.Vin[i].Script
 	}
 	if len(saved.Vout) < 2 {
@@ -474,7 +485,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		return nil, -4, "invalid migration key"
 	}
 	genesis := consensus.GenesisWire(net)
-	ctx := pstb.Context{Genesis: genesis, Height: height, ActivationHeight: consensus.PSTBActivationHeight(net), Delay: delay}
+	ctx := pstb.Context{Genesis: genesis, Height: height, CommitHeight: consensus.PSTBCommitHeight(net), ActivationHeight: consensus.PSTBActivationHeight(net), Delay: delay}
 	digest, err := pstb.ReleaseDigest(ctx, tx, spent)
 	if err != nil {
 		return nil, -8, err.Error()
@@ -577,7 +588,8 @@ func execGetPSTBInfo(chainName string, j HeaderJournal) (interface{}, int, strin
 		}
 	}
 	res := map[string]interface{}{
-		"version": 2, "refund_delay": pstb.RefundDelay(consensus.PSTBDelay(net)), "leaf_version": "d6", "active_next_block": consensus.PSTBActive(tip+1, net),
+		"version": 2, "commit_active_next_block": consensus.PSTBCommitActive(tip+1, net),
+		"refund_delay": pstb.RefundDelay(consensus.PSTBDelay(net)), "leaf_version": "d6", "active_next_block": consensus.PSTBActive(tip+1, net),
 		"delay":       consensus.PSTBDelay(net),
 		"node_pstb":   chain.PSTBRelayEnabled(net),
 		"service_bit": 25,
@@ -590,10 +602,14 @@ func execGetPSTBInfo(chainName string, j HeaderJournal) (interface{}, int, strin
 	if h == consensus.NoActivationHeight {
 		res["status"] = "unscheduled"
 		res["height"] = nil
+		res["commit_height"] = nil
 	} else {
 		res["height"] = h
+		res["commit_height"] = consensus.PSTBCommitHeight(net)
 		if tip+1 >= h {
 			res["status"] = "active"
+		} else if consensus.PSTBCommitActive(tip+1, net) {
+			res["status"] = "preparing"
 		} else {
 			res["status"] = "scheduled"
 		}

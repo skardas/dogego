@@ -14,9 +14,13 @@ import (
 func withPSTBHeight(t *testing.T, hp, hd int64) {
 	t.Helper()
 	withP2MRHeight(t, hp)
-	old := regtestPSTBHeight.Load()
-	regtestPSTBHeight.Store(hd)
-	t.Cleanup(func() { regtestPSTBHeight.Store(old) })
+	old := regtestPSTB.Load()
+	t.Cleanup(func() { regtestPSTB.Store(old) })
+	if hd == NoActivationHeight {
+		regtestPSTB.Store(nil)
+	} else if err := SetRegtestPSTBHeights(hp+1, hd); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPSTBActivation(t *testing.T) {
@@ -24,20 +28,26 @@ func TestPSTBActivation(t *testing.T) {
 	if PSTBActive(1000, witnessTestNet) {
 		t.Fatal("unscheduled PSTB active")
 	}
-	if err := SetRegtestPSTBHeight(100); err == nil {
-		t.Fatal("H_S == H_P accepted")
+	for _, pair := range [][2]int64{{100, 120}, {101, 110}, {101, 101}, {101, 0}, {0, 130}, {101, wire.LocktimeThreshold + 1}} {
+		if err := SetRegtestPSTBHeights(pair[0], pair[1]); err == nil || PSTBCommitActive(1000, witnessTestNet) {
+			t.Fatalf("invalid activation pair %v", pair)
+		}
 	}
-	if err := SetRegtestPSTBHeight(110); err != nil {
+	if err := SetRegtestPSTBHeights(101, 111); err != nil {
 		t.Fatal(err)
 	}
-	if PSTBActive(109, witnessTestNet) || !PSTBActive(110, witnessTestNet) {
+	if PSTBActive(110, witnessTestNet) || !PSTBActive(111, witnessTestNet) {
 		t.Fatal("PSTB boundary")
 	}
-	if f := ScriptFlagsForChain(110, witnessTestNet, nil); f&ScriptVerifyPSTB == 0 || f&ScriptVerifyP2MR == 0 {
+	if f := ScriptFlagsForChain(111, witnessTestNet, nil); f&ScriptVerifyPSTB == 0 || f&ScriptVerifyP2MR == 0 {
 		t.Fatalf("flags %x", f)
 	}
-	if f := consensusWitnessFlags(109, witnessTestNet); f&ScriptVerifyPSTB != 0 {
-		t.Fatalf("flags before H_S %x", f)
+	for h, want := range map[int64]ScriptVerifyFlags{100: 0, 101: ScriptVerifyPSTBPrepare, 110: ScriptVerifyPSTBPrepare, 111: ScriptVerifyPSTB} {
+		for _, flags := range []ScriptVerifyFlags{consensusWitnessFlags(h, witnessTestNet), ScriptFlagsForChain(h, witnessTestNet, nil), ScriptFlagsForMempool(h, witnessTestNet, nil)} {
+			if flags&pstbFlags != want {
+				t.Fatalf("height %d: got flags %x, want phase %x", h, flags, want)
+			}
+		}
 	}
 	// Mainnet and testnet are never scheduled.
 	if PSTBActive(1<<40, chain.MainnetDogecoin) || PSTBActive(1<<40, chain.RebootTestnet) {
@@ -51,7 +61,7 @@ func TestPSTBActivation(t *testing.T) {
 	}
 	// Without P2MR no PSTB height can be set.
 	regtestP2MRHeight.Store(NoActivationHeight)
-	if err := SetRegtestPSTBHeight(200); err == nil {
+	if err := SetRegtestPSTBHeights(150, 200); err == nil {
 		t.Fatal("PSTB without P2MR")
 	}
 }
@@ -157,6 +167,12 @@ func TestPSTBD6RequiresLegacyAndNoAnnex(t *testing.T) {
 }
 
 func TestPSTBFundingMaturity(t *testing.T) {
+	withPSTBHeight(t, 100, 130)
+	for h, want := range map[int64]int64{101: 130, 120: 130, 121: 131} {
+		if got := PSTBFundingMaturity(chain.Regtest, h, false); got != want {
+			t.Fatalf("funded at %d: got %d, want %d", h, got, want)
+		}
+	}
 	const h = 131
 	if got := PSTBFundingMaturity(chain.Regtest, h, false); got != 141 {
 		t.Fatal(got)

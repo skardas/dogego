@@ -11,8 +11,27 @@ import (
 	"testing"
 
 	"dogego/chain"
+	"dogego/consensus"
 	"dogego/pow"
 )
+
+func TestPSTBHeightsPinnedAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	const off = consensus.NoActivationHeight
+	for _, heights := range [][3]int64{{117, off, off}, {117, 118, 130}, {117, 118, 130}} {
+		if err := pinPSTBHeights(dir, heights[0], heights[1], heights[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, heights := range [][3]int64{{116, 118, 130}, {117, 119, 130}, {117, 118, 131}, {117, off, off}} {
+		if err := pinPSTBHeights(dir, heights[0], heights[1], heights[2]); err == nil {
+			t.Fatalf("allowed changed deployment %v", heights)
+		}
+	}
+	if err := pinPSTBHeights(dir, 117, 118, 130); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestPrepareChainDataDirMigrateLegacyTestnet(t *testing.T) {
 	base := t.TempDir()

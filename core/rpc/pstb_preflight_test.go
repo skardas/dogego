@@ -55,16 +55,17 @@ func TestPSTBFundedRPC(t *testing.T) {
 }
 func testPSTBFundedRPC(t *testing.T, mode string) {
 	net := chain.Regtest
+	hc := consensus.PSTBCommitHeight(net)
 	hp, hs := consensus.P2MRActivationHeight(net), consensus.PSTBActivationHeight(net)
 	defer func() {
-		consensus.SetRegtestPSTBHeight(consensus.NoActivationHeight)
+		consensus.SetRegtestPSTBHeights(consensus.NoActivationHeight, consensus.NoActivationHeight)
 		consensus.SetRegtestP2MRHeight(hp)
-		consensus.SetRegtestPSTBHeight(hs)
+		consensus.SetRegtestPSTBHeights(hc, hs)
 	}()
-	if err := consensus.SetRegtestP2MRHeight(100); err != nil {
+	if err := consensus.SetRegtestP2MRHeight(98); err != nil {
 		t.Fatal(err)
 	}
-	if err := consensus.SetRegtestPSTBHeight(110); err != nil {
+	if err := consensus.SetRegtestPSTBHeights(99, 110); err != nil {
 		t.Fatal(err)
 	}
 	u := store.NewUtxoCache()
@@ -146,6 +147,23 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	plan := record()
 	digest := decode(plan["ecdsa_digests"].([]string)[0])
+	unsigned, err := wire.DeserializeTx(decode(plan["unsigned_tx"]))
+	if err != nil || unsigned.LockTime != 109 || unsigned.Vin[0].Sequence != 0xfffffffe {
+		t.Fatalf("missing legacy height lock: %v", err)
+	}
+	checkDigest := func(wantMatch bool) {
+		t.Helper()
+		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x81, unsigned, 0)
+		if e != nil || (got == [32]byte(digest)) != wantMatch {
+			t.Fatalf("legacy signing digest, want match=%t: %v", wantMatch, e)
+		}
+	}
+	checkDigest(true)
+	unsigned.LockTime--
+	checkDigest(false)
+	unsigned.LockTime++
+	unsigned.Vin[0].Sequence = wire.SequenceFinal
+	checkDigest(false)
 	req["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
 	rec := record()
 	if rec["fee_koinu"] != amount {

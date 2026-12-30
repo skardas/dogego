@@ -34,7 +34,7 @@ func TestPSTBRefundVector(t *testing.T) {
 	sig[0] = shrincs.StatelessIndicator
 	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, Sequence: 43200, Witness: [][]byte{pub, sig, pstb.FundingBody(c, 1440, &f), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 99000000, PkScript: p2mr.ScriptPubKey(f)}}}
-	ctx := pstb.Context{Genesis: [32]byte{1}, Height: 43300, ActivationHeight: 50, Delay: 1440}
+	ctx := pstb.Context{Genesis: [32]byte{1}, Height: 43300, CommitHeight: 50, ActivationHeight: 50, Delay: 1440}
 	coin := pstb.SpentOutput{Value: 100000000, Height: 100, PkScript: pstb.FundingScript(c, 1440, &f)}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
 	if err != nil || hex.EncodeToString(d[:]) != "3e80ccdf885e2f9b74a80ce3a0da512209fe88b187dc12d3c6b372a89ab4e561" {
@@ -43,7 +43,7 @@ func TestPSTBRefundVector(t *testing.T) {
 }
 
 func TestPSTBRefundConsensus(t *testing.T) {
-	withPSTBHeight(t, 100, 110)
+	withPSTBHeight(t, 98, 110)
 	net := witnessTestNet
 	pk, sk, err := shrincs.GenerateKey(bytes.Repeat([]byte{7}, 48))
 	if err != nil {
@@ -59,7 +59,7 @@ func TestPSTBRefundConsensus(t *testing.T) {
 	frame[0] = shrincs.StatelessIndicator
 	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, PrevIdx: 1, Sequence: 300, Witness: [][]byte{pk[:], frame, pstb.FundingBody(c, 10, &f), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 9000000, PkScript: p2mr.ScriptPubKey(f)}}}
-	ctx := pstb.Context{Genesis: GenesisWire(net), Height: 411, ActivationHeight: 110, Delay: 10}
+	ctx := pstb.Context{Genesis: GenesisWire(net), Height: 411, CommitHeight: 99, ActivationHeight: 110, Delay: 10}
 	coin := pstb.SpentOutput{Value: 10000000, Height: 111, PkScript: pstb.FundingScript(c, 10, &f)}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
 	if err != nil {
@@ -97,7 +97,7 @@ func TestPSTBRefundConsensus(t *testing.T) {
 	}
 	pol := DefaultStandardPolicy()
 	pol.P2MR = true
-	pol.AllowPSTB = true
+	pol.PSTBFlags = ScriptVerifyPSTBPrepare
 	if err := IsWitnessStandard(tx, view, pol); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,19 @@ func TestPSTBRefundConsensus(t *testing.T) {
 			t.Fatal("accepted", label)
 		}
 	}
-	for _, h := range []int64{109, 112} {
+	// A long preparation window can include a mature refund. H_S must
+	// never postpone the independent return path.
+	if err := SetRegtestPSTBHeights(99, 500); err != nil {
+		t.Fatal(err)
+	}
+	flags = ScriptFlagsForChain(411, net, nil)
+	if err := check(tx, 411); err != nil {
+		t.Fatalf("phase-one refund: %v", err)
+	}
+	if err := check(tx, 410); !errors.Is(err, pstb.ErrImmature) {
+		t.Fatalf("premature phase-one refund: %v", err)
+	}
+	for _, h := range []int64{98, 112} {
 		changed := funding
 		changed.Height = h
 		view[point] = changed

@@ -461,12 +461,13 @@ func TestP2MRDeploymentsAndCookbook(t *testing.T) {
 	heights := map[string]int64{"p2mr": 120}
 	examples := map[string]int{"signp2mrtransaction": 3, "getnewp2mraddress": 3}
 
-	old := consensus.PSTBActivationHeight(chain.Regtest)
-	if err := consensus.SetRegtestPSTBHeight(140); err != nil {
+	oldCommit, old := consensus.PSTBCommitHeight(chain.Regtest), consensus.PSTBActivationHeight(chain.Regtest)
+	if err := consensus.SetRegtestPSTBHeights(125, 140); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = consensus.SetRegtestPSTBHeight(old) })
+	t.Cleanup(func() { _ = consensus.SetRegtestPSTBHeights(oldCommit, old) })
 	heights["pstb"] = 140
+	heights["pstbcommit"] = 125
 	examples["createpstbrecord"] = 3
 	examples["createpstbsweep"] = 4
 	examples["getpstbanchor"] = 1

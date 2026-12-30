@@ -20,51 +20,70 @@ import (
 // forbidden. It is set together with ScriptVerifyP2MR from H_S.
 const ScriptVerifyPSTB ScriptVerifyFlags = 1 << 21
 
-// regtestPSTBHeight is H_S on regtest (-pstbheight). DIP-PSTB leaves mainnet
-// and testnet heights unassigned.
-var regtestPSTBHeight atomic.Int64
+// During preparation enforce d6 spending rules without retiring P2PKH.
+const ScriptVerifyPSTBPrepare ScriptVerifyFlags = 1 << 22
+const pstbFlags = ScriptVerifyPSTBPrepare | ScriptVerifyPSTB
+
+type pstbDeployment struct{ commit, sweep int64 }
+
+var regtestPSTB atomic.Pointer[pstbDeployment]
 
 func init() {
-	regtestPSTBHeight.Store(NoActivationHeight)
 	chain.PSTBScheduled = func(n chain.Network) bool {
 		return PSTBActivationHeight(n) != NoActivationHeight
 	}
 }
 
-// SetRegtestPSTBHeight schedules PSTB on regtest at height h. It must be
-// above the P2MR activation height (H_S > H_P).
-func SetRegtestPSTBHeight(h int64) error {
-	if h == NoActivationHeight {
-		regtestPSTBHeight.Store(h)
+// SetRegtestPSTBHeights publishes both heights together at startup. The
+// second height must be fixed before anyone signs a preparation template.
+func SetRegtestPSTBHeights(hc, hs int64) error {
+	if hc == NoActivationHeight && hs == NoActivationHeight {
+		regtestPSTB.Store(nil)
 		return nil
 	}
 	hp := regtestP2MRHeight.Load()
-	if hp == NoActivationHeight {
-		return fmt.Errorf("pstb activation requires a p2mr activation height")
+	if hp == NoActivationHeight || hc <= hp || hs <= hc || hs-hc < pstb.DelayRegtest || hs > wire.LocktimeThreshold {
+		return fmt.Errorf("require -p2mrheight < -pstbcommitheight < -pstbheight, at least %d preparation blocks and a height-based locktime", pstb.DelayRegtest)
 	}
-	if h <= hp {
-		return fmt.Errorf("pstb activation height %d must be above the p2mr activation height %d", h, hp)
-	}
-	regtestPSTBHeight.Store(h)
+	regtestPSTB.Store(&pstbDeployment{commit: hc, sweep: hs})
 	return nil
 }
 
-// PSTBActivationHeight returns H_S for net, or NoActivationHeight.
-func PSTBActivationHeight(net chain.Network) int64 {
-	if isRegtestNetwork(net) {
-		return regtestPSTBHeight.Load()
+func pstbHeights(net chain.Network) (int64, int64) {
+	if d := regtestPSTB.Load(); isRegtestNetwork(net) && d != nil {
+		return d.commit, d.sweep
 	}
-	return NoActivationHeight
+	return NoActivationHeight, NoActivationHeight
 }
 
-// PSTBActive reports whether the block at height enforces DIP-PSTB. It needs
-// an active P2MR prerequisite and H_S > H_P.
-func PSTBActive(height int64, net chain.Network) bool {
-	hd := PSTBActivationHeight(net)
-	if hd == NoActivationHeight || hd <= P2MRActivationHeight(net) {
-		return false
+func PSTBCommitHeight(net chain.Network) int64 {
+	h, _ := pstbHeights(net)
+	return h
+}
+
+// PSTBActivationHeight is the mandatory migration height H_S.
+func PSTBActivationHeight(net chain.Network) int64 {
+	_, h := pstbHeights(net)
+	return h
+}
+
+func pstbFlagsAt(height int64, net chain.Network) ScriptVerifyFlags {
+	hc, hs := pstbHeights(net)
+	if hc == NoActivationHeight || hc <= P2MRActivationHeight(net) || height < hc || !P2MRActive(height, net) {
+		return 0
 	}
-	return height >= hd && P2MRActive(height, net)
+	if height < hs {
+		return ScriptVerifyPSTBPrepare
+	}
+	return ScriptVerifyPSTB
+}
+
+func PSTBCommitActive(height int64, net chain.Network) bool {
+	return pstbFlagsAt(height, net) != 0
+}
+
+func PSTBActive(height int64, net chain.Network) bool {
+	return pstbFlagsAt(height, net) == ScriptVerifyPSTB
 }
 
 // PSTBDelay is the record maturity delay of net in blocks.
@@ -112,11 +131,12 @@ func anySpentP2PKH(spent []PrevOut) bool {
 
 // Detect either side of the pair. A reserved leaf with an annex must
 // also trigger this rule, even when no legacy coin is present.
-func checkPSTBInputs(tx *wire.Tx, spent []PrevOut) (bool, error) {
+func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool, error) {
 	if len(spent) != len(tx.Vin) {
 		return false, ErrPSTBContext
 	}
-	required := anySpentP2PKH(spent)
+	mandatory := flags&ScriptVerifyPSTB != 0
+	required := mandatory && anySpentP2PKH(spent)
 	for i, p := range spent {
 		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok && pstb.IsLeaf(tx.Vin[i].Witness) {
 			required = true
@@ -134,6 +154,9 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut) (bool, error) {
 			return false, pstb.ErrAnchor
 		}
 		return true, nil
+	}
+	if !mandatory {
+		return false, pstb.ErrImmature
 	}
 	if len(tx.Vin) < 2 || !tx.HasWitness() {
 		return false, ErrPSTBMissingSweep
@@ -191,7 +214,7 @@ func verifyPSTBSpend(tx *wire.Tx, w *witnessTxContext) error {
 	if w.pstbEnv == nil {
 		return ErrPSTBContext
 	}
-	ctx := pstb.Context{Genesis: w.genesis, Height: w.pstbEnv.Height, ActivationHeight: PSTBActivationHeight(w.net), Delay: PSTBDelay(w.net)}
+	ctx := pstb.Context{Genesis: w.genesis, Height: w.pstbEnv.Height, CommitHeight: PSTBCommitHeight(w.net), ActivationHeight: PSTBActivationHeight(w.net), Delay: PSTBDelay(w.net)}
 	spent := make([]pstb.SpentOutput, len(w.spent))
 	for i, p := range w.spent {
 		spent[i] = pstb.SpentOutput{Height: p.Height, Value: p.Value, PkScript: p.PkScript}
@@ -210,13 +233,17 @@ func IsPSTBSweep(tx *wire.Tx, view PrevOutView) bool {
 	if err != nil {
 		return false
 	}
-	ok, err := checkPSTBInputs(tx, spent)
+	ok, err := checkPSTBInputs(tx, spent, ScriptVerifyPSTB)
 	return ok && err == nil
 }
 
-// PSTBFundingMaturity returns the first height satisfying both relative
-// locks on a confirmed commitment. All other inputs are checked separately.
+// PSTBFundingMaturity is the first sweep height, including H_S and coinbase maturity.
 func PSTBFundingMaturity(net chain.Network, height int64, coinbase bool) int64 {
+	return max(PSTBActivationHeight(net), PSTBCoinMaturity(net, height, coinbase))
+}
+
+// PSTBCoinMaturity applies N and any later coinbase maturity.
+func PSTBCoinMaturity(net chain.Network, height int64, coinbase bool) int64 {
 	delay := PSTBDelay(net)
 	if coinbase {
 		delay = max(delay, coinbaseMaturityForCoin(net, height))
@@ -232,8 +259,8 @@ func PSTBFundingMaturity(net chain.Network, height int64, coinbase bool) int64 {
 // checks".
 func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 	next := adm.nextBlockHeight()
-	if !PSTBActive(next, adm.Net) {
-		// PSTB turned off (reorg below H_S): the reserved witness is opaque
+	if !PSTBCommitActive(next, adm.Net) {
+		// PSTB turned off (reorg below H_C): the reserved witness is opaque
 		// again and nonstandard, so a sweep cannot stay in the pool.
 		if pstb.CheckFrame(tx) == nil || pstb.CheckRefundFrame(tx) == nil {
 			return fmt.Errorf("%w: pstb inactive for the next block", ErrNonStandardWitness)
@@ -251,7 +278,7 @@ func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 	if err != nil {
 		return err
 	}
-	if ok, e := checkPSTBInputs(tx, spent); e != nil {
+	if ok, e := checkPSTBInputs(tx, spent, flags); e != nil {
 		return e
 	} else if !ok {
 		return nil
@@ -318,13 +345,13 @@ func (a MempoolAdmission) CheckOlderRecordPreference(tx *wire.Tx) error {
 // relay policy, so a consensus failure (mixed inputs, a P2PKH spend without
 // a sweep, bad framing) is reported as such rather than as nonstandard.
 func (a MempoolAdmission) CheckPSTBInputs(tx *wire.Tx) error {
-	if a.View == nil || !PSTBActive(a.nextBlockHeight(), a.Net) {
+	if a.View == nil || !PSTBCommitActive(a.nextBlockHeight(), a.Net) {
 		return nil
 	}
 	spent, err := resolveSpent(tx, a.View)
 	if err != nil {
 		return nil // missing inputs are reported elsewhere
 	}
-	_, err = checkPSTBInputs(tx, spent)
+	_, err = checkPSTBInputs(tx, spent, pstbFlagsAt(a.nextBlockHeight(), a.Net))
 	return err
 }

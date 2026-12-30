@@ -193,7 +193,9 @@ func ConnectBlockTxs(txs []*wire.Tx, blockRaw []byte, hdr primitives.BlockHeader
 }
 
 func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpCheck func() error, height int64, net chain.Network, chainView PrevOutView, index TxIndexer, journal HeaderChain) error {
-	var ltCtx LockTimeContext
+	// A height-based lock needs no journal. This also covers signed PSTB
+	// templates during preparation, before mandatory migration.
+	ltCtx := LockTimeContext{BlockHeight: height}
 	if journal != nil {
 		var err error
 		ltCtx, err = LockTimeContextAtBlock(journal, height, CSVActiveAt(height, net))
@@ -243,7 +245,7 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 	}
 
 	var pstbEnv *PSTBEnv
-	if flags&ScriptVerifyPSTB != 0 {
+	if flags&pstbFlags != 0 {
 		pstbEnv = &PSTBEnv{Height: height}
 	}
 
@@ -254,7 +256,7 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 	seenTxid := make(map[[32]byte]struct{})
 
 	err := walk(func(i uint32, tx *wire.Tx) error {
-		if journal != nil {
+		if journal != nil || tx.LockTime < wire.LocktimeThreshold {
 			if err := CheckTxFinal(tx, ltCtx); err != nil {
 				return fmt.Errorf("tx %d: %w", i, err)
 			}

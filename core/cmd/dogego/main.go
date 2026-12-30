@@ -159,7 +159,8 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	dataDir := fs.String("datadir", "", "data directory (optional if dogecoinconf.json or setup wizard)")
 	p2pPort := fs.Int("port", 0, "P2P listen/advertise port (Core -port; 0 = network default 22556 mainnet, 44556 testnet, 18444 regtest)")
 	p2mrHeight := fs.Int64("p2mrheight", 0, "regtest only: first block height enforcing DIP-P2MR (SegWit + P2MR); 0 = not scheduled")
-	pstbHeight := fs.Int64("pstbheight", 0, "regtest only: first block height enforcing DIP-PSTB (must be above -p2mrheight); 0 = not scheduled")
+	pstbCommitHeight := fs.Int64("pstbcommitheight", 0, "regtest only: first protected PSTB funding block, requires -pstbheight")
+	pstbHeight := fs.Int64("pstbheight", 0, "regtest only: first mandatory migration block, at least 10 blocks after -pstbcommitheight")
 	walletBroadcast := fs.Bool("walletbroadcast", true, "announce wallet transactions to peers, including pending PSTB sweeps to new PSTB relay peers")
 	pstbRelay := fs.Bool("pstbrelay", true, "advertise NODE_PSTB, prefer one PSTB relay outbound peer and let the wallet rebroadcast sweeps to new PSTB peers (DIP-PSTB; no consensus effect)")
 	acceptNonStd := fs.Bool("acceptnonstdtxn", false, "relay and mine non-standard transactions (Core -acceptnonstdtxn; default true on testnet/regtest, not supported on mainnet)")
@@ -496,12 +497,12 @@ func runNodeMode(args []string, defaultNodeMode string) {
 			os.Exit(2)
 		}
 	}
-	if visited["pstbheight"] && *pstbHeight != 0 {
+	if *pstbHeight != 0 || *pstbCommitHeight != 0 {
 		if nid != chain.Regtest {
 			fmt.Fprintln(os.Stderr, "-pstbheight is only supported on regtest (DIP-PSTB assigns no mainnet/testnet height)")
 			os.Exit(2)
 		}
-		if err := consensus.SetRegtestPSTBHeight(*pstbHeight); err != nil {
+		if err := consensus.SetRegtestPSTBHeights(*pstbCommitHeight, *pstbHeight); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}

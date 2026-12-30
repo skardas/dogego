@@ -39,6 +39,8 @@ func RecheckMempoolPSTB(pool *mempool.Pool, utxo consensus.UtxoOutpointSource, t
 	}
 	state := 0
 	if consensus.PSTBActive(tip+1, net) {
+		state = 2
+	} else if consensus.PSTBCommitActive(tip+1, net) {
 		state = 1
 	}
 	pstbPoolState.mu.Lock()

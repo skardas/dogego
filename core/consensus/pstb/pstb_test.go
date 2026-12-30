@@ -42,7 +42,7 @@ func TestDIPVector(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Generated with dips/tests/test_pstb.py and the independent SHRINCS reference.
-	ctx := Context{Genesis: [32]byte(v["G"]), Height: 1540, ActivationHeight: 50, Delay: 1440}
+	ctx := Context{Genesis: [32]byte(v["G"]), Height: 1540, CommitHeight: 50, ActivationHeight: 50, Delay: 1440}
 	old := *tx
 	old.Vin = old.Vin[:2]
 	check("T0", old.SerializeForHash())

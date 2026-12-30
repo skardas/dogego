@@ -38,7 +38,7 @@ type StandardPolicy struct {
 	P2MR bool
 	// AllowPMKBReservation relays the reserved P2PKH witness (enabled by PMKB).
 	AllowPMKBReservation bool
-	AllowPSTB            bool // Allow native d6 sweeps after activation.
+	PSTBFlags            ScriptVerifyFlags // Candidate block rules for native d6 spends.
 }
 
 // DefaultStandardPolicy returns Dogecoin Core defaults (hard dust follows -harddustlimit).

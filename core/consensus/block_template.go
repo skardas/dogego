@@ -84,6 +84,9 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 		return true
 	}
 	flags := consensusWitnessFlags(t.Height, t.Net)
+	if tx.LockTime < wire.LocktimeThreshold && !IsFinalTx(tx, t.Height, 0) {
+		return false
+	}
 	if err := CheckTransactionFlags(tx, true, flags); err != nil {
 		return false
 	}
@@ -116,11 +119,11 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 			}
 		}
 	}
-	if flags&ScriptVerifyPSTB != 0 {
+	if flags&pstbFlags != 0 {
 		// The pool may have admitted a sweep for another next block (an
 		// activation edge, a reorg not yet rechecked): check the input
 		// rules and the sweep itself (record, anchor, delay) again here.
-		pstbSpend, err := checkPSTBInputs(tx, spent)
+		pstbSpend, err := checkPSTBInputs(tx, spent, flags)
 		if err != nil {
 			return false
 		}

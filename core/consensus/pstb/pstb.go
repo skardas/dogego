@@ -187,8 +187,8 @@ func LegacyKeys(tx *wire.Tx) ([][]byte, error) {
 }
 
 type Context struct {
-	Genesis                         [32]byte
-	Height, ActivationHeight, Delay int64
+	Genesis                                       [32]byte
+	Height, CommitHeight, ActivationHeight, Delay int64
 }
 
 func Body(c [32]byte, delay int64) []byte {
@@ -209,13 +209,22 @@ func IsLeaf(stack [][]byte) bool {
 	return n >= 2 && len(stack[n-1]) == 1 && stack[n-1][0] == Control
 }
 
+// LegacySequence keeps the signed absolute height lock effective on
+// each input, including before the final funding input has been added.
+func LegacySequence(lock uint32) uint32 {
+	if lock == 0 {
+		return wire.SequenceFinal
+	}
+	return wire.SequenceFinal - 1
+}
+
 func CheckFrame(tx *wire.Tx) error {
-	if tx == nil || len(tx.Vin) < 2 || tx.Version != 2 || tx.LockTime != 0 {
+	if tx == nil || len(tx.Vin) < 2 || tx.Version != 2 || tx.LockTime >= wire.LocktimeThreshold {
 		return ErrMissingSweep
 	}
 	n := len(tx.Vin) - 1
 	for _, in := range tx.Vin[:n] {
-		if len(in.Witness) != 0 || in.Sequence != ^uint32(0) {
+		if len(in.Witness) != 0 || in.Sequence != LegacySequence(tx.LockTime) {
 			return ErrWitness
 		}
 	}
@@ -281,12 +290,18 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	anchor := spent[n]
 	in := t.Vin[n]
 	w := in.Witness
-	if ctx.Delay <= 0 || ctx.Delay > 65535 || int64(in.Sequence) != ctx.Delay || anchor.Height <= 0 || anchor.Height < ctx.ActivationHeight {
+	if ctx.Delay <= 0 || ctx.Delay > 65535 || int64(in.Sequence) != ctx.Delay || ctx.CommitHeight <= 0 || anchor.Height < ctx.CommitHeight {
 		return zero, ErrAnchor
 	}
 	// Equivalent to a fixed block-based CSV condition. Independently enforce
 	// the age on the candidate branch even in simulations without versionbits.
-	if ctx.Height < anchor.Height || ctx.Height-anchor.Height < ctx.Delay {
+	// Original v2 locktime-zero plans only qualify with post-cutover funding.
+	if ctx.ActivationHeight < ctx.CommitHeight || ctx.ActivationHeight > wire.LocktimeThreshold ||
+		(t.LockTime == 0 && anchor.Height < ctx.ActivationHeight) ||
+		(t.LockTime != 0 && int64(t.LockTime) != ctx.ActivationHeight-1) {
+		return zero, ErrAnchor
+	}
+	if ctx.Height < ctx.ActivationHeight || ctx.Height < anchor.Height || ctx.Height-anchor.Height < ctx.Delay {
 		return zero, ErrImmature
 	}
 	for _, s := range spent[:n] {
