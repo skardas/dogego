@@ -470,6 +470,7 @@ func TestP2MRDeploymentsAndCookbook(t *testing.T) {
 	examples["createpstbrecord"] = 3
 	examples["createpstbsweep"] = 4
 	examples["getpstbanchor"] = 1
+	examples["createpstbrefund"] = 2
 
 	j := &memJournal{tip: 0, count: 1, hdrs: [][]byte{make([]byte, 80)}}
 	result, code, msg := execGetDeploymentInfo(j, nil, nil, "regtest", nil)

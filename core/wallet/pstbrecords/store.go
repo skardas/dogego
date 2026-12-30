@@ -24,6 +24,7 @@ const FileName = "pstb_v2_records.json"
 
 // Record is one prepared PSTB commitment.
 type Record struct {
+	RefundAddress string   `json:"refund_address,omitempty"`
 	Funding       int64    `json:"funding_koinu"`
 	C             string   `json:"record"`  // hex C
 	M             string   `json:"message"` // hex M

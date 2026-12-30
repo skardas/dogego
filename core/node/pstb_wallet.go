@@ -25,10 +25,10 @@ var walletBroadcast atomic.Bool
 func init() { walletBroadcast.Store(true) }
 
 // SetWalletBroadcast sets -walletbroadcast. When false the wallet never
-// announces its pending sweeps to new peers.
+// announces its pending sweeps and refunds to new peers.
 func SetWalletBroadcast(on bool) { walletBroadcast.Store(on) }
 
-// pstbWallet tracks sweeps submitted by this node's wallet and RPC so they
+// pstbWallet tracks sweeps and refunds submitted by this node's wallet and RPC so they
 // can be announced again to a new outbound PSTB relay peer.
 type pstbWallet struct {
 	mu       sync.Mutex
@@ -38,12 +38,14 @@ type pstbWallet struct {
 
 var localSweeps = &pstbWallet{pending: map[string]struct{}{}}
 
-func isSweepShape(tx *wire.Tx) bool { return pstb.CheckFrame(tx) == nil }
+func isPSTBSpendShape(tx *wire.Tx) bool {
+	return pstb.CheckFrame(tx) == nil || pstb.CheckRefundFrame(tx) == nil
+}
 
-// NoteLocalTx records a locally submitted transaction when it is a sweep.
+// NoteLocalTx records a locally submitted transaction when it is a sweep or refund.
 func (w *pstbWallet) NoteLocalTx(raw []byte) {
 	tx, err := wire.DeserializeTx(raw)
-	if err != nil || !isSweepShape(tx) {
+	if err != nil || !isPSTBSpendShape(tx) {
 		return
 	}
 	w.mu.Lock()

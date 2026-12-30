@@ -135,8 +135,15 @@ func createRecord(t *testing.T, n *Node, inputs []map[string]any, wifs []string,
 }
 func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey) map[string]any {
 	t.Helper()
+	return signFundedPlan(t, n, inputs, wifs, addr, outputs, external, pstbFunding, "")
+}
+func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey, funding int64, refund string) map[string]any {
+	t.Helper()
 	req, keys := signerInputs(t, wifs)
-	req["funding_koinu"] = pstbFunding
+	req["funding_koinu"] = funding
+	if refund != "" {
+		req["refund_address"] = refund
+	}
 	req["planned_outputs"] = outputs
 	if external != nil {
 		req["pq_key"] = hex.EncodeToString(external.Signers[0].PublicKey())
@@ -175,6 +182,10 @@ func activateMigration(t *testing.T, n *Node, miner *Key, dest string) {
 
 func publishRecord(t *testing.T, n *Node, slot int64, _ *Key, script string) *wire.Tx {
 	t.Helper()
+	return publishFundedPlan(t, n, slot, script, pstbFunding)
+}
+func publishFundedPlan(t *testing.T, n *Node, slot int64, script string, funding int64) *wire.Tx {
+	t.Helper()
 	spk, err := hex.DecodeString(script)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +193,7 @@ func publishRecord(t *testing.T, n *Node, slot int64, _ *Key, script string) *wi
 	i := uint32(slot - 2)
 	sponsor := mustKey(t, "C", 901+int(i))
 	prev := Prev{OutPoint: OutPoint{TxID: blockAt(t, n, 113).Tx[1], Vout: i}, Value: 10 * coin, PkScript: sponsor.PkScript()}
-	return spendP2MR(t, []Prev{prev}, []*P2MRKey{sponsor}, []Output{{Value: pstbFunding, PkScript: spk}, {Value: 9 * coin, PkScript: sponsor.PkScript()}})
+	return spendP2MR(t, []Prev{prev}, []*P2MRKey{sponsor}, []Output{{Value: funding, PkScript: spk}, {Value: 9 * coin, PkScript: sponsor.PkScript()}})
 }
 
 func getAnchor(t *testing.T, n *Node, txid string, rec map[string]any) map[string]any {

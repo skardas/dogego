@@ -120,17 +120,17 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 		// The pool may have admitted a sweep for another next block (an
 		// activation edge, a reorg not yet rechecked): check the input
 		// rules and the sweep itself (record, anchor, delay) again here.
-		sweep, err := checkPSTBInputs(tx, spent)
+		pstbSpend, err := checkPSTBInputs(tx, spent)
 		if err != nil {
 			return false
 		}
-		if sweep {
+		if pstbSpend {
 			w, err := newWitnessTxContext(tx, spent, t.Net)
 			if err != nil {
 				return false
 			}
 			w.pstbEnv = &PSTBEnv{Height: t.Height}
-			if err := verifyPSTBSweep(tx, w); err != nil {
+			if err := verifyPSTBSpend(tx, w); err != nil {
 				return false
 			}
 		}

@@ -116,7 +116,7 @@ func TestPSTBInputRules(t *testing.T) {
 	}
 	// A sweep without chain context fails closed.
 	w := &witnessTxContext{spent: []PrevOut{p2pkh, p2pkh}, p2pkhOnly: true, net: witnessTestNet}
-	if err := verifyPSTBSweep(tx, w); !errors.Is(err, ErrPSTBContext) {
+	if err := verifyPSTBSpend(tx, w); !errors.Is(err, ErrPSTBContext) {
 		t.Fatalf("missing env: %v", err)
 	}
 }

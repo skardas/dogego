@@ -19,13 +19,15 @@ import (
 
 // Only public data crosses the signing RPC boundary.
 type recordSigner struct {
-	PublicKeys   []string        `json:"pubkeys"`
-	Signatures   []string        `json:"ecdsa_signatures"`
-	LockTime     uint32          `json:"locktime"`
-	Replaceable  *bool           `json:"replaceable"`
-	MigrationKey string          `json:"pq_key"`
-	Outputs      json.RawMessage `json:"planned_outputs"`
-	Funding      int64           `json:"funding_koinu"`
+	RefundAddress string          `json:"refund_address"`
+	RefundKey     string          `json:"refund_pubkey"`
+	PublicKeys    []string        `json:"pubkeys"`
+	Signatures    []string        `json:"ecdsa_signatures"`
+	LockTime      uint32          `json:"locktime"`
+	Replaceable   *bool           `json:"replaceable"`
+	MigrationKey  string          `json:"pq_key"`
+	Outputs       json.RawMessage `json:"planned_outputs"`
+	Funding       int64           `json:"funding_koinu"`
 }
 type sweepSigner struct {
 	PublicKeys []string `json:"pubkeys"`

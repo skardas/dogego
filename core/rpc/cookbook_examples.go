@@ -25,6 +25,7 @@ var cookbookExampleParams = map[string][]any{
 	"getpstbanchor":       {map[string]any{"txid": "FUNDING_TXID", "vout": 0, "record": "RECORD_HEX"}},
 	"schedulepstbsweeps":  {[]any{"SIGNED_SWEEP_HEX"}},
 	"cancelpstbschedule":  {"FIRST_SWEEP_TXID"},
+	"createpstbrefund":    {map[string]any{"txid": "FUNDING_TXID", "vout": 0, "record": "RECORD_HEX", "refund_address": "POLICY_B_ADDRESS"}, 1000000},
 	"createpstbcpfp":      {"SWEEP_HEX", 0, 10000000},
 	"createpstbsweep":     {[]any{map[string]any{"txid": "TXID", "vout": 0}}, map[string]any{"P2MR_ADDRESS": 1.0}, map[string]any{"pubkeys": []string{"PUBKEY_HEX"}}, map[string]any{"txid": "FUNDING_TXID", "vout": 0, "record": "RECORD_HEX"}},
 

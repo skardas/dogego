@@ -23,7 +23,8 @@ import (
 // DIP-PSTB wallet RPCs:
 //
 //	createpstbrecord inputs signer migration_address [label]
-//	getpstbanchor {txid,vout,record}
+//	getpstbanchor {txid,vout,record[,refund_address]}
+//	createpstbrefund anchor fee_koinu [signer]
 //	createpstbsweep inputs outputs signer anchor [options]
 //	listpstbrecords
 //	getpstbinfo
@@ -205,10 +206,27 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, code, msg
 	}
 	delay := consensus.PSTBDelay(net)
+	refund, err := pstbRefundRoot(net, req.RefundAddress)
+	if err != nil {
+		return nil, -8, err.Error()
+	}
+	var refundDelay int64
+	if refund != nil {
+		if _, _, err := refundSigner(paths, *refund, req.RefundKey); err != nil {
+			return nil, -8, err.Error()
+		}
+		if minimum := minimumRefundFunding(paths, delay); req.Funding < minimum {
+			return nil, -8, fmt.Sprintf("refundable funding requires at least %d koinu for a standard return at the current fee floor", minimum)
+		}
+		refundDelay = pstb.RefundDelay(delay)
+	} else if req.RefundKey != "" {
+		return nil, -8, "refund_pubkey requires refund_address"
+	}
 	m, err := pstb.AuthorizationMessage(genesis, root, req.Funding, delay, tx, legacySpent(coins), keys)
 	if err != nil {
 		return nil, -8, err.Error()
 	}
+	m = pstb.BindRefund(m, refund)
 	tx.Vout = append(tx.Vout, wire.TxOut{PkScript: pstb.AuthorizationScript(m)})
 	if err := consensus.CheckTransactionFlags(tx, true, consensus.ScriptVerifyPSTB); err != nil {
 		return nil, -8, err.Error()
@@ -235,7 +253,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -8, err.Error()
 	}
 	if req.Signatures == nil {
-		return map[string]any{"complete": false, "message": hex.EncodeToString(m[:]), "genesis_wire": hex.EncodeToString(genesis[:]),
+		return map[string]any{"complete": false, "refund_address": req.RefundAddress, "refund_delay": refundDelay, "message": hex.EncodeToString(m[:]), "genesis_wire": hex.EncodeToString(genesis[:]),
 			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]), "first_outpoint": hex.EncodeToString(a), "birth": birth, "list_k": hex.EncodeToString(list),
 			"fee_koinu": value, "funding_koinu": req.Funding, "delay": delay, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}, 0, ""
 	}
@@ -249,7 +267,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if err != nil {
 		return nil, -4, err.Error()
 	}
-	rec := pstbrecords.Record{Funding: req.Funding,
+	rec := pstbrecords.Record{Funding: req.Funding, RefundAddress: req.RefundAddress,
 		C: hex.EncodeToString(c[:]), M: hex.EncodeToString(m[:]), Base: hex.EncodeToString(tx.SerializeForHash()),
 		MigrationRoot: hex.EncodeToString(root[:]), PQKey: hex.EncodeToString(pq[:]),
 		FirstTxid: txidToRPC(coins[0].prev), FirstVout: coins[0].vout, Birth: birth, Keys: keyHex, Label: label,
@@ -260,9 +278,9 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	}
 	return map[string]interface{}{
 		"complete": true, "recovery": plan,
-		"record":        rec.C,
-		"funding_koinu": req.Funding, "fee_koinu": value, "funding_address": chain.WitnessAddressFromScript(net, pstb.RecordScript(c, delay)),
-		"scriptPubKey":   hex.EncodeToString(pstb.RecordScript(c, delay)),
+		"record": rec.C, "refund_address": req.RefundAddress, "refund_delay": refundDelay,
+		"funding_koinu": req.Funding, "fee_koinu": value, "funding_address": chain.WitnessAddressFromScript(net, pstb.FundingScript(c, delay, refund)),
+		"scriptPubKey":   hex.EncodeToString(pstb.FundingScript(c, delay, refund)),
 		"message":        rec.M,
 		"template_txid":  txidToRPC(x),
 		"migration_root": rec.MigrationRoot,
@@ -281,9 +299,10 @@ func legacySpent(coins []pstbLegacyCoin) []pstb.SpentOutput {
 }
 
 type fundingRef struct {
-	Txid   string  `json:"txid"`
-	Vout   *uint32 `json:"vout"`
-	Record string  `json:"record"`
+	RefundAddress string  `json:"refund_address,omitempty"`
+	Txid          string  `json:"txid"`
+	Vout          *uint32 `json:"vout"`
+	Record        string  `json:"record"`
 }
 
 func resolveFunding(paths *DataPaths, net chain.Network, raw json.RawMessage) (ref fundingRef, c [32]byte, entry store.UtxoEntry, err error) {
@@ -299,8 +318,12 @@ func resolveFunding(paths *DataPaths, net chain.Network, raw json.RawMessage) (r
 	if _, err = decodeRPCPrevHashHex(ref.Txid); err != nil {
 		return
 	}
+	refund, e := pstbRefundRoot(net, ref.RefundAddress)
+	if e != nil {
+		return ref, c, entry, e
+	}
 	entry, ok := paths.Utxo.Lookup(ref.Txid, *ref.Vout)
-	if !ok || entry.Value <= 0 || !consensus.PSTBActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.RecordScript(c, consensus.PSTBDelay(net))) {
+	if !ok || entry.Value <= 0 || !consensus.PSTBActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.FundingScript(c, consensus.PSTBDelay(net), refund)) {
 		err = fmt.Errorf("missing, spent or mismatched PSTB v2 funding output")
 	}
 	return
@@ -315,7 +338,11 @@ func execGetPSTBAnchor(chainName string, paths *DataPaths, params []json.RawMess
 	if err != nil {
 		return nil, -8, err.Error()
 	}
-	return map[string]any{"anchor": ref, "height": entry.Height, "funding_koinu": entry.Value, "csv_height": entry.Height + consensus.PSTBDelay(net), "matures_at": consensus.PSTBFundingMaturity(net, entry.Height, entry.Coinbase)}, 0, ""
+	var at any
+	if ref.RefundAddress != "" {
+		at = refundHeight(net, entry)
+	}
+	return map[string]any{"refund_at": at, "anchor": ref, "height": entry.Height, "funding_koinu": entry.Value, "csv_height": entry.Height + consensus.PSTBDelay(net), "matures_at": consensus.PSTBFundingMaturity(net, entry.Height, entry.Coinbase)}, 0, ""
 }
 
 func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
@@ -359,6 +386,10 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	rec, ok := st.Get(hex.EncodeToString(c[:]))
 	if !ok {
 		return nil, -4, "createpstbsweep: record is not in this wallet (missing signed base)"
+	}
+	refund, err := pstbRefundRoot(net, ref.RefundAddress)
+	if err != nil || !strings.EqualFold(rec.RefundAddress, ref.RefundAddress) {
+		return nil, -8, "refund address differs from signed plan"
 	}
 	if entry.Value != rec.Funding {
 		return nil, -8, "funding amount mismatch"
@@ -432,7 +463,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	n := len(coins)
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
-	tx.Vin[n].Witness = [][]byte{pq[:], frame, pstb.Body(c, delay), {pstb.Control}}
+	tx.Vin[n].Witness = [][]byte{pq[:], frame, pstb.FundingBody(c, delay, refund), {pstb.Control}}
 	root, err := pstb.MigrationRoot(pq)
 	if err != nil || rec.MigrationRoot != hex.EncodeToString(root[:]) {
 		return nil, -4, "invalid migration key"
@@ -521,7 +552,7 @@ func execListPSTBRecords(paths *DataPaths) (interface{}, int, string) {
 	out := []interface{}{}
 	for _, r := range st.All() {
 		out = append(out, map[string]interface{}{
-			"record": r.C, "funding_koinu": r.Funding, "migration_root": r.MigrationRoot,
+			"record": r.C, "refund_address": r.RefundAddress, "funding_koinu": r.Funding, "migration_root": r.MigrationRoot,
 			"first_input": map[string]interface{}{"txid": r.FirstTxid, "vout": r.FirstVout},
 			"birth":       r.Birth, "keys": r.Keys, "label": r.Label,
 		})
@@ -541,7 +572,7 @@ func execGetPSTBInfo(chainName string, j HeaderJournal) (interface{}, int, strin
 		}
 	}
 	res := map[string]interface{}{
-		"version": 2, "leaf_version": "d6", "active_next_block": consensus.PSTBActive(tip+1, net),
+		"version": 2, "refund_delay": pstb.RefundDelay(consensus.PSTBDelay(net)), "leaf_version": "d6", "active_next_block": consensus.PSTBActive(tip+1, net),
 		"delay":       consensus.PSTBDelay(net),
 		"node_pstb":   chain.PSTBRelayEnabled(net),
 		"service_bit": 25,

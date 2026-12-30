@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dogego/chain"
+	"dogego/consensus/p2mr"
 	"dogego/consensus/pstb"
 	"dogego/wire"
 )
@@ -38,7 +39,7 @@ func sweepRaw(t *testing.T, tag byte) []byte {
 	return raw
 }
 
-func TestPSTBWalletTracksOnlySweeps(t *testing.T) {
+func TestPSTBWalletTracksSweepsAndRefunds(t *testing.T) {
 	w := &pstbWallet{pending: map[string]struct{}{}}
 	w.NoteLocalTx(sweepRaw(t, 1))
 	plain := &wire.Tx{Version: 1, Vin: []wire.TxIn{{PrevHash: [32]byte{2}}}, Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
@@ -46,6 +47,13 @@ func TestPSTBWalletTracksOnlySweeps(t *testing.T) {
 	w.NoteLocalTx(raw)
 	if len(w.pending) != 1 {
 		t.Fatalf("pending %d", len(w.pending))
+	}
+	root := [32]byte{2}
+	r := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{3}, Sequence: 300, Witness: [][]byte{make([]byte, 48), append([]byte{255}, make([]byte, 5776)...), pstb.FundingBody([32]byte{}, 10, &root), {pstb.Control}}}}, Vout: []wire.TxOut{{Value: 1, PkScript: p2mr.ScriptPubKey(root)}}}
+	raw, _ = r.Serialize()
+	w.NoteLocalTx(raw)
+	if len(w.pending) != 2 {
+		t.Fatal("wallet missed refund")
 	}
 	// Disabled relay, non-PSTB peers and peers without tx relay are skipped.
 	now := time.Now()

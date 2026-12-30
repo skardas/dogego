@@ -23,7 +23,7 @@ func TestPSTBSweepCostRequiresFraming(t *testing.T) {
 		},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}
-	if _, err := pstbSweepCost(tx); !errors.Is(err, pstb.ErrWitness) {
+	if _, err := pstbSpendCost(tx); !errors.Is(err, pstb.ErrWitness) {
 		t.Fatalf("got %v", err)
 	}
 }

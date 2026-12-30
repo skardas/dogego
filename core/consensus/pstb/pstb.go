@@ -197,7 +197,7 @@ func Body(c [32]byte, delay int64) []byte {
 }
 
 func RecordScript(c [32]byte, delay int64) []byte {
-	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, Body(c, delay)))
+	return FundingScript(c, delay, nil)
 }
 
 // IsLeaf recognizes d6 even with an annex. The v2 frame itself forbids annexes.
@@ -223,7 +223,7 @@ func CheckFrame(tx *wire.Tx) error {
 	w := a.Witness
 	if len(a.Script) != 0 || len(w) != 4 || !IsLeaf(w) || len(w[3]) != 1 || w[3][0] != Control ||
 		len(w[0]) != PQKeySize || len(w[1]) == 0 || len(w[1]) != shrincs.SignatureSize(w[1][0]) ||
-		len(w[2]) != 40 || string(w[2][:4]) != RecordTag || a.Sequence == 0 || a.Sequence > 65535 ||
+		(len(w[2]) != 40 && len(w[2]) != refundBodySize) || string(w[2][:4]) != RecordTag || a.Sequence == 0 || a.Sequence > 65535 ||
 		binary.LittleEndian.Uint32(w[2][4:8]) != a.Sequence {
 		return ErrWitness
 	}
@@ -313,11 +313,13 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	if err != nil {
 		return zero, err
 	}
+	f := refundRoot(w[2])
+	m = BindRefund(m, f)
 	last := t.Vout[len(t.Vout)-1]
 	if last.Value != 0 || !bytes.Equal(last.PkScript, AuthorizationScript(m)) {
 		return zero, ErrRecord
 	}
-	body := Body(Record(m, SignedID(&base)), ctx.Delay)
+	body := FundingBody(Record(m, SignedID(&base)), ctx.Delay, f)
 	root := p2mr.LeafHash(LeafVersion, body)
 	if !bytes.Equal(body, w[2]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
 		return zero, ErrRecord

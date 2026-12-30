@@ -3,6 +3,7 @@
 package consensus
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -124,6 +125,16 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut) (bool, error) {
 	if !required {
 		return false, nil
 	}
+	if len(tx.Vin) == 1 && !anySpentP2PKH(spent) {
+		if err := pstb.CheckRefundFrame(tx); err != nil {
+			return false, err
+		}
+		root := p2mr.LeafHash(pstb.LeafVersion, tx.Vin[0].Witness[2])
+		if !bytes.Equal(spent[0].PkScript, p2mr.ScriptPubKey(root)) {
+			return false, pstb.ErrAnchor
+		}
+		return true, nil
+	}
 	if len(tx.Vin) < 2 || !tx.HasWitness() {
 		return false, ErrPSTBMissingSweep
 	}
@@ -144,7 +155,17 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut) (bool, error) {
 	return true, nil
 }
 
-func pstbSweepCost(tx *wire.Tx) (int64, error) {
+func pstbSpendCost(tx *wire.Tx) (int64, error) {
+	if len(tx.Vin) == 1 {
+		if err := pstb.CheckRefundFrame(tx); err != nil {
+			return 0, err
+		}
+		q := pstb.PaymentQ(tx.Vin[0].Witness[1])
+		if q > p2mr.MaxInputCost || q > p2mr.MaxTxCost {
+			return 0, ErrVerificationBudget
+		}
+		return q, nil
+	}
 	if err := pstb.CheckFrame(tx); err != nil {
 		return 0, err
 	}
@@ -166,7 +187,7 @@ func pstbSweepCost(tx *wire.Tx) (int64, error) {
 // the branch-specific heights and scripts in its prevout snapshot.
 type PSTBEnv struct{ Height int64 }
 
-func verifyPSTBSweep(tx *wire.Tx, w *witnessTxContext) error {
+func verifyPSTBSpend(tx *wire.Tx, w *witnessTxContext) error {
 	if w.pstbEnv == nil {
 		return ErrPSTBContext
 	}
@@ -174,6 +195,9 @@ func verifyPSTBSweep(tx *wire.Tx, w *witnessTxContext) error {
 	spent := make([]pstb.SpentOutput, len(w.spent))
 	for i, p := range w.spent {
 		spent[i] = pstb.SpentOutput{Height: p.Height, Value: p.Value, PkScript: p.PkScript}
+	}
+	if len(tx.Vin) == 1 && len(spent) == 1 {
+		return pstb.VerifyRefund(ctx, tx, spent[0])
 	}
 	return pstb.VerifySweep(ctx, tx, spent)
 }
@@ -211,7 +235,7 @@ func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 	if !PSTBActive(next, adm.Net) {
 		// PSTB turned off (reorg below H_S): the reserved witness is opaque
 		// again and nonstandard, so a sweep cannot stay in the pool.
-		if pstb.CheckFrame(tx) == nil {
+		if pstb.CheckFrame(tx) == nil || pstb.CheckRefundFrame(tx) == nil {
 			return fmt.Errorf("%w: pstb inactive for the next block", ErrNonStandardWitness)
 		}
 		return nil
@@ -249,7 +273,7 @@ func sweepRecord(tx *wire.Tx, view PrevOutView) (c [32]byte, h int64, ok bool) {
 	if !found || coin.Height <= 0 {
 		return
 	}
-	copy(c[:], in.Witness[2][8:])
+	copy(c[:], in.Witness[2][8:40])
 	return c, coin.Height, true
 }
 

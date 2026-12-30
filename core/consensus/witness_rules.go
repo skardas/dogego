@@ -258,7 +258,7 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 			} else if !ok {
 				return pstb.ErrAnchor
 			}
-			return verifyPSTBSweep(tx, w)
+			return verifyPSTBSpend(tx, w)
 		}
 		return verifyWitnessProgram(tx, idx, ver, prog, w)
 	}
@@ -336,7 +336,7 @@ func resolveSpent(tx *wire.Tx, view PrevOutView) ([]PrevOut, error) {
 
 // TxVerificationCost prices the signatures of tx under the shared budget and
 // applies the input and transaction limits. Native P2MR spends and any active
-// PSTB sweep share the block budget. Errors are consensus failures.
+// PSTB spend share the block budget. Errors are consensus failures.
 func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (int64, error) {
 	if flags&ScriptVerifyP2MR == 0 || IsCoinbaseTx(tx) {
 		return 0, nil
@@ -347,7 +347,7 @@ func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (
 			return 0, err
 		}
 		if ok {
-			return pstbSweepCost(tx)
+			return pstbSpendCost(tx)
 		}
 	}
 	var total int64
