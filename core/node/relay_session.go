@@ -273,21 +273,17 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 		if ShouldDropUnsolicitedTxDuringIBD(env.BlockStore) {
 			break
 		}
-		feeHint := uint64(0)
-		if env.PeerFeeFilter != nil {
-			feeHint = env.PeerFeeFilter.Max()
-		}
 		var utxo consensus.UtxoOutpointSource
 		if env.BlockStore != nil {
 			utxo = env.BlockStore.Utxo
 		}
-		if err := AdmitInboundTx(pl, link.addr, mw, env.Misbehavior, env.Pool, env.Orphans, utxo, env.TxIndex, env.RawBlocks, env.Journal, env.Network, feeHint, env.FullRBF, env.Standard, env.MempoolLimits); err == nil {
+		if err := admitPeerTx(pl, link.addr, mw, env.Misbehavior, env.Pool, env.Orphans, utxo, env.TxIndex, env.RawBlocks, env.Journal, env.Network, pm, env.FullRBF, env.Standard, env.MempoolLimits); err == nil {
 			pm.NotePeerTx(link.addr)
 			pm.BroadcastTx(pl, link.addr, env.Pool, utxo, env.TxIndex, env.RawBlocks)
 			fanInDGR(env, "tx", pl)
 		} else if errors.Is(err, consensus.ErrOrphanTx) {
 			view := consensus.AdmissionPrevOutViewWithUtxo(env.Pool, utxo, env.TxIndex, env.RawBlocks)
-			RequestOrphanParents(mw, pl, env.Pool, env.Orphans, env.TxIndex, view)
+			requestOrphanParents(mw, pl, env.Pool, env.Orphans, env.TxIndex, view, witnessFetchEnabled.Load() && link.peer != nil && chain.HasWitness(link.peer.Services))
 		} else if !errors.Is(err, ErrWitnessTxRejected) && !errors.Is(err, consensus.ErrOrphanTx) {
 			HandleInboundTxAdmissionFailure(pl, link.addr, mw, env.Misbehavior, err)
 		}

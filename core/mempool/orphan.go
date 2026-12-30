@@ -271,16 +271,27 @@ func (o *OrphanPool) removeLocked(displayTxid string) {
 
 // ChildrenOf returns orphan raw txs that list parentTxid as a missing parent (copy of payloads).
 func (o *OrphanPool) ChildrenOf(parentTxid string) [][]byte {
+	return o.ChildrenOfLimit(parentTxid, 0)
+}
+
+// ChildrenOfLimit bounds the number of candidate payloads copied for a relay request.
+func (o *OrphanPool) ChildrenOfLimit(parentTxid string, limit int) [][]byte {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	ids := o.byParent[parentTxid]
 	if len(ids) == 0 {
 		return nil
 	}
-	out := make([][]byte, 0, len(ids))
+	if limit <= 0 || limit > len(ids) {
+		limit = len(ids)
+	}
+	out := make([][]byte, 0, limit)
 	for id := range ids {
 		if raw, ok := o.byID[id]; ok {
 			out = append(out, append([]byte(nil), raw...))
+			if len(out) == limit {
+				break
+			}
 		}
 	}
 	return out

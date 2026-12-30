@@ -58,12 +58,28 @@ func TestPSTBCPFP(t *testing.T) {
 	if len(child.Vin) != 1 || child.Vin[0].PrevHash != parent.TxHash() || child.Vin[0].PrevIdx != uint32(v) || len(child.Vout) != 1 || child.Vout[0].Value != coin-coin/10 || !bytes.Equal(child.Vout[0].PkScript, parent.Vout[v].PkScript) {
 		t.Fatal("incorrect child")
 	}
+	// Only n receives submitpackage. The miner learns both transactions over P2P.
+	relay := pstbNode(f)
+	relay.Start()
+	relayBlocks(t, n, relay)
+	miner := pstbNode(f)
+	miner.Start()
+	relayBlocks(t, n, miner)
+	f.ConnectNodes(n, relay)
+	f.ConnectNodes(relay, miner)
+	f.SyncBlocks(n, relay, miner)
 	var result map[string]any
 	n.Call(&result, "submitpackage", res.Package)
 	if result["package_msg"] != "success" {
 		t.Fatal(result)
 	}
-	n.Generate(1, fx.destAddr)
+	waitMempool(t, f, relay, TxIDHex(parent), true)
+	waitMempool(t, f, relay, TxIDHex(child), true)
+	waitMempool(t, f, miner, TxIDHex(parent), true)
+	waitMempool(t, f, miner, TxIDHex(child), true)
+	t.Logf("remote miner received parent and child via P2P, package %d koinu / %d vB", res.Total, res.Size)
+	miner.Generate(1, fx.destAddr)
+	f.SyncBlocks(n, relay, miner)
 	if !inBlock(t, n, 141, TxIDHex(parent)) || !inBlock(t, n, 141, TxIDHex(child)) {
 		t.Fatal("pair not mined")
 	}

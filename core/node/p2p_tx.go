@@ -52,6 +52,10 @@ func witnessAcceptedForNextBlock(j consensus.HeaderChain, net chain.Network) boo
 
 // AdmitInboundTx decodes and admits a legacy tx from P2P (witness rejected before mempool policy).
 func AdmitInboundTx(pl []byte, peerAddr string, mw *MsgWriter, mb *MisbehaviorTracker, pool *mempool.Pool, orphans *mempool.OrphanPool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, raw *store.RawBlockStore, j consensus.HeaderChain, net chain.Network, peerFeeFilter uint64, fullRBF bool, standard consensus.StandardPolicy, limits consensus.MempoolRelayLimits) error {
+	return admitPeerTx(pl, peerAddr, mw, mb, pool, orphans, utxo, txIx, raw, j, net, nil, fullRBF, standard, limits)
+}
+
+func admitPeerTx(pl []byte, peerAddr string, mw *MsgWriter, mb *MisbehaviorTracker, pool *mempool.Pool, orphans *mempool.OrphanPool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, raw *store.RawBlockStore, j consensus.HeaderChain, net chain.Network, pm *PeerMgr, fullRBF bool, standard consensus.StandardPolicy, limits consensus.MempoolRelayLimits) error {
 	tx, err := wire.DeserializeTx(pl)
 	if err != nil {
 		return err
@@ -69,7 +73,15 @@ func AdmitInboundTx(pl []byte, peerAddr string, mw *MsgWriter, mb *MisbehaviorTr
 	adm.FullRBF = fullRBF
 	adm.Standard = standard
 	limits.Apply(&adm)
-	return consensus.AcceptMempoolTxWithOrphans(pl, tx, pool, orphans, adm, peerAddr)
+	err = consensus.AcceptMempoolTxWithOrphans(pl, tx, pool, orphans, adm, peerAddr)
+	if errors.Is(err, consensus.ErrMinRelayFee) && pm != nil && chain.PSTBRelayEnabled(net) {
+		if child := acceptPSTBPair(pl, tx, pool, orphans, utxo, txIx, raw, adm); child != nil {
+			// Announce the child to every other link, including the primary.
+			pm.broadcastTx(child, peerAddr, pool, utxo, txIx, raw, true)
+			return nil
+		}
+	}
+	return err
 }
 
 // mempoolRejectIsPolicy reports admission failures Core does not punish (nDoS = 0).

@@ -73,12 +73,20 @@ func ReplyMempoolRequest(mw *MsgWriter, pool *mempool.Pool, utxo consensus.UtxoO
 // RequestOrphanParents asks the peer that sent an orphan for the parent txs
 // (Core adds those parents to the peer's request list on missing inputs).
 func RequestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans *mempool.OrphanPool, txIx *store.TxIndex, view consensus.PrevOutView) {
+	requestOrphanParents(mw, raw, pool, orphans, txIx, view, false)
+}
+
+func requestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans *mempool.OrphanPool, txIx *store.TxIndex, view consensus.PrevOutView, witness bool) {
 	if mw == nil {
 		return
 	}
 	tx, err := wire.DeserializeTx(raw)
 	if err != nil {
 		return
+	}
+	kind := uint32(wire.InvTypeTx)
+	if witness {
+		kind = wire.InvTypeWitnessTx
 	}
 	var inv []wire.InvEntry
 	seen := map[string]struct{}{}
@@ -102,7 +110,7 @@ func RequestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans
 		if !ok {
 			continue
 		}
-		inv = append(inv, wire.InvEntry{Type: wire.InvTypeTx, Hash: hash})
+		inv = append(inv, wire.InvEntry{Type: kind, Hash: hash})
 	}
 	if len(inv) == 0 {
 		return

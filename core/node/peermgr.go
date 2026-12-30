@@ -1683,6 +1683,10 @@ func (pm *PeerMgr) PrimaryWriter() *MsgWriter {
 
 // BroadcastTx relays a tx via inv to non-primary peers (excluding excludeAddr, the gossip source).
 func (pm *PeerMgr) BroadcastTx(raw []byte, excludeAddr string, pool *mempool.Pool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, rawBlocks *store.RawBlockStore) {
+	pm.broadcastTx(raw, excludeAddr, pool, utxo, txIx, rawBlocks, false)
+}
+
+func (pm *PeerMgr) broadcastTx(raw []byte, excludeAddr string, pool *mempool.Pool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, rawBlocks *store.RawBlockStore, includePrimary bool) {
 	if pm == nil || len(raw) == 0 {
 		return
 	}
@@ -1695,7 +1699,7 @@ func (pm *PeerMgr) BroadcastTx(raw []byte, excludeAddr string, pool *mempool.Poo
 	pm.mu.Lock()
 	targets := make([]target, 0, len(pm.sessions))
 	for addr, l := range pm.sessions {
-		if l.primary || l.mw == nil || addr == excludeAddr {
+		if (l.primary && !includePrimary) || l.mw == nil || addr == excludeAddr {
 			continue
 		}
 		relay := true

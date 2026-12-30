@@ -9,6 +9,7 @@ import (
 	"dogego/applog"
 	"dogego/bloom"
 	"dogego/consensus"
+	"dogego/consensus/pstb"
 	"dogego/mempool"
 	"dogego/store"
 	"dogego/wire"
@@ -46,6 +47,18 @@ func RelayTxToPeerBloom(mw *MsgWriter, raw []byte, peerFeeFilter uint64, f *bloo
 	}
 	view := consensus.AdmissionPrevOutViewWithUtxo(pool, utxo, txIx, rawBlocks)
 	rate, ok := consensus.TxFeeRateKoinuPerKB(tx, raw, view)
+	// The child advertises a PSTB package. Apply the peer filter to the
+	// combined virtual size, including the below-floor sweep.
+	if peerFeeFilter > 0 && pool != nil && len(tx.Vin) == 1 && tx.HasWitness() {
+		if parentRaw, err := pool.GetRawByTxID(mempool.TxIDDisplayHex(tx.Vin[0].PrevHash)); err == nil {
+			if parent, err := wire.DeserializeTx(parentRaw); err == nil && pstb.CheckFrame(parent) == nil {
+				if consensus.CheckMinRelayFeePackageTxs([]*wire.Tx{parent, tx}, view, peerFeeFilter) != nil {
+					return nil
+				}
+				rate, ok = peerFeeFilter, true
+			}
+		}
+	}
 	if !ok {
 		inPool := pool != nil && pool.ContainsTxID(mempool.TxIDDisplayHex(tx.TxHash()))
 		if !inPool {

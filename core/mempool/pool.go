@@ -279,12 +279,24 @@ func (p *Pool) add(rawTx []byte, rejectConflicts bool) error {
 		p.mu.Unlock()
 		return fmt.Errorf("mempool full (%d)", p.max)
 	}
+	if txErr != nil {
+		tx = nil
+	}
+	notify := p.insertLocked(id, stored, tx)
+	p.mu.Unlock()
+	notify()
+	return nil
+}
+
+// insertLocked publishes one checked entry. Run the returned callback only
+// after releasing the lock and publishing every member of the package.
+func (p *Pool) insertLocked(id string, stored []byte, tx *wire.Tx) func() {
 	p.raw[id] = stored
 	p.rawBytes += len(stored)
 	var rpcID string
 	needHeight := false
 	tipFn := p.tipHeightFn
-	if txErr == nil {
+	if tx != nil {
 		rpcID = txidDisplayHex(tx.TxHash())
 		p.indexTxLocked(rpcID, tx)
 		if p.byTxid == nil {
@@ -304,32 +316,33 @@ func (p *Pool) add(rawTx []byte, rejectConflicts bool) error {
 		}
 	}
 	p.bumpChangeSeqLocked()
-	p.mu.Unlock()
-	// tipHeightFn reads the header journal. Calling it under the pool write lock
-	// stalled every mempool reader whenever that journal lock was busy.
-	if needHeight {
-		if tip := tipFn(); tip >= 0 {
-			p.mu.Lock()
-			if _, still := p.byTxid[rpcID]; still {
-				if p.addedAtHeight == nil {
-					p.addedAtHeight = make(map[string]int64)
+	onAdd := p.onAdd
+	return func() {
+		// tipHeightFn reads the header journal. Calling it under the pool write lock
+		// stalled every mempool reader whenever that journal lock was busy.
+		if needHeight {
+			if tip := tipFn(); tip >= 0 {
+				p.mu.Lock()
+				if _, still := p.byTxid[rpcID]; still {
+					if p.addedAtHeight == nil {
+						p.addedAtHeight = make(map[string]int64)
+					}
+					if _, ok := p.addedAtHeight[rpcID]; !ok {
+						p.addedAtHeight[rpcID] = tip
+					}
 				}
-				if _, ok := p.addedAtHeight[rpcID]; !ok {
-					p.addedAtHeight[rpcID] = tip
-				}
+				p.mu.Unlock()
 			}
-			p.mu.Unlock()
+		}
+		if onAdd != nil {
+			rawCopy := append([]byte(nil), stored...)
+			fn := onAdd
+			go fn(rawCopy)
+		}
+		if rpcID != "" {
+			p.applyPendingFeeDeltaAfterAdd(rpcID)
 		}
 	}
-	if p.onAdd != nil {
-		rawCopy := append([]byte(nil), rawTx...)
-		fn := p.onAdd
-		go fn(rawCopy)
-	}
-	if rpcID != "" {
-		p.applyPendingFeeDeltaAfterAdd(rpcID)
-	}
-	return nil
 }
 
 // EntryTime returns when a tx was accepted into the pool (unix seconds), or 0 if unknown.

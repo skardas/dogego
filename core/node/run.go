@@ -4959,13 +4959,14 @@ func Run(ctx context.Context, cfg Config) error {
 				if ShouldDropUnsolicitedTxDuringIBD(blockStore) {
 					break
 				}
-				if err := AdmitInboundTx(pl, connectedAddr, mw, misbehavior, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, 0, cfg.FullRBF, cfg.Standard, cfg.MempoolLimits); err != nil {
+				if err := admitPeerTx(pl, connectedAddr, mw, misbehavior, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, peerMgr, cfg.FullRBF, cfg.Standard, cfg.MempoolLimits); err != nil {
 					if errors.Is(err, ErrWitnessTxRejected) {
 						break
 					}
 					if errors.Is(err, consensus.ErrOrphanTx) {
 						view := consensus.AdmissionPrevOutViewWithUtxo(pool, utxoCache, txIx, rbStore)
-						RequestOrphanParents(mw, pl, pool, orphans, txIx, view)
+						svc, _ := peerMgr.PeerServices(connectedAddr)
+						requestOrphanParents(mw, pl, pool, orphans, txIx, view, witnessFetchEnabled.Load() && chain.HasWitness(svc))
 						applog.Line("mempool", fmt.Sprintf("P2P tx orphan stored (%d bytes, pending parents)", len(pl)))
 					} else if !errors.Is(err, consensus.ErrTxInMempool) {
 						HandleInboundTxAdmissionFailure(pl, connectedAddr, mw, misbehavior, err)
