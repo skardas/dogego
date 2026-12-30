@@ -14,10 +14,17 @@ import (
 	"dogego/chain"
 	"dogego/consensus"
 	"dogego/consensus/p2mr"
+	"dogego/store"
 	"dogego/wire"
 )
 
 const p2mrRPCTestH = int64(120)
+
+func activeP2MRTestPaths(t *testing.T) *DataPaths {
+	u := store.NewUtxoCache()
+	u.SetTipHeightForTest(p2mrRPCTestH)
+	return &DataPaths{ChainDataDir: t.TempDir(), Utxo: u}
+}
 
 func p2mrRPCSchedule(t *testing.T, h int64) {
 	t.Setenv("DOGEGO_SHRINCS_GUARD_DIR", t.TempDir())
@@ -98,7 +105,7 @@ func p2mrRPCPrev(prev [32]byte, spkHex string, amount any) map[string]any {
 }
 
 func TestP2MRRPCGetNewAddressNegatives(t *testing.T) {
-	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	paths := activeP2MRTestPaths(t)
 	p2mrRPCSchedule(t, consensus.NoActivationHeight)
 	if _, code, msg := execGetNewP2MRAddress("regtest", paths, nil); code == 0 || !strings.Contains(msg, "not scheduled") {
 		t.Fatalf("unscheduled network: code=%d msg=%q", code, msg)
@@ -139,7 +146,7 @@ func TestP2MRRPCGetNewAddressNegatives(t *testing.T) {
 // fails reserves (burns) a stateful SHRINCS position.
 func TestP2MRRPCSignNegatives(t *testing.T) {
 	p2mrRPCSchedule(t, p2mrRPCTestH)
-	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	paths := activeP2MRTestPaths(t)
 	spk := p2mrRPCNewKey(t, paths, "B", true)
 	before := p2mrRPCNextPositions(t, paths)
 	if len(before) != 1 {
@@ -217,7 +224,7 @@ func TestP2MRRPCSignNegatives(t *testing.T) {
 // can be signed before or after).
 func TestP2MRRPCSignMixedInputs(t *testing.T) {
 	p2mrRPCSchedule(t, p2mrRPCTestH)
-	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	paths := activeP2MRTestPaths(t)
 	spk := p2mrRPCNewKey(t, paths, "A", false)
 	legacySpk := hex.EncodeToString(append([]byte{0x76, 0xa9, 0x14}, append(bytes.Repeat([]byte{3}, 20), 0x88, 0xac)...))
 	pL, pM := [32]byte{0x10}, [32]byte{0x20}
@@ -278,7 +285,7 @@ func TestP2MRRPCSignMixedInputs(t *testing.T) {
 // goroutines: every call succeeds and each uses its own position.
 func TestP2MRRPCSignConcurrentStateful(t *testing.T) {
 	p2mrRPCSchedule(t, p2mrRPCTestH)
-	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	paths := activeP2MRTestPaths(t)
 	spk := p2mrRPCNewKey(t, paths, "B", true)
 	const n = 8
 	var wg sync.WaitGroup
@@ -427,7 +434,16 @@ func TestP2MRRPCCreateRawTransactionP2MROutput(t *testing.T) {
 		t.Fatalf("unscheduled network built a P2MR output: %d %s", code, msg)
 	}
 	p2mrRPCSchedule(t, p2mrRPCTestH)
-	tx, code, msg := buildUnsignedTxFromRPC("regtest", in, outs, 0, 1, nil)
+	paths := activeP2MRTestPaths(t)
+	paths.Utxo.SetTipHeightForTest(p2mrRPCTestH - 1)
+	if _, code, _ := buildUnsignedTxFromRPC("regtest", in, outs, 0, 1, nil, paths); code == 0 {
+		t.Fatal("created a premature payment")
+	}
+	if _, code, _ := execGetNewP2MRAddress("regtest", paths, nil); code == 0 {
+		t.Fatal("issued a premature address")
+	}
+	paths.Utxo.SetTipHeightForTest(p2mrRPCTestH)
+	tx, code, msg := buildUnsignedTxFromRPC("regtest", in, outs, 0, 1, nil, paths)
 	if code != 0 {
 		t.Fatalf("scheduled network: %d %s", code, msg)
 	}
@@ -443,7 +459,7 @@ func TestP2MRRPCCreateRawTransactionP2MROutput(t *testing.T) {
 
 func TestP2MRStatelessOverride(t *testing.T) {
 	p2mrRPCSchedule(t, p2mrRPCTestH)
-	paths := &DataPaths{ChainDataDir: t.TempDir()}
+	paths := activeP2MRTestPaths(t)
 	spk := p2mrRPCNewKey(t, paths, "B", true)
 	before := fmt.Sprint(p2mrRPCNextPositions(t, paths))
 	prev := [32]byte{1}

@@ -17,7 +17,7 @@ import (
 )
 
 // execCreatePsbt builds a PSBT from inputs/outputs (Core createpsbt; legacy txs only).
-func execCreatePsbt(chainName string, ix *store.TxIndex, raw *store.RawBlockStore, pool *mempool.Pool, params []json.RawMessage) (interface{}, int, string) {
+func execCreatePsbt(chainName string, ix *store.TxIndex, raw *store.RawBlockStore, pool *mempool.Pool, params []json.RawMessage, paths ...*DataPaths) (interface{}, int, string) {
 	if len(params) < 2 {
 		return nil, -32602, "Wrong number of arguments"
 	}
@@ -58,7 +58,7 @@ func execCreatePsbt(chainName string, ix *store.TxIndex, raw *store.RawBlockStor
 		version = int32(vf)
 	}
 
-	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, outputs, lockTime, version, &replaceable)
+	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, outputs, lockTime, version, &replaceable, paths...)
 	if code != 0 {
 		if !strings.HasPrefix(msg, "createpsbt:") {
 			msg = "createpsbt: " + msg

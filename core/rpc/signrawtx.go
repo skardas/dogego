@@ -116,6 +116,9 @@ func execSignRawTransaction(chainName string, paths *DataPaths, params []json.Ra
 	if err != nil {
 		return nil, -8, err.Error()
 	}
+	if prematureP2MRPayment(net, paths, tx) {
+		return nil, -8, "P2MR is not active yet"
+	}
 	p, err := chain.ParamsFor(net)
 	if err != nil {
 		return nil, -8, err.Error()

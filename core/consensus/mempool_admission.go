@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"dogego/chain"
+	"dogego/consensus/p2mr"
 	"dogego/wire"
 )
 
@@ -153,6 +154,14 @@ func (a MempoolAdmission) standardPolicy() StandardPolicy {
 // = false). Consensus checks, fees, sigop limits and script verification are
 // separate and always run.
 func (a MempoolAdmission) CheckStandard(tx *wire.Tx) error {
+	// Even a permissive regtest relay must not advertise unprotected payments.
+	if hp := P2MRActivationHeight(a.Net); hp != NoActivationHeight && a.nextBlockHeight() < hp {
+		for _, out := range tx.Vout {
+			if _, ok := p2mr.ParseScriptPubKey(out.PkScript); ok {
+				return fmt.Errorf("%w: scriptpubkey before P2MR activation", ErrNonStandardTx)
+			}
+		}
+	}
 	if a.AcceptNonStandard {
 		return nil
 	}

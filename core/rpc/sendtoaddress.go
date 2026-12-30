@@ -153,7 +153,7 @@ func walletBuildSign(
 	if code != 0 {
 		return "", code, msg
 	}
-	hexUnsigned, code, msg := execCreateRawTransaction(chainName, []json.RawMessage{inputsParam, outJSON})
+	hexUnsigned, code, msg := execCreateRawTransaction(chainName, []json.RawMessage{inputsParam, outJSON}, paths)
 	if code != 0 {
 		return "", code, msg
 	}
@@ -272,7 +272,7 @@ func walletFundUnsignedPayment(
 	if code != 0 {
 		return "", code, msg
 	}
-	hexUnsigned, code, msg := execCreateRawTransaction(chainName, []json.RawMessage{inputsParam, outJSON})
+	hexUnsigned, code, msg := execCreateRawTransaction(chainName, []json.RawMessage{inputsParam, outJSON}, paths)
 	if code != 0 {
 		return "", code, msg
 	}

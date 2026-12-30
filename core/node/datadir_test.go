@@ -11,8 +11,27 @@ import (
 	"testing"
 
 	"dogego/chain"
+	"dogego/consensus"
 	"dogego/pow"
 )
+
+func TestP2MRHeightsPinnedAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	const off = consensus.NoActivationHeight
+	for _, hp := range []int64{120, 120, 121, off} {
+		err := pinPSTBHeights(dir, hp, off, off)
+		if (hp == 120) != (err == nil) {
+			t.Fatalf("height %d: %v", hp, err)
+		}
+	}
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "headers.bin"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinPSTBHeights(old, 120, off, off); err == nil {
+		t.Fatal("scheduled P2MR over an unpinned chain")
+	}
+}
 
 func TestPrepareChainDataDirMigrateLegacyTestnet(t *testing.T) {
 	base := t.TempDir()

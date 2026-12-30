@@ -14,7 +14,7 @@ import (
 // execCreateRawTransaction builds an unsigned legacy transaction (Core createrawtransaction subset).
 // Supported outputs: P2PKH/P2SH addresses, {"data":"hex"} OP_RETURN (≤80 bytes), or {"pqcommit":{"tag":"FLC1","commitment":"<64 hex>"}}.
 // Inputs: [{"txid":"...","vout":n,"sequence":optional}, ...]. Optional locktime as third param (default 0).
-func execCreateRawTransaction(chainName string, params []json.RawMessage) (interface{}, int, string) {
+func execCreateRawTransaction(chainName string, params []json.RawMessage, paths ...*DataPaths) (interface{}, int, string) {
 	if len(params) < 2 {
 		return nil, -8, "createrawtransaction: inputs and outputs required"
 	}
@@ -37,7 +37,7 @@ func execCreateRawTransaction(chainName string, params []json.RawMessage) (inter
 		}
 		lockTime = uint32(lt)
 	}
-	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, rawOutputs, lockTime, 1, nil)
+	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, rawOutputs, lockTime, 1, nil, paths...)
 	if code != 0 {
 		if !strings.HasPrefix(msg, "createrawtransaction:") {
 			msg = "createrawtransaction: " + msg

@@ -13,7 +13,38 @@ import (
 	"path/filepath"
 
 	"dogego/chain"
+	"dogego/consensus"
+	"dogego/store"
 )
+
+// pinPSTBHeights runs under the regtest directory lock, before RPC startup.
+// A signed template retains its original locktime across node restarts.
+func pinPSTBHeights(dir string, hp, hc, hs int64) error {
+	path := filepath.Join(dir, "pstb-heights")
+	want := fmt.Sprintf("p2mr=%d\ncommit=%d\nmandatory=%d\n", hp, hc, hs)
+	got, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		if hp == consensus.NoActivationHeight {
+			return nil
+		}
+		// Never reinterpret a pre-existing unpinned chain under new rules.
+		for _, name := range []string{"headers.bin", "rawblocks", "utxo"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return fmt.Errorf("missing %s on existing chain: use a fresh regtest directory", path)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		return store.AtomicWriteFile(path, []byte(want), 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	if string(got) != want {
+		return fmt.Errorf("heights differ from %s: restore the original flags or use a fresh regtest directory", path)
+	}
+	return nil
+}
 
 // PrepareChainDataDir returns the per-network chain root (datadir/<mainnet|testnet>/),
 // creating it and optionally migrating legacy headers.bin / rawblocks / wallet.json
