@@ -2137,7 +2137,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		setResult(res)
 		return out
 	case "createpsbt":
-		res, code, msg := execCreatePsbt(chainName, txIndex, raw, pool, params)
+		res, code, msg := execCreatePsbt(chainName, txIndex, raw, pool, params, paths)
 		if code != 0 {
 			setErr(code, msg)
 			return out
@@ -2145,7 +2145,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		setResult(res)
 		return out
 	case "createrawtransaction":
-		res, code, msg := execCreateRawTransaction(chainName, params)
+		res, code, msg := execCreateRawTransaction(chainName, params, paths)
 		if code != 0 {
 			setErr(code, msg)
 			return out

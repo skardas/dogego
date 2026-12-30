@@ -70,6 +70,7 @@ func TestPSTBOverlappingRecords(t *testing.T) {
 				}
 				return inputs, wifs
 			}
+			prepareP2MR(t, n, miner)
 			dest := newP2MRAddr(t, n, "D", true)
 			activateMigration(t, n, miner, dest)
 			record := func(labels string) map[string]any {

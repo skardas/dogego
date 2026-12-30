@@ -82,6 +82,25 @@ func p2mrEntryJSON(net chain.Network, s *p2mrkeys.Store, e *p2mrkeys.Entry) (map
 	return out, nil
 }
 
+func p2mrWalletActive(net chain.Network, paths *DataPaths) bool {
+	// Require a validated activation block, even when the next block could enforce P2MR.
+	return paths != nil && paths.Utxo != nil && consensus.P2MRActivationHeight(net) != consensus.NoActivationHeight &&
+		consensus.P2MRActive(paths.Utxo.TipHeight(), net)
+}
+
+// A raw transaction or PSBT may have been constructed outside this wallet.
+func prematureP2MRPayment(net chain.Network, paths *DataPaths, tx *wire.Tx) bool {
+	if p2mrWalletActive(net, paths) {
+		return false
+	}
+	for _, out := range tx.Vout {
+		if _, ok := p2mr.ParseScriptPubKey(out.PkScript); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func execGetNewP2MRAddress(chainName string, paths *DataPaths, params []json.RawMessage) (interface{}, int, string) {
 	net, err := networkFromRPCChainName(chainName)
 	if err != nil {
@@ -91,6 +110,9 @@ func execGetNewP2MRAddress(chainName string, paths *DataPaths, params []json.Raw
 		// An address for an unactivated program would receive coins that
 		// anyone can spend.
 		return nil, -8, "getnewp2mraddress: P2MR is not scheduled on this network"
+	}
+	if !p2mrWalletActive(net, paths) {
+		return nil, -8, "getnewp2mraddress: P2MR is not active yet"
 	}
 	policy := "D"
 	stateful := false
@@ -164,6 +186,9 @@ func execSignP2MRTransaction(chainName string, paths *DataPaths, params []json.R
 	net, err := networkFromRPCChainName(chainName)
 	if err != nil {
 		return nil, -8, err.Error()
+	}
+	if !p2mrWalletActive(net, paths) {
+		return nil, -8, "signp2mrtransaction: P2MR is not active yet"
 	}
 	var opts struct {
 		Stateless bool `json:"stateless"`

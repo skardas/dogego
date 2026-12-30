@@ -96,7 +96,7 @@ func execWalletCreateFundedPsbt(chainName string, paths *DataPaths, j HeaderJour
 	if fundOpts.inputSequence != 0xffffffff {
 		replaceable = false
 	}
-	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, outputs, lockTime, version, &replaceable)
+	tx, code, msg := buildUnsignedTxFromRPC(chainName, rawInputs, outputs, lockTime, version, &replaceable, paths)
 	if code != 0 {
 		if !strings.HasPrefix(msg, "walletcreatefundedpsbt:") {
 			msg = "walletcreatefundedpsbt: " + msg
@@ -227,6 +227,13 @@ func execWalletProcessPsbt(chainName string, paths *DataPaths, ix *store.TxIndex
 	if sign {
 		if code, msg := rpcWalletRequireUnlocked(paths); code != 0 {
 			return nil, code, msg
+		}
+		net, err := networkFromRPCChainName(chainName)
+		if err != nil {
+			return nil, -8, err.Error()
+		}
+		if prematureP2MRPayment(net, paths, p.UnsignedTx) {
+			return nil, -8, "P2MR is not active yet"
 		}
 		if code, msg := rpcWallet2FASpendCheck(paths, p.UnsignedTx); code != 0 {
 			return nil, code, msg

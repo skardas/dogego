@@ -174,8 +174,13 @@ func fundSponsors(t *testing.T, n *Node, miner *Key) {
 	mineOK(t, n, []*wire.Tx{fundOutputs(t, n, 2, miner, outputs)}, BlockOptions{})
 }
 
-func activateMigration(t *testing.T, n *Node, miner *Key, dest string) {
+func prepareP2MR(t *testing.T, n *Node, miner *Key) {
+	t.Helper()
 	fundSponsors(t, n, miner)
+	toHeight(t, n, 117, miner.Address)
+}
+
+func activateMigration(t *testing.T, n *Node, miner *Key, dest string) {
 	toHeight(t, n, pstbH-1, miner.Address)
 	n.Generate(1, dest)
 }
@@ -309,6 +314,8 @@ func generatePSTBFunding(n *Node, address string) {
 
 func newPSTBFixture(t *testing.T, n *Node) *pstbFixture {
 	fx := legacyFixture(t, n)
+	prepareP2MR(t, n, fx.miner)
+	fx.initAddresses(t, n)
 	activateMigration(t, n, fx.miner, fx.destAddr)
 	return fx
 }
@@ -329,9 +336,13 @@ func legacyFixture(t *testing.T, n *Node) *pstbFixture {
 	id := TxIDHex(fx.fund)
 	fx.sweepInputs = []map[string]any{outRef(id, 0), outRef(id, 1), outRef(id, 2)}
 	fx.sweepWIFs = []string{fx.a.WIF, fx.b.WIF}
+	return fx
+}
+
+func (fx *pstbFixture) initAddresses(t *testing.T, n *Node) {
+	t.Helper()
 	fx.migAddr = newP2MRAddr(t, n, "B", true)
 	fx.destAddr = newP2MRAddr(t, n, "D", true)
-	return fx
 }
 func TestPSTBPreparedSweepAtCutover(t *testing.T) {
 	f := New(t)
@@ -339,8 +350,8 @@ func TestPSTBPreparedSweepAtCutover(t *testing.T) {
 	n.Opts.Wallet = true
 	n.Start()
 	fx := legacyFixture(t, n)
-	fundSponsors(t, n, fx.miner)
-	toHeight(t, n, 117, fx.miner.Address)
+	prepareP2MR(t, n, fx.miner)
+	fx.initAddresses(t, n)
 	outputs := map[string]any{fx.destAddr: 109.9}
 	req, _ := signerInputs(t, fx.sweepWIFs)
 	req["funding_koinu"], req["planned_outputs"] = pstbFunding, outputs
@@ -426,7 +437,8 @@ func TestPSTBEndToEnd(t *testing.T) {
 	n.Start()
 	old.Start()
 	fx := legacyFixture(t, n)
-	fundSponsors(t, n, fx.miner)
+	prepareP2MR(t, n, fx.miner)
+	fx.initAddresses(t, n)
 	var info map[string]any
 	// A legacy payment and its child, plus a native P2MR spend, are pending
 	// when the next block becomes the first PSTB block.
@@ -824,6 +836,7 @@ func TestPSTBBudget(t *testing.T) {
 	for i := range inputs {
 		inputs[i] = outRef(fid, uint32(i))
 	}
+	prepareP2MR(t, n, miner)
 	mig := newP2MRAddr(t, n, "B", false)
 	dest := newP2MRAddr(t, n, "D", false)
 	// An oversized batch must fail before signing or publication.

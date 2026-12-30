@@ -24,8 +24,16 @@ func pinPSTBHeights(dir string, hp, hc, hs int64) error {
 	want := fmt.Sprintf("p2mr=%d\ncommit=%d\nmandatory=%d\n", hp, hc, hs)
 	got, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		if hs == consensus.NoActivationHeight {
+		if hp == consensus.NoActivationHeight {
 			return nil
+		}
+		// Never reinterpret a pre-existing unpinned chain under new rules.
+		for _, name := range []string{"headers.bin", "rawblocks", "utxo"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return fmt.Errorf("missing %s on existing chain: use a fresh regtest directory", path)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
 		}
 		return store.AtomicWriteFile(path, []byte(want), 0o600)
 	}

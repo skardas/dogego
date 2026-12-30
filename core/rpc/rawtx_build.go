@@ -22,7 +22,7 @@ const sequenceFinal = 0xffffffff
 const sequenceLockTimeEnabled = 0xfffffffe
 
 // buildUnsignedTxFromRPC constructs an unsigned legacy tx (shared by createrawtransaction / createpsbt).
-func buildUnsignedTxFromRPC(chainName string, rawInputs []json.RawMessage, rawOutputs map[string]json.RawMessage, lockTime uint32, version int32, replaceable *bool) (*wire.Tx, int, string) {
+func buildUnsignedTxFromRPC(chainName string, rawInputs []json.RawMessage, rawOutputs map[string]json.RawMessage, lockTime uint32, version int32, replaceable *bool, context ...*DataPaths) (*wire.Tx, int, string) {
 	net, err := networkFromRPCChainName(chainName)
 	if err != nil {
 		return nil, -8, err.Error()
@@ -119,7 +119,7 @@ func buildUnsignedTxFromRPC(chainName string, rawInputs []json.RawMessage, rawOu
 		}
 		if wpk, werr := chain.P2MRScriptFromAddress(p.Net, key); werr == nil {
 			// Before activation a v2 output is anyone-can-spend.
-			if consensus.P2MRActivationHeight(p.Net) == consensus.NoActivationHeight {
+			if len(context) != 1 || !p2mrWalletActive(p.Net, context[0]) {
 				return nil, -8, "P2MR outputs are not enabled on this network: " + key
 			}
 			tx.Vout = append(tx.Vout, wire.TxOut{Value: v, PkScript: wpk})

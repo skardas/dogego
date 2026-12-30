@@ -18,7 +18,7 @@ import (
 func TestPSTBHeightsPinnedAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
 	const off = consensus.NoActivationHeight
-	for _, heights := range [][3]int64{{117, off, off}, {117, 118, 130}, {117, 118, 130}} {
+	for _, heights := range [][3]int64{{117, 118, 130}, {117, 118, 130}} {
 		if err := pinPSTBHeights(dir, heights[0], heights[1], heights[2]); err != nil {
 			t.Fatal(err)
 		}
@@ -30,6 +30,27 @@ func TestPSTBHeightsPinnedAcrossRestarts(t *testing.T) {
 	}
 	if err := pinPSTBHeights(dir, 117, 118, 130); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestP2MRHeightsPinnedAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	const off = consensus.NoActivationHeight
+	for _, hp := range []int64{120, 120, 121, off} {
+		err := pinPSTBHeights(dir, hp, off, off)
+		if (hp == 120) != (err == nil) {
+			t.Fatalf("height %d: %v", hp, err)
+		}
+	}
+	if err := pinPSTBHeights(dir, 120, 121, 140); err == nil {
+		t.Fatal("changed a pinned P2MR-only schedule to PSTB")
+	}
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "headers.bin"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinPSTBHeights(old, 120, off, off); err == nil {
+		t.Fatal("scheduled P2MR over an unpinned chain")
 	}
 }
 

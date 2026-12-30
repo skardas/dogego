@@ -127,6 +127,44 @@ func TestP2MRActivation(t *testing.T) {
 		t.Fatalf("legacy getp2mrinfo: %v", info)
 	}
 
+	if err := up.RPC.Call(nil, "getnewp2mraddress"); err == nil {
+		t.Fatal("scheduled wallet issued a premature address")
+	}
+	k := mustKey(t, "A", 419)
+	earlyFund := fundOutputs(t, up, 1, miner, []Output{{Value: 1000 * coin, PkScript: k.PkScript()}})
+	if _, err := up.SendRawTransaction(TxHex(earlyFund)); err == nil || !strings.Contains(err.Error(), "scriptpubkey") {
+		t.Fatalf("P2MR output relayed before activation: %v", err)
+	}
+
+	// A witness transaction is invalid before activation, in the mempool and
+	// in a block.
+	legacyIn := coinbaseInput(t, up, 2, miner)
+	wtx, _, err := BuildSignedP2PKH([]Input{legacyIn}, []Output{{Value: legacyIn.Value - coin, PkScript: miner.PkScript()}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtx.Vin[0].Witness = [][]byte{[]byte("PMKBtest")}
+	if _, err := up.SendRawTransaction(TxHex(wtx)); err == nil {
+		t.Fatal("witness tx accepted before activation")
+	}
+	mineRejected(t, up, []*wire.Tx{wtx}, BlockOptions{}, "witness before activation")
+
+	// The P2MR outputs themselves are consensus-valid before activation
+	// (mined directly, as the DIP warns wallets not to do this).
+	mineOK(t, up, []*wire.Tx{earlyFund}, BlockOptions{})
+	toHeight(t, up, p2mrH-2, miner.Address)
+	earlyTx := spendP2MR(t, []Prev{prevOf(earlyFund, 0)}, []*P2MRKey{k}, []Output{{Value: 999 * coin, PkScript: miner.PkScript()}})
+	if err := up.RPC.Call(nil, "signp2mrtransaction", TxHex(earlyTx)); err == nil {
+		t.Fatal("wallet signed before activation")
+	}
+	mineRejected(t, up, []*wire.Tx{earlyTx}, BlockOptions{}, "P2MR spend at H-1")
+	up.Generate(1, miner.Address) // tip H-1
+	up.Call(&info, "getp2mrinfo")
+	if info["status"] != "active" || info["active_next_block"] != true {
+		t.Fatalf("getp2mrinfo at H-1: %v", info)
+	}
+
+	up.Generate(1, miner.Address) // confirmed activation
 	// Wallet keys for every policy, plus stateful SHRINCS.
 	type wk struct {
 		policy   string
@@ -150,62 +188,17 @@ func TestP2MRActivation(t *testing.T) {
 		}
 	}
 
-	// Before activation paying to P2MR is nonstandard.
 	var outs []Output
 	for _, w := range wallet {
 		outs = append(outs, Output{Value: 1000 * coin, PkScript: w.spk})
 	}
-	fund := fundOutputs(t, up, 1, miner, outs)
-	if _, err := up.SendRawTransaction(TxHex(fund)); err == nil || !strings.Contains(err.Error(), "scriptpubkey") {
-		t.Fatalf("P2MR output relayed before activation: %v", err)
-	}
-
-	// A witness transaction is invalid before activation, in the mempool and
-	// in a block.
-	legacyIn := coinbaseInput(t, up, 2, miner)
-	wtx, _, err := BuildSignedP2PKH([]Input{legacyIn}, []Output{{Value: legacyIn.Value - coin, PkScript: miner.PkScript()}}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wtx.Vin[0].Witness = [][]byte{[]byte("PMKBtest")}
-	if _, err := up.SendRawTransaction(TxHex(wtx)); err == nil {
-		t.Fatal("witness tx accepted before activation")
-	}
-	mineRejected(t, up, []*wire.Tx{wtx}, BlockOptions{}, "witness before activation")
-
-	// The P2MR outputs themselves are consensus-valid before activation
-	// (mined directly, as the DIP warns wallets not to do this).
+	fund := fundOutputs(t, up, 3, miner, outs)
 	mineOK(t, up, []*wire.Tx{fund}, BlockOptions{})
-	fundH := up.BlockCount()
-
-	// A P2MR spend at height H-1 fails; mine up to H-2 first.
-	toHeight(t, up, p2mrH-2, miner.Address)
 	var prevs []Prev
 	for i := range wallet {
 		prevs = append(prevs, prevOf(fund, uint32(i)))
 	}
-	unsigned, err := UnsignedTx(prevs[:1], []Output{{Value: 999 * coin, PkScript: miner.PkScript()}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var sres map[string]any
-	up.Call(&sres, "signp2mrtransaction", TxHex(unsigned))
-	if sres["complete"] != true {
-		t.Fatalf("sign %v", sres)
-	}
-	early, _ := hex.DecodeString(sres["hex"].(string))
-	earlyTx, err := wire.DeserializeTx(early)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mineRejected(t, up, []*wire.Tx{earlyTx}, BlockOptions{}, "P2MR spend at H-1")
-	up.Generate(1, miner.Address) // tip H-1
-	up.Call(&info, "getp2mrinfo")
-	if info["status"] != "active" || info["active_next_block"] != true {
-		t.Fatalf("getp2mrinfo at H-1: %v", info)
-	}
-
-	// From H every policy spends through mempool relay and generatetoaddress.
 	var txids []string
 	for i, w := range wallet {
 		tx, err := UnsignedTx(prevs[i:i+1], []Output{{Value: 999 * coin, PkScript: miner.PkScript()}})
@@ -237,7 +230,7 @@ func TestP2MRActivation(t *testing.T) {
 		t.Fatalf("no default_witness_commitment: %v", tmpl["rules"])
 	}
 	hashes := up.Generate(1, miner.Address)
-	if up.BlockCount() != p2mrH {
+	if up.BlockCount() != p2mrH+2 {
 		t.Fatalf("tip %d", up.BlockCount())
 	}
 	b := getBlock(t, up, hashes[0])
@@ -274,7 +267,6 @@ func TestP2MRActivation(t *testing.T) {
 			}
 		}
 	}
-	_ = fundH
 }
 
 // TestP2MRRelayRules checks wrong keys, changed payments, missing

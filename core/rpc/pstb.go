@@ -201,7 +201,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if code != 0 || len(outs) == 0 {
 		return nil, -8, "planned_outputs must specify the complete payment"
 	}
-	tx, code, msg := buildPSTBTx(chainName, coins, outs, req.LockTime, req.Replaceable)
+	tx, code, msg := buildPSTBTx(chainName, paths, coins, outs, req.LockTime, req.Replaceable)
 	if code != 0 {
 		return nil, code, msg
 	}
@@ -427,7 +427,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if code != 0 {
 		return nil, code, "createpstbsweep: " + msg
 	}
-	tx, code, msg := buildPSTBTx(chainName, coins, outs, opts.LockTime, opts.Replaceable)
+	tx, code, msg := buildPSTBTx(chainName, paths, coins, outs, opts.LockTime, opts.Replaceable)
 	if code != 0 {
 		return nil, code, msg
 	}

@@ -545,7 +545,8 @@ func TestP2MREdgeRPC(t *testing.T) {
 		spk, _ := hex.DecodeString(r["scriptPubKey"].(string))
 		return r["address"].(string), spk
 	}
-	addrB, spkB := newAddr("B", true)
+	activation := n.Generate(p2mrH-101, miner.Address)
+	_, spkB := newAddr("B", true)
 	addrC, spkC := newAddr("C", false)
 	positions := func() string {
 		var list []map[string]any
@@ -560,37 +561,35 @@ func TestP2MREdgeRPC(t *testing.T) {
 		return sb.String()
 	}
 
-	// createrawtransaction paying P2MR before activation: whatever the RPC
-	// builds must not be relayed.
+	// Rewind below activation with keys already in the wallet.
+	n.Call(nil, "invalidateblock", activation[0])
+	if err := n.RPC.Call(&res, "getnewp2mraddress"); err == nil {
+		t.Fatal("wallet stayed active after rollback")
+	}
 	cb := coinbaseInput(t, n, 1, miner)
 	var rawHex string
-	if err := n.RPC.Call(&rawHex, "createrawtransaction", []map[string]any{{"txid": cb.TxID, "vout": cb.Vout}}, map[string]any{addrC: 10}); err != nil {
-		t.Logf("createrawtransaction to P2MR before activation: %v", err)
-	} else {
-		raw, _ := hex.DecodeString(rawHex)
-		tx, err := wire.DeserializeTx(raw)
-		if err != nil || !bytes.Equal(tx.Vout[0].PkScript, spkC) {
-			t.Fatalf("createrawtransaction output: %v", err)
-		}
-		signed, _, err := BuildSignedP2PKH([]Input{cb}, []Output{
-			{Value: tx.Vout[0].Value, PkScript: tx.Vout[0].PkScript},
-			{Value: cb.Value - tx.Vout[0].Value - coin, PkScript: miner.PkScript()},
-		}, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := n.SendRawTransaction(TxHex(signed)); err == nil || !strings.Contains(err.Error(), "scriptpubkey") {
-			t.Fatalf("payment to P2MR before activation: %v", err)
+	for _, method := range []string{"createrawtransaction", "createpsbt"} {
+		if err := n.RPC.Call(&rawHex, method, []map[string]any{{"txid": cb.TxID, "vout": cb.Vout}}, map[string]any{addrC: 10}); err == nil {
+			t.Fatalf("%s allowed premature payment", method)
 		}
 	}
-	_ = addrB
+	early := mustKey(t, "C", 420)
+	payment := fundOutputs(t, n, 1, miner, []Output{{Value: 10 * coin, PkScript: spkC}})
+	for method, args := range map[string][]any{
+		"fundrawtransaction": {TxHex(payment)},
+		"signrawtransaction": {TxHex(payment), nil, []string{miner.WIF}},
+	} {
+		if err := n.RPC.Call(&res, method, args...); err == nil || !strings.Contains(err.Error(), "P2MR") {
+			t.Fatalf("%s did not reject premature output: %v", method, err)
+		}
+	}
 
 	fund := fundOutputs(t, n, 2, miner, []Output{
-		{Value: 10 * coin, PkScript: spkB}, // 0 wrong-amount check
-		{Value: 10 * coin, PkScript: spkC}, // 1 submitpackage before H
-		{Value: 10 * coin, PkScript: spkC}, // 2 mixed, P2MR first
-		{Value: 10 * coin, PkScript: spkC}, // 3 mixed, P2PKH first
-		{Value: 10 * coin, PkScript: spkC}, // 4 submitpackage after H
+		{Value: 10 * coin, PkScript: spkB},             // 0 wrong-amount check
+		{Value: 10 * coin, PkScript: early.PkScript()}, // 1 submitpackage before H
+		{Value: 10 * coin, PkScript: spkC},             // 2 mixed, P2MR first
+		{Value: 10 * coin, PkScript: spkC},             // 3 mixed, P2PKH first
+		{Value: 10 * coin, PkScript: spkC},             // 4 submitpackage after H
 	})
 	mineOK(t, n, []*wire.Tx{fund}, BlockOptions{})
 
@@ -615,12 +614,18 @@ func TestP2MREdgeRPC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := signP2MR(parent, nil)
-		if r["complete"] != true {
-			t.Fatalf("sign: %v", r)
+		if vout == 1 {
+			if err := SignP2MRInputs(parent, []Prev{prevOf(fund, vout)}, []*P2MRKey{early}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			r := signP2MR(parent, nil)
+			if r["complete"] != true {
+				t.Fatalf("sign: %v", r)
+			}
+			raw, _ := hex.DecodeString(r["hex"].(string))
+			parent, _ = wire.DeserializeTx(raw)
 		}
-		raw, _ := hex.DecodeString(r["hex"].(string))
-		parent, _ = wire.DeserializeTx(raw)
 		child, _, err := BuildSignedP2PKH([]Input{{OutPoint: OutPoint{TxID: TxIDHex(parent), Vout: 0}, Value: parentValue, PkScript: miner.PkScript(), Key: miner}},
 			[]Output{{Value: parentValue - coin/100, PkScript: miner.PkScript()}}, 0)
 		if err != nil {
@@ -636,6 +641,9 @@ func TestP2MREdgeRPC(t *testing.T) {
 		t.Fatal("submitpackage admitted a witness package before activation")
 	}
 
+	toHeight(t, n, p2mrH, miner.Address)
+	n.Call(&rawHex, "createrawtransaction", []map[string]any{{"txid": cb.TxID, "vout": cb.Vout}}, map[string]any{addrC: 10})
+
 	// prevtxs contradicting the UTXO set (wrong amount) on a stateful key.
 	t.Run("prevtxs wrong amount", func(t *testing.T) {
 		before := positions()
@@ -649,8 +657,6 @@ func TestP2MREdgeRPC(t *testing.T) {
 			t.Fatalf("stateful position used by a signature over a wrong amount (err=%v): %s -> %s", err, before, after)
 		}
 	})
-
-	toHeight(t, n, p2mrH-1, miner.Address)
 
 	// Mixed P2PKH + P2MR inputs, both signing orders.
 	mixed := func(vout uint32, cbH int64, p2mrFirst bool) {
@@ -693,7 +699,7 @@ func TestP2MREdgeRPC(t *testing.T) {
 	mixed(2, 3, true)
 	mixed(3, 4, false)
 
-	// submitpackage with a witness parent at tip H-1 (next block H).
+	// submitpackage with a witness parent after confirmed activation.
 	p4, c4 := pkg(4)
 	if err := n.RPC.Call(&pres, "submitpackage", []string{TxHex(p4), TxHex(c4)}); err != nil {
 		t.Fatalf("submitpackage after activation: %v", err)
@@ -720,7 +726,7 @@ func TestP2MREdgeRPC(t *testing.T) {
 		t.Fatal("missing witness parent in submitpackage result")
 	}
 	blk := generateOne(t, n, miner.Address)
-	if blk.Height != p2mrH || len(blk.Tx) != 5 {
+	if blk.Height != p2mrH+1 || len(blk.Tx) != 5 {
 		t.Fatalf("block %d with %d txs", blk.Height, len(blk.Tx))
 	}
 }

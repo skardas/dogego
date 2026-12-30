@@ -80,7 +80,7 @@ func addRecoverySize(plan map[string]any, signed *wire.Tx, body []byte, fee int6
 	return nil
 }
 
-func buildPSTBTx(name string, coins []pstbLegacyCoin, outs map[string]json.RawMessage, lock uint32, replace *bool) (*wire.Tx, int, string) {
+func buildPSTBTx(name string, paths *DataPaths, coins []pstbLegacyCoin, outs map[string]json.RawMessage, lock uint32, replace *bool) (*wire.Tx, int, string) {
 	if lock != 0 || replace != nil {
 		return nil, -8, "PSTB v2 fixes locktime and input sequences"
 	}
@@ -88,7 +88,7 @@ func buildPSTBTx(name string, coins []pstbLegacyCoin, outs map[string]json.RawMe
 	for i, c := range coins {
 		ins[i], _ = json.Marshal(pstbInputRef{Txid: txidToRPC(c.prev), Vout: c.vout})
 	}
-	tx, code, msg := buildUnsignedTxFromRPC(name, ins, outs, 0, 2, nil)
+	tx, code, msg := buildUnsignedTxFromRPC(name, ins, outs, 0, 2, nil, paths)
 	if code != 0 {
 		return nil, code, msg
 	}
