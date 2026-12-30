@@ -84,6 +84,9 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 		return true
 	}
 	flags := consensusWitnessFlags(t.Height, t.Net)
+	if flags&ScriptVerifyP2MR != 0 && checkDIPLocks(tx, spent, t.Height, t.Net, t.Journal) != nil {
+		return false
+	}
 	if tx.LockTime < wire.LocktimeThreshold && !IsFinalTx(tx, t.Height, 0) {
 		return false
 	}

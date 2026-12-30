@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 
+	"dogego/consensus/internal/strictder"
 	"dogego/consensus/p2mr"
 	"dogego/pqcrypto/shrincs"
 	"dogego/wire"
@@ -162,26 +163,32 @@ func sha256d(b []byte) [32]byte {
 	return sha256.Sum256(h[:])
 }
 
-// LegacyKeys extracts <sig> <pk> from every scriptSig. Each must hold
-// exactly two pushes and the signature must end in ALL|ANYONECANPAY.
+// PSTB requires two direct pushes and strict DER even below the ordinary
+// BIP66 height. The interpreter still checks the public key and signature.
+func legacyKey(sc []byte) []byte {
+	if len(sc) == 0 {
+		return nil
+	}
+	size := int(sc[0])
+	if size < 9 || size > 73 || len(sc) < size+2 || sc[size] != LegacyHash ||
+		!strictder.Valid(sc[1:size+1]) {
+		return nil
+	}
+	keyLen := int(sc[size+1])
+	if (keyLen != 33 && keyLen != 65) || len(sc) != size+2+keyLen {
+		return nil
+	}
+	return sc[size+2:]
+}
+
+// LegacyKeys extracts the exact public key bytes from a signed template.
 func LegacyKeys(tx *wire.Tx) ([][]byte, error) {
 	keys := make([][]byte, len(tx.Vin))
 	for i, in := range tx.Vin {
-		// Both pushes must use the direct one-byte length opcode. DER validity,
-		// the key encoding and the signature are checked by the legacy path.
-		sc := in.Script
-		if len(sc) < 1 {
+		keys[i] = legacyKey(in.Script)
+		if keys[i] == nil {
 			return nil, fmt.Errorf("%w: input %d", ErrScriptSig, i)
 		}
-		size := int(sc[0])
-		if size < 9 || size > 73 || len(sc) < size+2 || sc[size] != LegacyHash {
-			return nil, fmt.Errorf("%w: input %d", ErrScriptSig, i)
-		}
-		keyLen := int(sc[size+1])
-		if (keyLen != 33 && keyLen != 65) || len(sc) != size+2+keyLen {
-			return nil, fmt.Errorf("%w: input %d", ErrScriptSig, i)
-		}
-		keys[i] = sc[size+2:]
 	}
 	return keys, nil
 }
@@ -235,6 +242,11 @@ func CheckFrame(tx *wire.Tx) error {
 		(len(w[2]) != 40 && len(w[2]) != refundBodySize) || string(w[2][:4]) != RecordTag || a.Sequence == 0 || a.Sequence > 65535 ||
 		binary.LittleEndian.Uint32(w[2][4:8]) != a.Sequence {
 		return ErrWitness
+	}
+	for i, in := range tx.Vin[:n] {
+		if legacyKey(in.Script) == nil {
+			return fmt.Errorf("%w: input %d", ErrScriptSig, i)
+		}
 	}
 	return nil
 }

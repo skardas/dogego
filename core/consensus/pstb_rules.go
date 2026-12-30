@@ -69,7 +69,7 @@ func PSTBActivationHeight(net chain.Network) int64 {
 
 func pstbFlagsAt(height int64, net chain.Network) ScriptVerifyFlags {
 	hc, hs := pstbHeights(net)
-	if hc == NoActivationHeight || hc <= P2MRActivationHeight(net) || height < hc || !P2MRActive(height, net) {
+	if hc == NoActivationHeight || hc <= P2MRActivationHeight(net) || height < hc || !P2MRActive(height, net) || !BIP68ActiveAt(height, net) {
 		return 0
 	}
 	if height < hs {

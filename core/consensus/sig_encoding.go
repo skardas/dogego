@@ -20,7 +20,7 @@ const (
 	ScriptVerifyNullFail ScriptVerifyFlags = 1 << 14
 	// ScriptVerifyStrictEnc requires a defined base sighash type byte.
 	ScriptVerifyStrictEnc ScriptVerifyFlags = 1 << 1
-	// ScriptVerifyNullDummy requires an empty CHECKMULTISIG dummy push (BIP147; mempool standard only on DogeGo).
+	// ScriptVerifyNullDummy requires an empty CHECKMULTISIG dummy push (BIP147, consensus from P2MR activation).
 	ScriptVerifyNullDummy ScriptVerifyFlags = 1 << 4
 )
 

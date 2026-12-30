@@ -131,6 +131,19 @@ func TestLegacyKeyFraming(t *testing.T) {
 	if k, err := LegacyKeys(tx); err != nil || len(k) != 2 || !bytes.Equal(k[1], s[11:]) {
 		t.Fatal(k, err)
 	}
+	// Keep the direct pushes, lengths and 0x81 unchanged. Check each
+	// legacy input independently of ordinary BIP66 deployment and ECDSA.
+	for i := range tx.Vin {
+		for _, offset := range []int{1, 2, 3, 4, 5, 6, 7, 8} {
+			b := bytes.Clone(s)
+			b[offset] = 0x80
+			tx.Vin[i].Script = b
+			if _, err := LegacyKeys(tx); !errors.Is(err, ErrScriptSig) {
+				t.Fatalf("accepted malformed DER in input %d at %d", i, offset)
+			}
+		}
+		tx.Vin[i].Script = s
+	}
 	for _, flag := range []byte{0, 2, 3, 1, 0x41} {
 		b := bytes.Clone(s)
 		b[9] = flag

@@ -30,7 +30,9 @@ func TestChoosePSTBCandidate(t *testing.T) {
 
 func sweepRaw(t *testing.T, tag byte) []byte {
 	t.Helper()
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{tag}, Sequence: 0xffffffff}, {Sequence: 10, Witness: [][]byte{make([]byte, 48), append([]byte{255}, make([]byte, 5776)...), pstb.Body([32]byte{}, 10), {pstb.Control}}}},
+	// A framed dummy signature and key suffice for wallet classification.
+	script := append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, pstb.LegacyHash, 33, 2}, make([]byte, 32)...)
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{tag}, Sequence: 0xffffffff, Script: script}, {Sequence: 10, Witness: [][]byte{make([]byte, 48), append([]byte{255}, make([]byte, 5776)...), pstb.Body([32]byte{}, 10), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
 	raw, err := tx.Serialize()
 	if err != nil {

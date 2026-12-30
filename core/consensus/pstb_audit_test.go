@@ -98,6 +98,9 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 	for i := range spent {
 		spent[i].PkScript = pstbP2PKHSpk(1)
 		tx.Vin[i].PrevIdx = uint32(i)
+		if i < len(spent)-1 {
+			tx.Vin[i].Script = pstbFramedScript()
+		}
 		tx.Vin[i].Sequence = ^uint32(0)
 	}
 	tx.Vin[696].Witness = [][]byte{make([]byte, 48), sig, pstb.Body([32]byte{}, 10), {pstb.Control}}

@@ -39,6 +39,9 @@ func TestPSTBActivation(t *testing.T) {
 	if PSTBActive(110, witnessTestNet) || !PSTBActive(111, witnessTestNet) {
 		t.Fatal("PSTB boundary")
 	}
+	if !BIP68ActiveAt(101, witnessTestNet) || !BIP68ActiveAt(111, witnessTestNet) {
+		t.Fatal("PSTB requires BIP68 in both phases")
+	}
 	if f := ScriptFlagsForChain(111, witnessTestNet, nil); f&ScriptVerifyPSTB == 0 || f&ScriptVerifyP2MR == 0 {
 		t.Fatalf("flags %x", f)
 	}
@@ -142,6 +145,12 @@ func (f *fakeHeaderChain) ReadHeaderAt(h int64) ([]byte, error) {
 }
 func (f *fakeHeaderChain) HeightByDisplayHash(string) (int64, error) { return 0, errors.New("n/a") }
 
+// Structural fixture for framing and budget tests only. Signed sweeps
+// are covered by TestPSTBV2BranchValidation and the AuxPoW tests.
+func pstbFramedScript() []byte {
+	return append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, pstb.LegacyHash, 33, 2}, make([]byte, 32)...)
+}
+
 func TestPSTBD6RequiresLegacyAndNoAnnex(t *testing.T) {
 	flags := ScriptVerifyP2MR | ScriptVerifyPSTB
 	funding := PrevOut{Value: 100, Height: 120, PkScript: pstb.RecordScript([32]byte{}, 10)}
@@ -151,7 +160,7 @@ func TestPSTBD6RequiresLegacyAndNoAnnex(t *testing.T) {
 	if CheckWitnessContainer(tx, []PrevOut{funding}, flags) == nil {
 		t.Fatal("standalone d6")
 	}
-	tx.Vin = append([]wire.TxIn{{Sequence: 0xffffffff}}, in)
+	tx.Vin = append([]wire.TxIn{{Sequence: 0xffffffff, Script: pstbFramedScript()}}, in)
 	spent := []PrevOut{{PkScript: pstbP2PKHSpk(1)}, funding}
 	if err := CheckWitnessContainer(tx, spent, flags); err != nil {
 		t.Fatal(err)
