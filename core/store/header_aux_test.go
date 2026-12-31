@@ -297,6 +297,9 @@ func TestHeaderAuxOffsetIndexTruncationCatchup(t *testing.T) {
 
 func TestRealHeaderAuxInspection(t *testing.T) {
 	path := `C:\dogedata\mainnet\headers_aux.bin`
+	if dir := os.Getenv("DOGEGO_FIELD_DATADIR"); dir != "" {
+		path = filepath.Join(dir, "headers_aux.bin")
+	}
 	st, err := os.Stat(path)
 	if err != nil {
 		t.Skip("real headers_aux.bin not found")
@@ -324,5 +327,3 @@ func TestRealHeaderAuxInspection(t *testing.T) {
 	elapsed := time.Since(t0)
 	t.Logf("tryLoadOffsetIndex: ok=%v, records=%d, took=%v", ok, len(a.offsets), elapsed)
 }
-
-

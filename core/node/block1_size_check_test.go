@@ -6,6 +6,7 @@
 package node
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,7 +18,11 @@ import (
 )
 
 func TestMainnetHeight1HeaderAndStubValidation(t *testing.T) {
-	seg := filepath.Join("..", "dogedata", "mainnet", "headers", "seg", "0000000000.bin")
+	dir := os.Getenv("DOGEGO_FIELD_DATADIR")
+	if dir == "" {
+		dir = filepath.Join("..", "dogedata", "mainnet")
+	}
+	seg := filepath.Join(dir, "headers", "seg", "0000000000.bin")
 	b, err := os.ReadFile(seg)
 	if err != nil {
 		t.Skip("no local mainnet segments:", err)
@@ -30,7 +35,7 @@ func TestMainnetHeight1HeaderAndStubValidation(t *testing.T) {
 	t.Logf("height 1 display hash %s", pow.BlockHashHex(h1))
 	t.Logf("height 1 LE hash %x", want[:8])
 
-	stubPath := filepath.Join("..", "dogedata", "mainnet", "rawblocks", "a2bed9893f8670dffb312ae9d6de7f883a792937316e6b59c034608f0368bc82.bin")
+	stubPath := filepath.Join(dir, "rawblocks", hex.EncodeToString(want[:])+".bin")
 	raw, err := os.ReadFile(stubPath)
 	if err != nil {
 		stub := store.MakeTestBlockRaw(t, h1)

@@ -40,6 +40,8 @@ func putBundledTestChain(t *testing.T, chainDir string, nBlocks int) (*store.Hea
 		copy(h80[4:36], ph[:])
 		h80[76] ^= byte(i)
 		body := store.MakeTestBlockRaw(t, h80)
+		// The fixture builder replaces the Merkle root. Journal the final header.
+		h80 = body[:80]
 		if err := j.AppendHeaders([][]byte{h80}); err != nil {
 			t.Fatal(err)
 		}
