@@ -550,7 +550,7 @@ func TestPSTBEndToEnd(t *testing.T) {
 	raw := sweep["hex"].(string)
 	tx := decodeTx(t, raw)
 	mig, err := chain.P2MRScriptFromAddress(chain.Regtest, fx.migAddr)
-	if err != nil || len(tx.Vin) != 4 || len(tx.Vin[0].Witness) != 0 || len(tx.Vin[3].Witness) != 4 || tx.Vin[3].Sequence != pstbDelay ||
+	if err != nil || len(tx.Vin) != 4 || len(tx.Vin[0].Witness) != 0 || len(tx.Vin[3].Witness) != 3 || tx.Vin[3].Sequence != pstbDelay ||
 		len(tx.Vout) != 1 || tx.Vout[0].Value != 1099*coin/10 || !bytes.Equal(tx.Vout[0].PkScript, mig) ||
 		sweep["fee_koinu"] != float64(110*coin+pstbFunding-1099*coin/10) {
 		t.Fatal("unexpected sweep layout", err, sweep["fee_koinu"])
@@ -563,7 +563,7 @@ func TestPSTBEndToEnd(t *testing.T) {
 	n.Generate(1, fx.destAddr)
 	relayBlocks(t, n, old)
 	bad := decodeTx(t, raw)
-	bad.Vin[3].Witness[1][10] ^= 1
+	bad.Vin[3].Witness[0][10] ^= 1
 	tryOld([]*wire.Tx{bad}, BlockOptions{}, "pstb-bad-payment-signature", "invalid release")
 	for name, change := range map[string]func(*wire.Tx){
 		"other value":     func(x *wire.Tx) { x.Vout[0].Value-- },

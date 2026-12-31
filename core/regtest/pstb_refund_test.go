@@ -73,8 +73,8 @@ func TestPSTBRefundRace(t *testing.T) {
 	// so it uses no one-time signing position.
 	rt := decodeTx(t, refunds[0])
 	mig, err := chain.P2MRScriptFromAddress(chain.Regtest, fx.migAddr)
-	if err != nil || len(rt.Vout) != 1 || !bytes.Equal(rt.Vout[0].PkScript, mig) || len(rt.Vin[0].Witness[2]) != 72 ||
-		rt.Vin[0].Witness[1][0] != shrincs.StatelessIndicator {
+	if err != nil || len(rt.Vout) != 1 || !bytes.Equal(rt.Vout[0].PkScript, mig) || len(rt.Vin[0].Witness) != 3 || len(rt.Vin[0].Witness[1]) != 80 ||
+		rt.Vin[0].Witness[0][0] != shrincs.StatelessIndicator {
 		t.Fatal("refund does not pay the migration address", err)
 	}
 	if getTxOut(t, n, TxIDHex(fx.fund), 0, false) == nil || getTxOut(t, n, TxIDHex(fx.fund), 1, false) != nil {

@@ -58,7 +58,7 @@ func addRecoverySize(plan map[string]any, signed *wire.Tx, body []byte) error {
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
 	final.Vin = append(append([]wire.TxIn{}, signed.Vin...), wire.TxIn{
-		Witness: [][]byte{make([]byte, pstb.PQKeySize), frame, body, {pstb.Control}},
+		Witness: [][]byte{frame, body, {pstb.Control}},
 	})
 	weight, err := wire.TransactionWeight(&final)
 	if err != nil {

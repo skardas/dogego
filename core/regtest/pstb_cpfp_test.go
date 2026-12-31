@@ -35,7 +35,7 @@ func TestPSTBCPFP(t *testing.T) {
 	}
 	sendExpectErr(t, n, raw, "min fee", "parent alone")
 	invalid := decodeTx(t, raw)
-	invalid.Vin[len(invalid.Vin)-1].Witness[1][10] ^= 1
+	invalid.Vin[len(invalid.Vin)-1].Witness[0][10] ^= 1
 	if err := n.RPC.Call(nil, "createpstbcpfp", TxHex(invalid), v, coin/10); err == nil {
 		t.Fatal("accepted invalid parent signature")
 	}

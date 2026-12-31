@@ -148,17 +148,22 @@ func (f *fakeHeaderChain) HeightByDisplayHash(string) (int64, error) { return 0,
 
 // Structural fixture for framing and budget tests only. Signed sweeps
 // are covered by TestPSTBV2BranchValidation and the AuxPoW tests.
-// pstbTestBody is the 72-byte body for the witness key: "PSTB" || N || M || R.
-func pstbTestBody(key []byte, m [32]byte, delay int64) []byte {
+// pstbTestBody is the 80-byte body C || P.
+func pstbTestBody(key []byte, c [32]byte) []byte {
+	return pstb.FundingBody(c, [pstb.PQKeySize]byte(key))
+}
+
+func pstbTestScript(key []byte, c [32]byte) []byte {
+	return p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, pstbTestBody(key, c)))
+}
+
+// pstbTestRoot is R = PolicyB(key), the only allowed output root.
+func pstbTestRoot(key []byte) [32]byte {
 	r, err := pstb.MigrationRoot([pstb.PQKeySize]byte(key))
 	if err != nil {
 		panic(err)
 	}
-	return pstb.FundingBody(m, delay, r)
-}
-
-func pstbTestScript(key []byte, m [32]byte, delay int64) []byte {
-	return p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, pstbTestBody(key, m, delay)))
+	return r
 }
 
 func pstbFramedScript() []byte {
@@ -167,14 +172,14 @@ func pstbFramedScript() []byte {
 
 func TestPSTBD6RequiresLegacyAndNoAnnex(t *testing.T) {
 	flags := ScriptVerifyP2MR | ScriptVerifyPSTB
-	funding := PrevOut{Value: 100, Height: 120, PkScript: pstbTestScript(make([]byte, 48), [32]byte{}, 10)}
-	in := wire.TxIn{Sequence: 10, Witness: [][]byte{make([]byte, 48), make([]byte, 5777), pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}}
-	in.Witness[1][0] = 255
+	funding := PrevOut{Value: 100, Height: 120, PkScript: pstbTestScript(make([]byte, 48), [32]byte{})}
+	in := wire.TxIn{Sequence: 10, Witness: [][]byte{make([]byte, 5777), pstbTestBody(make([]byte, 48), [32]byte{}), {pstb.Control}}}
+	in.Witness[0][0] = 255
 	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{in}}
 	if CheckWitnessContainer(tx, []PrevOut{funding}, flags) == nil {
 		t.Fatal("standalone d6")
 	}
-	tx.Vin = append([]wire.TxIn{{Sequence: 0xffffffff, Script: pstbFramedScript()}}, in)
+	tx.Vin = append([]wire.TxIn{{Sequence: pstb.LegacySequence, Script: pstbFramedScript()}}, in)
 	spent := []PrevOut{{PkScript: pstbP2PKHSpk(1)}, funding}
 	if err := CheckWitnessContainer(tx, spent, flags); err != nil {
 		t.Fatal(err)
@@ -215,7 +220,7 @@ func TestPSTBSweepDataOutputNotStandard(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: uint32(i), Script: pstbFramedScript(), Sequence: 0xfffffffe})
 	}
-	tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: 9, Sequence: 10, Witness: [][]byte{make([]byte, 48), sig, pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}})
+	tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: 9, Sequence: 10, Witness: [][]byte{sig, pstbTestBody(make([]byte, 48), [32]byte{}), {pstb.Control}}})
 	if err := IsStandardTx(tx, DefaultStandardPolicy(), DefaultMinRelayTxFeePerKB); err == nil {
 		t.Fatal("two data outputs accepted in a sweep")
 	}

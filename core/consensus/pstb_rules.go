@@ -147,7 +147,7 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (boo
 		if err := pstb.CheckRefundFrame(tx); err != nil {
 			return false, err
 		}
-		root := p2mr.LeafHash(pstb.LeafVersion, tx.Vin[0].Witness[2])
+		root := p2mr.LeafHash(pstb.LeafVersion, tx.Vin[0].Witness[1])
 		if !bytes.Equal(spent[0].PkScript, p2mr.ScriptPubKey(root)) {
 			return false, pstb.ErrAnchor
 		}
@@ -170,7 +170,7 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (boo
 	if err := pstb.CheckFrame(tx); err != nil {
 		return false, err
 	}
-	if p2mr.LeafHash(pstb.LeafVersion, tx.Vin[n].Witness[2]) != root {
+	if p2mr.LeafHash(pstb.LeafVersion, tx.Vin[n].Witness[1]) != root {
 		return false, pstb.ErrAnchor
 	}
 	return true, nil
@@ -191,13 +191,13 @@ func pstbSpendCost(tx *wire.Tx) (int64, error) {
 // Called only after the sweep or refund frame passed for this transaction.
 func checkedPSTBCost(tx *wire.Tx) (int64, error) {
 	if len(tx.Vin) == 1 {
-		q := pstb.PaymentQ(tx.Vin[0].Witness[1])
+		q := pstb.PaymentQ(tx.Vin[0].Witness[0])
 		if q > p2mr.MaxInputCost || q > p2mr.MaxTxCost {
 			return 0, ErrVerificationBudget
 		}
 		return q, nil
 	}
-	q, rest, err := pstb.SweepCost(tx, tx.Vin[len(tx.Vin)-1].Witness[1])
+	q, rest, err := pstb.SweepCost(tx, tx.Vin[len(tx.Vin)-1].Witness[0])
 	if err != nil {
 		return 0, err
 	}
@@ -305,7 +305,7 @@ func sweepRecord(tx *wire.Tx, view PrevOutView) (c [32]byte, h int64, ok bool) {
 	if !found || coin.Height <= 0 {
 		return
 	}
-	copy(c[:], in.Witness[2][8:40])
+	c = pstb.BodyRecord(in.Witness[1])
 	return c, coin.Height, true
 }
 

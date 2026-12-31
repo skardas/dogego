@@ -14,7 +14,8 @@ environment. Never broadcast these fixtures on a live network.
 
 **PSTB v3** (branches `dip-pstb-v3` and `pstb-v3`) uses the legacy hash
 type 0x81, has exactly one output (to the migration address) and commits
-to the signed template. `pstb.json` is a PSTB v2
+to the signed template. The commitment body is `C || P` (80 bytes) and the
+commitment witness is `[signature, body, d7]`. `pstb.json` is a PSTB v2
 chain, so a v3 node rejects its sweeps and `replay.py pstb` stops with a
 note on the v3 branches. `audit.py` still checks the v2 data offline. v3
 byte vectors are in DogeGo `core/consensus/pstb/testdata/dip3.txt`, with

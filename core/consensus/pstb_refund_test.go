@@ -33,12 +33,12 @@ func TestPSTBRefundVector(t *testing.T) {
 	prev := [32]byte(dec("8cfb38da016fa373ac46e1f1b8daf3ebc7f8f7b26d8ab264c44d405ba1254fae"))
 	sig := make([]byte, shrincs.StatelessSignatureSize)
 	sig[0] = shrincs.StatelessIndicator
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, Sequence: 43200, Witness: [][]byte{pub, sig, pstb.FundingBody(c, 1440, f), {pstb.Control}}}},
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, Sequence: 43200, Witness: [][]byte{sig, pstb.FundingBody(c, [48]byte(pub)), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 99000000, PkScript: p2mr.ScriptPubKey(f)}}}
 	ctx := pstb.Context{Genesis: [32]byte{1}, Height: 43300, CommitHeight: 50, ActivationHeight: 50, Delay: 1440}
-	coin := pstb.SpentOutput{Value: 100000000, Height: 100, PkScript: pstb.FundingScript(c, 1440, f)}
+	coin := pstb.SpentOutput{Value: 100000000, Height: 100, PkScript: pstb.FundingScript(c, [48]byte(pub))}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
-	if err != nil || hex.EncodeToString(d[:]) != "20f313a4e338b0d660b96a11abdf89ebcdef8796c1b8a2d250785e7bfc2123c1" {
+	if err != nil || hex.EncodeToString(d[:]) != "c9d9c8e5c617e501ac90f2448eababd7504081979e294ba9aa7bc79c92a36e82" {
 		t.Fatalf("digest %x: %v", d, err)
 	}
 }
@@ -58,16 +58,16 @@ func TestPSTBRefundConsensus(t *testing.T) {
 	prev := [32]byte{9}
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, PrevIdx: 1, Sequence: 300, Witness: [][]byte{pk[:], frame, pstb.FundingBody(c, 10, f), {pstb.Control}}}},
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, PrevIdx: 1, Sequence: 300, Witness: [][]byte{frame, pstb.FundingBody(c, pk), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 9000000, PkScript: p2mr.ScriptPubKey(f)}}}
 	ctx := pstb.Context{Genesis: GenesisWire(net), Height: 411, CommitHeight: 99, ActivationHeight: 110, Delay: 10}
-	coin := pstb.SpentOutput{Value: 10000000, Height: 111, PkScript: pstb.FundingScript(c, 10, f)}
+	coin := pstb.SpentOutput{Value: 10000000, Height: 111, PkScript: pstb.FundingScript(c, pk)}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	signer := &p2mr.SHRINCSSigner{Key: sk}
-	tx.Vin[0].Witness[1], err = signer.Sign(d)
+	tx.Vin[0].Witness[0], err = signer.Sign(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,10 +117,12 @@ func TestPSTBRefundConsensus(t *testing.T) {
 		"destination":     func(x *wire.Tx) { x.Vout[0].PkScript[2] ^= 1 },
 		"amount":          func(x *wire.Tx) { x.Vout[0].Value-- },
 		"annex":           func(x *wire.Tx) { x.Vin[0].Witness = append(x.Vin[0].Witness, []byte{0x50}) },
-		"truncated":       func(x *wire.Tx) { x.Vin[0].Witness[2] = x.Vin[0].Witness[2][:40] },
-		"body":            func(x *wire.Tx) { x.Vin[0].Witness[2][12] ^= 1 },
-		"pubkey":          func(x *wire.Tx) { x.Vin[0].Witness[0][0] ^= 1 },
-		"signature":       func(x *wire.Tx) { x.Vin[0].Witness[1][6] ^= 1 },
+		"truncated":       func(x *wire.Tx) { x.Vin[0].Witness[1] = x.Vin[0].Witness[1][:72] },
+		"record in body":  func(x *wire.Tx) { x.Vin[0].Witness[1][12] ^= 1 },
+		"key in body":     func(x *wire.Tx) { x.Vin[0].Witness[1][40] ^= 1 },
+		"signature":       func(x *wire.Tx) { x.Vin[0].Witness[0][6] ^= 1 },
+		"old 4 items":     func(x *wire.Tx) { x.Vin[0].Witness = append([][]byte{pk[:]}, x.Vin[0].Witness...) },
+		"locktime":        func(x *wire.Tx) { x.LockTime = 5 }, // signed: changes the txid
 		"disable":         func(x *wire.Tx) { x.Vin[0].Sequence |= 1 << 31 },
 		"time":            func(x *wire.Tx) { x.Vin[0].Sequence |= 1 << 22 },
 		"migration delay": func(x *wire.Tx) { x.Vin[0].Sequence = 10 },
@@ -154,7 +156,7 @@ func TestPSTBRefundConsensus(t *testing.T) {
 			t.Fatal("stale funding height", h)
 		}
 	}
-	view[point] = PrevOut{Height: 111, Value: coin.Value, PkScript: p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, pstb.FundingBody(c, 10, f)[:40]))}
+	view[point] = PrevOut{Height: 111, Value: coin.Value, PkScript: p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, pstb.FundingBody(c, pk)[:72]))}
 	if check(tx, 411) == nil {
 		t.Fatal("refunded legacy commitment")
 	}

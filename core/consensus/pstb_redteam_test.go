@@ -2,7 +2,9 @@ package consensus
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -19,7 +21,8 @@ import (
 
 // Red-team tests for PSTB v3, the handover form (ALL|ANYONECANPAY, one
 // output to the migration key's own address). Each case runs the full
-// input check: the script engine (ECDSA) and the sweep rules.
+// input check: the script engine (ECDSA), the sweep rules and the value
+// rule. The commitment body is C || P and the d6 witness is [sig, body, d7].
 
 type rtCoin struct {
 	prev   [32]byte
@@ -70,22 +73,22 @@ type rtWorld struct {
 func (w *rtWorld) template(root [32]byte, coins []rtCoin, value int64) *wire.Tx {
 	tx := &wire.Tx{Version: 2, LockTime: rtLock, Vout: []wire.TxOut{{Value: value, PkScript: p2mr.ScriptPubKey(root)}}}
 	for _, c := range coins {
-		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: c.prev, PrevIdx: c.vout, Sequence: pstb.LegacySequence(rtLock)})
+		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: c.prev, PrevIdx: c.vout, Sequence: pstb.LegacySequence})
 	}
 	return tx
 }
 
-// body is the commitment body for this exact T0 and this root.
-func (w *rtWorld) body(t0 *wire.Tx, root [32]byte, delay int64) []byte {
-	return pstb.FundingBody(pstb.Record(GenesisWire(w.net), pstb.SignedID(t0)), delay, root)
+// body is the commitment body C || P for this exact T0 and p's key.
+func (w *rtWorld) body(t0 *wire.Tx, p *rtParty) []byte {
+	return pstb.FundingBody(pstb.Record(GenesisWire(w.net), pstb.SignedID(t0)), p.pq)
 }
 
-// sweep adds the commitment input to a copy of T0. The witness key is p.
-func (w *rtWorld) sweep(p *rtParty, t0 *wire.Tx, body []byte, at [32]byte, vout uint32) *wire.Tx {
+// sweep adds the commitment input to a copy of T0. The key is in the body.
+func (w *rtWorld) sweep(t0 *wire.Tx, body []byte, at [32]byte, vout uint32) *wire.Tx {
 	tx := rtClone(t0)
 	sig := make([]byte, shrincs.StatelessSignatureSize)
 	sig[0] = shrincs.StatelessIndicator
-	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: at, PrevIdx: vout, Sequence: rtDelay, Witness: [][]byte{p.pq[:], sig, bytes.Clone(body), {pstb.Control}}})
+	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: at, PrevIdx: vout, Sequence: rtDelay, Witness: [][]byte{sig, bytes.Clone(body), {pstb.Control}}})
 	return tx
 }
 
@@ -100,7 +103,7 @@ func (w *rtWorld) refund(p *rtParty, body []byte, at [32]byte, vout uint32, pay,
 	w.t.Helper()
 	sig := make([]byte, shrincs.StatelessSignatureSize)
 	sig[0] = shrincs.StatelessIndicator
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: at, PrevIdx: vout, Sequence: uint32(pstb.RefundDelay(rtDelay)), Witness: [][]byte{p.pq[:], sig, body, {pstb.Control}}}},
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: at, PrevIdx: vout, Sequence: uint32(pstb.RefundDelay(rtDelay)), Witness: [][]byte{sig, body, {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: pay, PkScript: p2mr.ScriptPubKey(p.root)}}}
 	if change != nil {
 		change(tx)
@@ -111,7 +114,7 @@ func (w *rtWorld) refund(p *rtParty, body []byte, at [32]byte, vout uint32, pay,
 	if err != nil {
 		return tx, false
 	}
-	if tx.Vin[0].Witness[1], err = p.signer.Sign(d); err != nil {
+	if tx.Vin[0].Witness[0], err = p.signer.Sign(d); err != nil {
 		w.t.Fatal(err)
 	}
 	return tx, true
@@ -148,13 +151,11 @@ func (w *rtWorld) ctx(height int64) pstb.Context {
 // sweep rules refuse the transaction: the attacker signs what it likes.
 func (w *rtWorld) release(p *rtParty, tx *wire.Tx) {
 	w.t.Helper()
-	coins := w.coins(tx)
-	root, _ := p2mr.ParseScriptPubKey(coins[len(coins)-1].PkScript)
-	sig, err := p.signer.Sign(pstb.PaymentDigest(GenesisWire(w.net), tx, coins, root))
+	sig, err := p.signer.Sign(pstb.PaymentDigest(GenesisWire(w.net), tx, w.coins(tx)))
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	tx.Vin[len(tx.Vin)-1].Witness[1] = sig
+	tx.Vin[len(tx.Vin)-1].Witness[0] = sig
 }
 
 // ecdsaOK checks the legacy signatures the way OP_CHECKSIG does.
@@ -197,12 +198,16 @@ func (w *rtWorld) checkWithoutP(tx *wire.Tx, height int64) error {
 	return nil
 }
 
-// check is the consensus input check for a block at this height.
+// check is the consensus input check for a block at this height: the
+// scripts and PSTB rules, then the ordinary value rule.
 func (w *rtWorld) check(tx *wire.Tx, height int64) error {
 	if !IsFinalTx(tx, height, 0) {
 		return errors.New("non-final")
 	}
-	return VerifyScriptFlagsEnv(tx, w.view, ScriptVerifyP2MR|ScriptVerifyWitness|ScriptVerifyPSTB, w.net, &PSTBEnv{Height: height})
+	if err := VerifyScriptFlagsEnv(tx, w.view, ScriptVerifyP2MR|ScriptVerifyWitness|ScriptVerifyPSTB, w.net, &PSTBEnv{Height: height}); err != nil {
+		return err
+	}
+	return CheckTxInputsAtHeight(tx, w.view, height, w.net)
 }
 
 func rtClone(tx *wire.Tx) *wire.Tx {
@@ -252,10 +257,10 @@ func TestPSTBRedTeam(t *testing.T) {
 	for i, c := range coins {
 		w.signLegacy(t0, i, c)
 	}
-	body := w.body(t0, owner.root, rtDelay)
+	body := w.body(t0, owner)
 	o := [32]byte{0xa1}
 	w.fund(body, o, 0, 111, rtFunding)
-	honest := w.sweep(owner, t0, body, o, 0)
+	honest := w.sweep(t0, body, o, 0)
 	w.release(owner, honest)
 	if err := w.check(honest, h); err != nil {
 		t.Fatalf("honest sweep: %v", err)
@@ -288,17 +293,18 @@ func TestPSTBRedTeam(t *testing.T) {
 		}
 		open10 = append(open10, name)
 	}
-	next := byte(0xb0)
-	// attempt makes a mature commitment for this T0 with the given root in
-	// the body, puts the given key in the witness and lets `signer` sign
-	// the release. The attacker can do all of this with public data.
-	attempt := func(t0 *wire.Tx, bodyRoot [32]byte, key, signer *rtParty, funding int64) *wire.Tx {
+	// Outpoints 0x30.. for attempts. They must not reach the fixed ones (0xa1..).
+	next := byte(0x30)
+	// attempt makes a mature commitment for this T0 with key's P in the
+	// body and lets `signer` sign the release. The attacker can do all of
+	// this with public data.
+	attempt := func(t0 *wire.Tx, key, signer *rtParty, funding int64) *wire.Tx {
 		t.Helper()
 		next++
 		at := [32]byte{next}
-		b := w.body(t0, bodyRoot, rtDelay)
+		b := w.body(t0, key)
 		w.fund(b, at, 0, 100, funding)
-		tx := w.sweep(key, t0, b, at, 0)
+		tx := w.sweep(t0, b, at, 0)
 		w.release(signer, tx)
 		return tx
 	}
@@ -310,24 +316,24 @@ func TestPSTBRedTeam(t *testing.T) {
 
 	// 1. The signed T0 is public after broadcast. The attacker copies it
 	// and makes an own commitment.
-	// a. Own key P' and own root R' in the body: the output still pays R.
-	reject("1a copied T0, attacker key and body root", attempt(t0, attacker.root, attacker, attacker, rtFunding), "pstb-bad-record")
+	// a. Own key P' in the body: the output still pays R = PolicyB(P).
+	reject("1a copied T0, attacker key in the body", attempt(t0, attacker, attacker, rtFunding), "pstb-bad-record")
 	// b. The attacker also changes the output to R'. The sweep rules are
 	// now satisfied, so only ECDSA stops it: the signatures cover the output.
-	tx := attempt(withOutput(attacker.root, paid), attacker.root, attacker, attacker, rtFunding)
+	tx := attempt(withOutput(attacker.root, paid), attacker, attacker, rtFunding)
 	if err := pstb.VerifySweep(w.ctx(h), tx, w.coins(tx)); err != nil {
 		t.Fatalf("1b: the sweep rules alone should accept this shape: %v", err)
 	}
 	reject("1b copied signatures, output changed to the attacker", tx, "input 0")
 	// c. A smaller value to the owner (more fee), with the owner's root.
-	reject("1c copied signatures, smaller output value", attempt(withOutput(owner.root, paid-1000), owner.root, owner, attacker, rtFunding), "input 0")
-	// d. The same body at an attacker-funded outpoint, the owner's public
-	// key in the witness. Everything is the owner's but the release signature.
-	tx = attempt(t0, owner.root, owner, attacker, rtFunding)
+	reject("1c copied signatures, smaller output value", attempt(withOutput(owner.root, paid-1000), owner, attacker, rtFunding), "input 0")
+	// d. The owner's body at an attacker-funded outpoint. Everything is the
+	// owner's but the release signature.
+	tx = attempt(t0, owner, attacker, rtFunding)
 	reject("1d same body, attacker funding, no owner release", tx, "pstb-bad-payment-signature")
 	without("a third party finishes the owner's sweep with its own funding", tx)
 
-	// 2. Every mix of body root, witness key and output root. Only the
+	// 2. Every mix of the key in the body and the output root. Only the
 	// all-owner mix has a valid shape and valid ECDSA, and that one needs
 	// the owner's release signature.
 	type side struct {
@@ -335,22 +341,42 @@ func TestPSTBRedTeam(t *testing.T) {
 		p    *rtParty
 	}
 	sides := []side{{"owner", owner}, {"attacker", attacker}}
-	for _, br := range sides {
-		for _, key := range sides {
-			for _, out := range sides {
-				x := attempt(withOutput(out.p.root, paid), br.p.root, key.p, attacker, rtFunding)
-				reject("2 body root "+br.name+", key "+key.name+", output "+out.name, x, "")
-				without("mix "+br.name+"/"+key.name+"/"+out.name, x)
-			}
+	for _, key := range sides {
+		for _, out := range sides {
+			x := attempt(withOutput(out.p.root, paid), key.p, attacker, rtFunding)
+			reject("2 body key "+key.name+", output "+out.name, x, "")
+			without("mix "+key.name+"/"+out.name, x)
 		}
 	}
+	// The key in the body must sign. A T0 that pays PolicyB(P'), with
+	// body C' || P', but signed by P: only the signature check fails.
+	other := w.template(attacker.root, coins, paid)
+	for i, c := range coins {
+		w.signLegacy(other, i, c)
+	}
+	x := attempt(other, attacker, owner, rtFunding)
+	if err := pstb.VerifySweep(w.ctx(h), x, w.coins(x)); !errors.Is(err, pstb.ErrPaymentSig) {
+		t.Fatalf("2: body key differs from the signing key: %v", err)
+	}
+	reject("2 body key P', release signed by P", x, "pstb-bad-payment-signature")
+	// D has no root, but Y (the txid) holds the funding outpoint. The
+	// owner's release signature does not move to another funded outpoint
+	// with the same body.
+	moved := rtClone(honest)
+	moved.Vin[3].PrevHash = [32]byte{0xa2}
+	w.fund(body, moved.Vin[3].PrevHash, 0, 111, rtFunding)
+	reject("2 owner release signature, other funding outpoint", moved, "pstb-bad-payment-signature")
+	// The old witness form is refused.
+	old4 := rtClone(honest)
+	old4.Vin[3].Witness = append([][]byte{owner.pq[:]}, old4.Vin[3].Witness...)
+	reject("2 old 4-item witness [P, sig, body, d7]", old4, "pstb-bad-witness")
 
 	// 3. A subset, an added input, and reordered inputs. The 0x81
 	// signatures are per input, so they stay valid ECDSA in these shapes.
 	subset := rtClone(t0)
 	subset.Vin = subset.Vin[:2]
 	extra := rtClone(t0)
-	extra.Vin = append(extra.Vin, wire.TxIn{PrevHash: own.prev, PrevIdx: own.vout, Sequence: pstb.LegacySequence(rtLock)})
+	extra.Vin = append(extra.Vin, wire.TxIn{PrevHash: own.prev, PrevIdx: own.vout, Sequence: pstb.LegacySequence})
 	w.signLegacy(extra, 3, own)
 	swapped := rtClone(t0)
 	swapped.Vin[0], swapped.Vin[1] = swapped.Vin[1], swapped.Vin[0]
@@ -360,22 +386,22 @@ func TestPSTBRedTeam(t *testing.T) {
 		funding int64 // what the attacker must put in to balance the output
 	}{{"subset", subset, 51 * rtFunding}, {"added input", extra, rtFunding}, {"reordered", swapped, rtFunding}} {
 		// With the owner's commitment: X is another one.
-		x := w.sweep(owner, v.t0, body, o, 0)
+		x := w.sweep(v.t0, body, o, 0)
 		w.release(owner, x)
 		reject("3 "+v.name+", owner commitment", x, "pstb-bad-record")
 		// With a new commitment for the changed T0, paid by the attacker.
-		x = attempt(v.t0, owner.root, owner, attacker, v.funding)
+		x = attempt(v.t0, owner, attacker, v.funding)
 		if !w.ecdsaOK(x) {
 			t.Fatalf("3 %s: expected valid per-input signatures", v.name)
 		}
 		reject("3 "+v.name+", attacker commitment", x, "pstb-bad-payment-signature")
 		without("T0 variant ("+v.name+"), with attacker funding", x)
 		// The attacker's own key cannot stand in.
-		reject("3 "+v.name+", attacker commitment and key", attempt(v.t0, attacker.root, attacker, attacker, v.funding), "pstb-bad-record")
+		reject("3 "+v.name+", attacker commitment and key", attempt(v.t0, attacker, attacker, v.funding), "pstb-bad-record")
 	}
 	// A subset cannot pay the signed value by itself: the gap must come
 	// from the commitment, so from the one who funds it.
-	x := attempt(subset, owner.root, owner, attacker, rtFunding)
+	x = attempt(subset, owner, attacker, rtFunding)
 	if err := CheckTxInputsAtHeight(x, w.view, h, w.net); err == nil {
 		t.Fatal("ATTACK SUCCEEDED: subset sweep creates value")
 	}
@@ -387,9 +413,9 @@ func TestPSTBRedTeam(t *testing.T) {
 		fake.Vin[i].Script = append(append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, pstb.LegacyHash}, byte(len(c.pub()))), c.pub()...)
 	}
 	early := [32]byte{0xc1}
-	fbody := w.body(fake, attacker.root, rtDelay)
+	fbody := w.body(fake, attacker)
 	w.fund(fbody, early, 0, 100, rtFunding)
-	tx = w.sweep(attacker, fake, fbody, early, 0)
+	tx = w.sweep(fake, fbody, early, 0)
 	w.release(attacker, tx)
 	if err := pstb.VerifySweep(w.ctx(h), tx, w.coins(tx)); err != nil {
 		t.Fatalf("4: the sweep rules alone should accept this shape: %v", err)
@@ -401,14 +427,14 @@ func TestPSTBRedTeam(t *testing.T) {
 	for i, c := range coins {
 		w.signLegacy(real, i, c)
 	}
-	tx = w.sweep(attacker, real, fbody, early, 0)
+	tx = w.sweep(real, fbody, early, 0)
 	w.release(attacker, tx)
 	reject("4 early commitment, real signatures later", tx, "pstb-bad-record")
 	// A new commitment works only after the full delay.
 	late := [32]byte{0xc2}
-	rbody := w.body(real, attacker.root, rtDelay)
+	rbody := w.body(real, attacker)
 	w.fund(rbody, late, 0, h-rtDelay+1, rtFunding)
-	tx = w.sweep(attacker, real, rbody, late, 0)
+	tx = w.sweep(real, rbody, late, 0)
 	w.release(attacker, tx)
 	if err := w.check(tx, h); !errors.Is(err, pstb.ErrImmature) {
 		t.Fatalf("ATTACK SUCCEEDED or wrong error: stolen keys sweep without the full wait: %v", err)
@@ -452,13 +478,13 @@ func TestPSTBRedTeam(t *testing.T) {
 	flipped[1] = byte(len(flipped) - 2)
 	flipped = append(flipped, pstb.LegacyHash)
 	flip.Vin[0].Script = append(append(append([]byte{byte(len(flipped))}, flipped...), sc[sc[0]+1]), sc[sc[0]+2:]...)
-	x = w.sweep(owner, flip, body, o, 0)
-	x.Vin[3].Witness[1] = bytes.Clone(honest.Vin[3].Witness[1])
+	x = w.sweep(flip, body, o, 0)
+	x.Vin[3].Witness[0] = bytes.Clone(honest.Vin[3].Witness[0])
 	if !w.ecdsaOK(x) {
 		t.Fatal("6: the flipped signature should still be valid ECDSA")
 	}
 	reject("6 flipped S, owner commitment", x, "pstb-bad-record")
-	x = attempt(flip, owner.root, owner, attacker, rtFunding)
+	x = attempt(flip, owner, attacker, rtFunding)
 	reject("6 flipped S, attacker commitment", x, "pstb-bad-payment-signature")
 	without("a malleated copy of the owner's T0, with attacker funding", x)
 	// Longer DER (a padded R) is refused before anything else.
@@ -466,7 +492,7 @@ func TestPSTBRedTeam(t *testing.T) {
 	padded := append([]byte{0x30, der[1] + 1, 2, der[3] + 1, 0}, der[4:]...)
 	padded = append(padded, pstb.LegacyHash)
 	pad.Vin[0].Script = append(append(append([]byte{byte(len(padded))}, padded...), sc[sc[0]+1]), sc[sc[0]+2:]...)
-	reject("6 padded DER, attacker commitment", attempt(pad, owner.root, owner, attacker, rtFunding), "pstb-bad-scriptsig")
+	reject("6 padded DER, attacker commitment", attempt(pad, owner, attacker, rtFunding), "pstb-bad-scriptsig")
 
 	// 7. Other output shapes. Even the owner's key cannot release them, and
 	// a commitment made for exactly that shape does not help.
@@ -488,7 +514,7 @@ func TestPSTBRedTeam(t *testing.T) {
 		for i, c := range coins {
 			w.signLegacy(m, i, c) // the legacy keys even sign this shape
 		}
-		x := attempt(m, owner.root, owner, owner, rtFunding)
+		x := attempt(m, owner, owner, rtFunding)
 		if err := w.check(x, h); err == nil {
 			t.Fatalf("ATTACK SUCCEEDED: 7 %s", v.name)
 		} else if !errors.Is(err, pstb.ErrRecord) && !errors.Is(err, pstb.ErrP2PKHOutput) && !strings.Contains(err.Error(), "vout") {
@@ -504,7 +530,7 @@ func TestPSTBRedTeam(t *testing.T) {
 	for _, ht := range []byte{0x02, 0x82, 0x83, 0x01, 0x03, 0x80} {
 		m := rtClone(t0)
 		w.signLegacyType(m, 1, coins[1], ht)
-		x := attempt(m, owner.root, owner, owner, rtFunding)
+		x := attempt(m, owner, owner, rtFunding)
 		reject("8 hash type "+string("0123456789abcdef"[ht>>4])+string("0123456789abcdef"[ht&15]), x, "pstb-bad-scriptsig")
 		without("another hash type", x)
 	}
@@ -533,12 +559,12 @@ func TestPSTBRedTeam(t *testing.T) {
 		t.Fatal("ATTACK SUCCEEDED: refund rules accept another key for the owner's body")
 	}
 	refundBad("9a refund of the owner's commitment, attacker key", x, refundAt)
+	abody := append(bytes.Clone(body[:32]), attacker.pq[:]...)
 	x = rtClone(good)
-	x.Vin[0].Witness[0] = attacker.pq[:]
-	refundBad("9a owner refund with the key swapped", x, refundAt)
-	abody := append(bytes.Clone(body[:40]), attacker.root[:]...)
+	x.Vin[0].Witness[1] = abody
+	refundBad("9a owner refund with the key in the body swapped", x, refundAt)
 	x, _ = w.refund(attacker, abody, o, 0, back, refundAt, nil)
-	refundBad("9a owner outpoint, body with attacker R", x, refundAt)
+	refundBad("9a owner outpoint, body with attacker P", x, refundAt)
 	// b. Wrong refund shapes, changed after signing and signed after the change.
 	for name, change := range map[string]func(*wire.Tx){
 		"other script": func(x *wire.Tx) { x.Vout[0].PkScript = p2mr.ScriptPubKey(attacker.root) },
@@ -548,9 +574,7 @@ func TestPSTBRedTeam(t *testing.T) {
 		},
 		"wrong sequence": func(x *wire.Tx) { x.Vin[0].Sequence-- },
 		"sweep sequence": func(x *wire.Tx) { x.Vin[0].Sequence = rtDelay },
-		"locktime":       func(x *wire.Tx) { x.LockTime = 1 },
 		"zero value":     func(x *wire.Tx) { x.Vout[0].Value = 0 },
-		"above funding":  func(x *wire.Tx) { x.Vout[0].Value = rtFunding + 1 },
 		"added input": func(x *wire.Tx) {
 			x.Vin = append([]wire.TxIn{{PrevHash: coins[0].prev, PrevIdx: coins[0].vout, Sequence: wire.SequenceFinal, Script: bytes.Clone(t0.Vin[0].Script)}}, x.Vin...)
 		},
@@ -567,26 +591,54 @@ func TestPSTBRedTeam(t *testing.T) {
 		}
 		refundBad("9b refund, "+name, x, refundAt)
 	}
+	// The locktime is free now, but the refund signature covers it: a
+	// change after signing fails, a refund signed with it passes.
+	x = rtClone(good)
+	x.LockTime = 1
+	refundBad("9b refund, locktime (changed after signing)", x, refundAt)
+	for _, lock := range []uint32{1, refundAt - 1} {
+		x, signed = w.refund(owner, body, o, 0, back, refundAt, func(x *wire.Tx) { x.LockTime = lock })
+		if err := w.check(x, refundAt); !signed || err != nil {
+			t.Fatalf("9b: refund signed with locktime %d should pass: %v", lock, err)
+		}
+		t.Logf("%-62s accepted", fmt.Sprintf("9b refund signed with locktime %d", lock))
+	}
+	// Paying more than the commitment holds gets a digest now, but the
+	// ordinary value rule refuses it.
+	x, signed = w.refund(owner, body, o, 0, back, refundAt, func(x *wire.Tx) { x.Vout[0].Value = rtFunding + 1 })
+	if !signed {
+		t.Fatal("9b: refund above funding should get a digest (the value rule refuses it)")
+	}
+	if err := w.check(x, refundAt); err == nil {
+		t.Fatal("ATTACK SUCCEEDED: refund pays more than the commitment holds")
+	} else {
+		t.Logf("%-62s rejected: %v", "9b refund above funding (value rule)", err)
+	}
 	if err := w.check(good, refundAt-1); !errors.Is(err, pstb.ErrImmature) {
 		t.Fatalf("ATTACK SUCCEEDED or wrong error: early refund: %v", err)
 	}
-	// c. The 40-byte body, funded as such, for the sweep and the refund.
-	o40 := [32]byte{0xd0}
-	w.fund(body[:40], o40, 0, 111, rtFunding)
-	x = w.sweep(owner, t0, body[:40], o40, 0)
+	// c. The old 72-byte body "PSTB" || N || C || R, funded as such, and
+	// the old 4-item witness, for the sweep and the refund.
+	old72 := append(append(binary.LittleEndian.AppendUint32([]byte("PSTB"), rtDelay), body[:32]...), owner.root[:]...)
+	o72 := [32]byte{0xd0}
+	w.fund(old72, o72, 0, 111, rtFunding)
+	x = w.sweep(t0, old72, o72, 0)
 	w.release(owner, x)
-	reject("9c sweep with a 40-byte body", x, "pstb-bad-witness")
-	x, signed = w.refund(owner, bytes.Clone(body[:40]), o40, 0, back, refundAt, nil)
+	reject("9c sweep with a 72-byte body", x, "pstb-bad-witness")
+	x, signed = w.refund(owner, bytes.Clone(old72), o72, 0, back, refundAt, nil)
 	if signed {
-		t.Fatal("ATTACK SUCCEEDED: refund rules accept a 40-byte body")
+		t.Fatal("ATTACK SUCCEEDED: refund rules accept a 72-byte body")
 	}
-	refundBad("9c refund with a 40-byte body", x, refundAt)
+	refundBad("9c refund with a 72-byte body", x, refundAt)
+	x = rtClone(good)
+	x.Vin[0].Witness = append([][]byte{owner.pq[:]}, x.Vin[0].Witness...)
+	refundBad("9c refund with the old 4-item witness", x, refundAt)
 	// e. The attacker refunds its early commitment of case 4: it gets only
 	// its own funding back, in a transaction with one input.
 	ref, signed := w.refund(attacker, fbody, early, 0, back, 100+30*rtDelay, nil)
-	if !signed || w.check(ref, 100+30*rtDelay) != nil || len(ref.Vin) != 1 || ref.Vout[0].Value != back ||
+	if err := w.check(ref, 100+30*rtDelay); !signed || err != nil || len(ref.Vin) != 1 || ref.Vout[0].Value != back ||
 		!bytes.Equal(ref.Vout[0].PkScript, p2mr.ScriptPubKey(attacker.root)) {
-		t.Fatal("9e: attacker refund of its own funding")
+		t.Fatal("9e: attacker refund of its own funding", signed, err)
 	}
 	// f. After the refund the commitment is spent. The owner's T0 stays a
 	// valid handover: a new commitment for the same T0 sweeps again later.
@@ -596,23 +648,17 @@ func TestPSTBRedTeam(t *testing.T) {
 		t.Fatal("ATTACK SUCCEEDED: sweep after the refund")
 	}
 	w.view[outpointKey(o, 0)] = saved
-	again := attempt(t0, owner.root, owner, owner, 3*rtFunding)
+	again := attempt(t0, owner, owner, 3*rtFunding)
 	if err := w.check(again, h); err != nil {
 		t.Fatalf("9f: the owner commits the same T0 again (other value): %v", err)
 	}
-	// Any positive funding value works, and the body must hold the network N.
-	for _, n := range []int64{1, 5, 9, 11, 1440} {
-		next++
-		at := [32]byte{next}
-		nb := w.body(t0, owner.root, n)
-		w.fund(nb, at, 0, 111, rtFunding)
-		for _, seq := range []uint32{rtDelay, uint32(n)} {
-			x := w.sweep(owner, t0, nb, at, 0)
-			x.Vin[3].Sequence = seq
-			w.release(owner, x)
-			if err := w.check(x, 111+1440); err == nil {
-				t.Fatalf("ATTACK SUCCEEDED: body N=%d with sequence %d", n, seq)
-			}
+	// The body holds no N: the sequence must be the network N.
+	for _, n := range []uint32{1, 5, 9, 11, 1440} {
+		x := w.sweep(t0, body, o, 0)
+		x.Vin[3].Sequence = n
+		w.release(owner, x)
+		if err := w.check(x, 111+1440); err == nil {
+			t.Fatalf("ATTACK SUCCEEDED: sequence %d", n)
 		}
 	}
 
@@ -621,8 +667,8 @@ func TestPSTBRedTeam(t *testing.T) {
 	// value away from the owner (checked in `without`). The merge below
 	// is the exception: there the owner would lose a coin to fees.
 	noSig := rtClone(honest)
-	noSig.Vin[3].Witness[1] = make([]byte, shrincs.StatelessSignatureSize)
-	noSig.Vin[3].Witness[1][0] = shrincs.StatelessIndicator
+	noSig.Vin[3].Witness[0] = make([]byte, shrincs.StatelessSignatureSize)
+	noSig.Vin[3].Witness[0][0] = shrincs.StatelessIndicator
 	reject("10 owner sweep without a valid release signature", noSig, "pstb-bad-payment-signature")
 	without("anyone who knows T0 and P's public key finishes the sweep at the owner's commitment", noSig)
 	// The one case where the release signature protects value: a merge.
@@ -636,7 +682,7 @@ func TestPSTBRedTeam(t *testing.T) {
 	w.signLegacy(hb, 0, coins[1])
 	merged := rtClone(ha)
 	merged.Vin = append(merged.Vin, rtClone(hb).Vin[0])
-	mx := attempt(merged, owner.root, owner, attacker, rtFunding)
+	mx := attempt(merged, owner, attacker, rtFunding)
 	if !w.ecdsaOK(mx) {
 		t.Fatal("10 merge: expected valid per-input signatures")
 	}

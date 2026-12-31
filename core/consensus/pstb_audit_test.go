@@ -3,6 +3,7 @@
 package consensus
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -101,11 +102,11 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 		if i < len(spent)-1 {
 			tx.Vin[i].Script = pstbFramedScript()
 		}
-		tx.Vin[i].Sequence = ^uint32(0)
+		tx.Vin[i].Sequence = pstb.LegacySequence
 	}
-	tx.Vin[39251].Witness = [][]byte{make([]byte, 48), sig, pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}
+	tx.Vin[39251].Witness = [][]byte{sig, pstbTestBody(make([]byte, 48), [32]byte{}), {pstb.Control}}
 	tx.Vin[39251].Sequence = 10
-	spent[39251].PkScript = pstbTestScript(make([]byte, 48), [32]byte{}, 10)
+	spent[39251].PkScript = pstbTestScript(make([]byte, 48), [32]byte{})
 	target := &TemplateTarget{Net: witnessTestNet, Height: 98}
 	if c, err := templateVerificationCost(tx, spent, target); err != nil || c != 0 {
 		t.Fatalf("reservation: %d %v", c, err)
@@ -148,7 +149,10 @@ func TestPSTBV3BranchValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], pstbTestBody(v["P"], [32]byte(v["C"]), 1440), {pstb.Control}}
+	tx.Vin[2].Witness = [][]byte{v["S"], pstbTestBody(v["P"], [32]byte(v["C"])), {pstb.Control}}
+	if !bytes.Equal(tx.Vin[2].Witness[1], v["BODY"]) {
+		t.Fatal("BODY is not C || P")
+	}
 	spent := []PrevOut{{Height: 3, Value: 5000000000, PkScript: v["PK0"]}, {Height: 4, Value: 5000000000, PkScript: v["PK1"]}, {Height: 100, Value: 100000000, PkScript: p2mr.ScriptPubKey([32]byte(v["ROOT"]))}}
 	view := mapView{}
 	coins := make([]pstb.SpentOutput, len(spent))

@@ -4,6 +4,10 @@
 // first (ALL|ANYONECANPAY) and hand every coin to the migration key: the
 // sweep has one output, and it pays the migration key's own address. The
 // commitment holds the hash of those exact signatures.
+//
+// The commitment leaf body is C || P (80 bytes): the record hash and the
+// 48-byte SHRINCS key P. The d6 witness is [sig, body, d7]. The migration
+// root R = PolicyB(P) is derived, never stored.
 package pstb
 
 import (
@@ -24,7 +28,6 @@ const (
 	LeafVersion = 0xd6
 	Control     = LeafVersion | 1
 	LegacyHash  = 0x81 // ALL | ANYONECANPAY
-	RecordTag   = "PSTB"
 	TagRecord   = "DogePQ/PSTB/v3/Record"
 	TagPayment  = "DogePQ/PSTB/v3/Release"
 )
@@ -143,14 +146,9 @@ func IsLeaf(stack [][]byte) bool {
 	return n >= 2 && len(stack[n-1]) == 1 && stack[n-1][0] == Control
 }
 
-// LegacySequence keeps the signed absolute height lock effective on
-// each input, including before the final funding input has been added.
-func LegacySequence(lock uint32) uint32 {
-	if lock == 0 {
-		return wire.SequenceFinal
-	}
-	return wire.SequenceFinal - 1
-}
+// LegacySequence keeps the signed absolute height lock (H_S - 1)
+// effective on each legacy input. v3 has no locktime-zero form.
+const LegacySequence uint32 = wire.SequenceFinal - 1
 
 func CheckFrame(tx *wire.Tx) error {
 	if tx == nil || len(tx.Vin) < 2 || tx.Version != 2 || tx.LockTime >= wire.LocktimeThreshold {
@@ -158,19 +156,14 @@ func CheckFrame(tx *wire.Tx) error {
 	}
 	n := len(tx.Vin) - 1
 	for _, in := range tx.Vin[:n] {
-		if len(in.Witness) != 0 || in.Sequence != LegacySequence(tx.LockTime) {
+		if len(in.Witness) != 0 || in.Sequence != LegacySequence {
 			return ErrWitness
 		}
 	}
 	a := tx.Vin[n]
 	w := a.Witness
-	if len(a.Script) != 0 || len(w) != 4 || !IsLeaf(w) || len(w[3]) != 1 || w[3][0] != Control ||
-		len(w[0]) != PQKeySize || len(w[1]) == 0 || len(w[1]) != shrincs.SignatureSize(w[1][0]) ||
-		len(w[2]) != bodySize || string(w[2][:4]) != RecordTag || a.Sequence == 0 || a.Sequence > 65535 ||
-		binary.LittleEndian.Uint32(w[2][4:8]) != a.Sequence {
-		return ErrWitness
-	}
-	if !keyMatchesBody(w) {
+	// [sig, body, d7]: no separate key item and no annex.
+	if len(a.Script) != 0 || !frameOK(w) || a.Sequence == 0 || a.Sequence > 65535 {
 		return ErrWitness
 	}
 	for i, in := range tx.Vin[:n] {
@@ -199,13 +192,17 @@ func Record(g, x [32]byte) [32]byte {
 	return p2mr.TaggedHash(TagRecord, g[:], x[:])
 }
 
-func PaymentDigest(g [32]byte, t *wire.Tx, spent []SpentOutput, root [32]byte) [32]byte {
+// PaymentDigest is D = T(Release, G || Y || CS(n+1) || coin(0..n)). The
+// last coin holds the commitment script 52 20 root, so root is not
+// repeated. Y is the txid of the full sweep, so D binds the funding
+// outpoint.
+func PaymentDigest(g [32]byte, t *wire.Tx, spent []SpentOutput) [32]byte {
 	y := SignedID(t)
 	b := appendCompact(nil, uint64(len(spent)))
 	for _, s := range spent {
 		b = appendCoin(b, s)
 	}
-	return p2mr.TaggedHash(TagPayment, g[:], y[:], b, root[:])
+	return p2mr.TaggedHash(TagPayment, g[:], y[:], b)
 }
 
 // ReleaseDigest validates the commitment before a wallet signs or a node
@@ -243,19 +240,23 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 			return zero, ErrBirth
 		}
 	}
-	// CheckFrame already matched these bytes to Policy B of the witness key.
-	r := [32]byte(w[2][40:])
-	// Exactly one output, and it pays the migration key's own root.
+	// R is derived from the key P in the body. Exactly one output, and it
+	// pays the migration key's own root.
+	pq := BodyKey(w[1])
+	r, err := MigrationRoot(pq)
+	if err != nil {
+		return zero, ErrRecord
+	}
 	if len(t.Vout) != 1 || t.Vout[0].Value <= 0 || !bytes.Equal(t.Vout[0].PkScript, p2mr.ScriptPubKey(r)) {
 		return zero, ErrRecord
 	}
-	// The body holds the network delay, C and R.
-	body := FundingBody(Record(ctx.Genesis, SignedID(Template(t))), ctx.Delay, r)
+	// The body is C || P. C commits to the exact signed T0.
+	body := FundingBody(Record(ctx.Genesis, SignedID(Template(t))), pq)
 	root := p2mr.LeafHash(LeafVersion, body)
-	if !bytes.Equal(body, w[2]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
+	if !bytes.Equal(body, w[1]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
 		return zero, ErrRecord
 	}
-	return PaymentDigest(ctx.Genesis, t, spent, root), nil
+	return PaymentDigest(ctx.Genesis, t, spent), nil
 }
 
 func VerifySweep(ctx Context, t *wire.Tx, spent []SpentOutput) error {
@@ -264,7 +265,8 @@ func VerifySweep(ctx Context, t *wire.Tx, spent []SpentOutput) error {
 		return err
 	}
 	w := t.Vin[len(t.Vin)-1].Witness
-	if !shrincs.Verify(w[0], w[1], d) {
+	pq := BodyKey(w[1])
+	if !shrincs.Verify(pq[:], w[0], d) {
 		return ErrPaymentSig
 	}
 	return nil

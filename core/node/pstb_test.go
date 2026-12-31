@@ -32,12 +32,8 @@ func sweepRaw(t *testing.T, tag byte) []byte {
 	t.Helper()
 	// A framed dummy signature and key suffice for wallet classification.
 	script := append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, pstb.LegacyHash, 33, 2}, make([]byte, 32)...)
-	// The 72-byte body ends with the policy B root of the witness key.
-	root, err := pstb.MigrationRoot([pstb.PQKeySize]byte{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{tag}, Sequence: 0xffffffff, Script: script}, {Sequence: 10, Witness: [][]byte{make([]byte, 48), append([]byte{255}, make([]byte, 5776)...), pstb.FundingBody([32]byte{}, 10, root), {pstb.Control}}}},
+	// The witness is [sig, body, d7] and the body is C || P (80 bytes).
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{tag}, Sequence: pstb.LegacySequence, Script: script}, {Sequence: 10, Witness: [][]byte{append([]byte{255}, make([]byte, 5776)...), pstb.FundingBody([32]byte{}, [pstb.PQKeySize]byte{}), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
 	raw, err := tx.Serialize()
 	if err != nil {
@@ -59,7 +55,7 @@ func TestPSTBWalletTracksSweepsAndRefunds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{3}, Sequence: 300, Witness: [][]byte{make([]byte, 48), append([]byte{255}, make([]byte, 5776)...), pstb.FundingBody([32]byte{}, 10, root), {pstb.Control}}}}, Vout: []wire.TxOut{{Value: 1, PkScript: p2mr.ScriptPubKey(root)}}}
+	r := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: [32]byte{3}, Sequence: 300, Witness: [][]byte{append([]byte{255}, make([]byte, 5776)...), pstb.FundingBody([32]byte{}, [pstb.PQKeySize]byte{}), {pstb.Control}}}}, Vout: []wire.TxOut{{Value: 1, PkScript: p2mr.ScriptPubKey(root)}}}
 	raw, _ = r.Serialize()
 	w.NoteLocalTx(raw)
 	if len(w.pending) != 2 {

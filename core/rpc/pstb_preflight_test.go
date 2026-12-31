@@ -189,7 +189,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	// The anchor names R only for a wallet that has not saved the record.
 	anchor := map[string]any{"txid": txidToRPC(fund), "vout": 1, "record": rec["record"]}
 	if mode == "other wallet" {
-		anchor["migration_root"] = hex.EncodeToString(root[:])
+		anchor["pq_key"] = hex.EncodeToString(pk)
 	}
 	ref := encode(anchor)
 	if rec["refund_delay"] != int64(300) || len(decode(rec["scriptPubKey"])) != 34 {
@@ -244,14 +244,14 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 		t.Fatalf("incorrect recovery estimate for %d vB: %v", actualSize, recovery)
 	}
 	// The migration key signs the refund. Another wallet needs only the
-	// anchor with migration_root, not the record or the legacy coins.
+	// anchor with pq_key, not the record or the legacy coins.
 	refundParams := []json.RawMessage{ref, encode(1000000), encode(map[string]any{"pq_key": pkHex, "prepare": true})}
 	refundPaths := paths
 	if mode == "other wallet" {
 		refundPaths = &DataPaths{ChainDataDir: t.TempDir(), ChainName: "regtest", Utxo: u}
 		bare := encode(map[string]any{"txid": txidToRPC(fund), "vout": 1, "record": rec["record"]})
 		if _, c, _ := execGetPSTBAnchor("regtest", refundPaths, []json.RawMessage{bare}); c == 0 {
-			t.Fatal("anchor without migration_root in a wallet without the record")
+			t.Fatal("anchor without pq_key in a wallet without the record")
 		}
 	}
 	refund := func() (any, int, string) { return execCreatePSTBRefund("regtest", refundPaths, refundParams) }
@@ -285,7 +285,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 				t.Fatal(msg)
 			}
 			quote := shortPlan.(map[string]any)
-			if quote["stateless_relay_fee_koinu"] != consensus.FeeForSize(localMinRelayFeeFromPaths(refundPaths), 1571) {
+			if quote["stateless_relay_fee_koinu"] != consensus.FeeForSize(localMinRelayFeeFromPaths(refundPaths), 1561) {
 				t.Fatal("incorrect stateless fee estimate")
 			}
 			shortDigest := [32]byte(decode(quote["refund_digest"]))

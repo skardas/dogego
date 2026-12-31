@@ -83,8 +83,13 @@ def main():
     n = len(vin) - 1
     assert version == 2 and lock == ACTIVATION - 1
     assert all(i[2] == 0xfffffffe for i in vin[:n]) and vin[n][2] == N
-    p, s, body, control = vin[n][3]
-    assert control == b"\xd7" and p == f["P"] and s == f["S"]
+    # The d6 witness is [sig, body, d7]. The key P is inside the body.
+    assert len(vin[n][3]) == 3, "three witness items"
+    s, body, control = vin[n][3]
+    assert control == b"\xd7" and s == f["S"] and body == f["BODY"]
+    assert len(body) == 80, "body is C || P"
+    p = body[32:]
+    assert p == f["P"], "P"
     # Each legacy scriptSig: <DER||0x81> <pubkey>.
     for i in vin[:n]:
         sc = i[1]
@@ -100,8 +105,8 @@ def main():
     # One record hash. It holds the exact legacy signatures through X.
     c = tag("DogePQ/PSTB/v3/Record", f["G"] + f["X"])
     assert c == f["C"], "C"
-    # The body holds the network delay, C and R. It is always 72 bytes.
-    assert body == b"PSTB" + pack("<I", N) + c + root and len(body) == 72, "body"
+    # The body is C || P. R is derived from P, never stored.
+    assert body == c + p, "body"
     # ALL|ANYONECANPAY preimage: one input with its script, the one output.
     for i in range(n):
         prev, _, seq, _ = vin[i]
@@ -115,7 +120,8 @@ def main():
     assert y == f["Y"], "Y"
     anchor = pack("<q", B) + v(b"\x52\x20" + r)
     coins = b"".join(pack("<q", values[i]) + v(scripts[i]) for i in range(n)) + anchor
-    d = tag("DogePQ/PSTB/v3/Release", f["G"] + y + cs(n + 1) + coins + r)
+    # The last coin already holds 52 20 root, so root is not repeated.
+    d = tag("DogePQ/PSTB/v3/Release", f["G"] + y + cs(n + 1) + coins)
     assert d == f["D"], "D"
     print("PSTB v3 vector OK", d.hex())
 

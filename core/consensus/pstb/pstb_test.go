@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -41,6 +42,7 @@ type v3Fixture struct {
 	spent  []SpentOutput
 	keys   []*secp256k1.PrivateKey
 	signer *p2mr.SHRINCSSigner
+	pq     [PQKeySize]byte // P, the key in the body
 	c, r   [32]byte
 	ctx    Context
 }
@@ -70,8 +72,8 @@ func newV3(t *testing.T) *v3Fixture {
 		t.Fatal(err)
 	}
 	f.signer = &p2mr.SHRINCSSigner{Key: sk}
-	pq := [PQKeySize]byte(f.signer.PublicKey())
-	if f.r, err = MigrationRoot(pq); err != nil {
+	f.pq = [PQKeySize]byte(f.signer.PublicKey())
+	if f.r, err = MigrationRoot(f.pq); err != nil {
 		t.Fatal(err)
 	}
 	tx := &wire.Tx{Version: 2, LockTime: uint32(f.ctx.ActivationHeight - 1)}
@@ -83,7 +85,7 @@ func newV3(t *testing.T) *v3Fixture {
 		for j := range prev {
 			prev[j] = byte(i)
 		}
-		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: prev, PrevIdx: uint32(i), Sequence: LegacySequence(tx.LockTime)})
+		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: prev, PrevIdx: uint32(i), Sequence: LegacySequence})
 		f.spent = append(f.spent, SpentOutput{Height: int64(i + 2), Value: 50 * vecAmount, PkScript: script})
 		f.keys = append(f.keys, k)
 	}
@@ -98,7 +100,7 @@ func newV3(t *testing.T) *v3Fixture {
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
 	anchor := sha256.Sum256([]byte("test funding transaction"))
-	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: anchor, Sequence: vecDelay, Witness: [][]byte{pq[:], frame, nil, {Control}}})
+	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: anchor, Sequence: vecDelay, Witness: [][]byte{frame, nil, {Control}}})
 	f.commit()
 	f.sign(t)
 	return f
@@ -109,9 +111,8 @@ func newV3(t *testing.T) *v3Fixture {
 func (f *v3Fixture) commit() {
 	n := len(f.tx.Vin) - 1
 	f.c = Record(f.ctx.Genesis, SignedID(Template(f.tx)))
-	r, _ := MigrationRoot([PQKeySize]byte(f.tx.Vin[n].Witness[0]))
-	f.tx.Vin[n].Witness[2] = FundingBody(f.c, f.ctx.Delay, r)
-	f.spent[n].PkScript = FundingScript(f.c, f.ctx.Delay, r)
+	f.tx.Vin[n].Witness[1] = FundingBody(f.c, f.pq)
+	f.spent[n].PkScript = FundingScript(f.c, f.pq)
 }
 
 // legacyOK checks every legacy ECDSA signature the way OP_CHECKSIG does,
@@ -148,7 +149,7 @@ func (f *v3Fixture) sign(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.tx.Vin[len(f.tx.Vin)-1].Witness[1] = sig
+	f.tx.Vin[len(f.tx.Vin)-1].Witness[0] = sig
 }
 
 func cloneTx(tx *wire.Tx) *wire.Tx {
@@ -178,7 +179,7 @@ func TestDIPVector(t *testing.T) {
 		name string
 		b    []byte
 	}{
-		{"G", vecGenesis[:]}, {"P", w[0]}, {"S", w[1]}, {"TX", raw}, {"T0", base.SerializeForHash()},
+		{"G", vecGenesis[:]}, {"P", f.pq[:]}, {"S", w[0]}, {"BODY", w[1]}, {"TX", raw}, {"T0", base.SerializeForHash()},
 		{"X", x[:]}, {"C", f.c[:]}, {"R", f.r[:]}, {"ROOT", f.spent[2].PkScript[2:]}, {"Y", y[:]}, {"D", d[:]},
 		{"PK0", f.spent[0].PkScript}, {"PK1", f.spent[1].PkScript},
 	}
@@ -280,9 +281,9 @@ func TestSweepRules(t *testing.T) {
 		reject("sequence", nil)
 	}
 	tx.Vin[2].Sequence = 1440
-	tx.Vin[2].Witness[1][10] ^= 1
+	tx.Vin[2].Witness[0][10] ^= 1
 	reject("modified signature", ErrPaymentSig)
-	tx.Vin[2].Witness[1][10] ^= 1
+	tx.Vin[2].Witness[0][10] ^= 1
 	// The record holds the exact scriptSig bytes.
 	sc := tx.Vin[0].Script
 	tx.Vin[0].Script = bytes.Clone(sc)
@@ -355,56 +356,77 @@ func TestSweepOutputIsFixed(t *testing.T) {
 	}
 }
 
-// The body is always 72 bytes and its last 32 bytes are the policy B root
-// of the witness key. The output pays that same root.
-func TestSweepBodyRoot(t *testing.T) {
+// The body is C || P (80 bytes) and the witness is [sig, body, d7]. R is
+// derived from P, and the output pays that root.
+func TestSweepBody(t *testing.T) {
 	f := newV3(t)
-	if w := f.tx.Vin[2].Witness; len(w[2]) != bodySize || !bytes.Equal(w[2][40:], f.r[:]) {
-		t.Fatal("72-byte body with R expected")
+	w := f.tx.Vin[2].Witness
+	if len(w) != 3 || len(w[1]) != 80 || !bytes.Equal(w[1][:32], f.c[:]) || !bytes.Equal(w[1][32:], f.pq[:]) {
+		t.Fatal("80-byte body C || P expected")
 	}
-	other := [32]byte{6}
-	short := FundingBody(f.c, vecDelay, f.r)[:40]
-	swapped := FundingBody(f.c, vecDelay, other)
-	for name, body := range map[string][]byte{"40-byte body": short, "other R in body": swapped} {
+	// Old forms: a 72-byte body ("PSTB" || N || C || R) and the old
+	// 4-item witness [P, sig, body, d7].
+	old72 := append(append(binary.LittleEndian.AppendUint32([]byte("PSTB"), vecDelay), f.c[:]...), f.r[:]...)
+	forms := map[string][][]byte{
+		"72-byte body":       {w[0], old72, {Control}},
+		"4-item witness":     {f.pq[:], w[0], w[1], {Control}},
+		"annex":              {w[0], w[1], {Control}, {0x50}},
+		"short body":         {w[0], w[1][:79], {Control}},
+		"long body":          {w[0], append(bytes.Clone(w[1]), 0), {Control}},
+		"other control byte": {w[0], w[1], {LeafVersion}},
+	}
+	for name, wit := range forms {
 		for _, funded := range []bool{false, true} {
 			tx, spent := cloneTx(f.tx), append([]SpentOutput(nil), f.spent...)
-			tx.Vin[2].Witness[2] = body
+			tx.Vin[2].Witness = wit
 			if funded {
-				spent[2].PkScript = p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, body))
+				for _, item := range wit {
+					if len(item) == 72 || len(item) == 79 || len(item) == 81 || (len(item) == 80 && name != "4-item witness") {
+						spent[2].PkScript = p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, item))
+					}
+				}
 			}
 			if err := VerifySweep(f.ctx, tx, spent); !errors.Is(err, ErrWitness) {
 				t.Fatalf("%s (funded=%t): %v", name, funded, err)
 			}
 		}
 	}
-	// Another migration key with its own commitment for the same T0: the
-	// output still pays the first key, so the sweep rules refuse it.
+	// Another key P' in the body, with its own commitment for the same T0:
+	// the output still pays the first key, so the sweep rules refuse it.
 	_, sk, err := shrincs.GenerateKey(bytes.Repeat([]byte{3}, 48))
 	if err != nil {
 		t.Fatal(err)
 	}
 	thief := &p2mr.SHRINCSSigner{Key: sk}
-	f.tx.Vin[2].Witness[0] = thief.PublicKey()
-	f.commit()
-	if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrRecord) {
+	g := newV3(t)
+	g.pq = [PQKeySize]byte(thief.PublicKey())
+	g.commit()
+	if err := VerifySweep(g.ctx, g.tx, g.spent); !errors.Is(err, ErrRecord) {
 		t.Fatalf("other key, output to the first key: %v", err)
+	}
+	// A T0 that pays PolicyB(P') with body C' || P', but signed by P: the
+	// rules pass and the signature fails, because P' must sign.
+	h := newV3(t)
+	r2, _ := MigrationRoot([PQKeySize]byte(thief.PublicKey()))
+	h.tx.Vout[0].PkScript = p2mr.ScriptPubKey(r2)
+	for i := range h.keys {
+		h.tx.Vin[i].Script = signLegacy(t, h.tx, i, h.spent[i].PkScript, h.keys[i], LegacyHash)
+	}
+	h.pq = [PQKeySize]byte(thief.PublicKey())
+	h.commit()
+	h.sign(t) // the fixture signer is P, not P'
+	if err := VerifySweep(h.ctx, h.tx, h.spent); !errors.Is(err, ErrPaymentSig) {
+		t.Fatalf("body key differs from the signing key: %v", err)
 	}
 }
 
-// The body must hold the network delay N. Another N is refused even when
-// the funded script matches that body.
-func TestSweepBodyDelay(t *testing.T) {
+// The body holds no N. The sequence must be exactly the network delay.
+func TestSweepNetworkDelay(t *testing.T) {
 	for _, n := range []int64{1, vecDelay - 1, vecDelay + 1, 65535} {
 		f := newV3(t)
-		body := FundingBody(f.c, n, f.r)
-		f.tx.Vin[2].Witness[2] = body
-		f.spent[2].PkScript = FundingScript(f.c, n, f.r)
-		if err := VerifySweep(f.ctx, f.tx, f.spent); err == nil {
-			t.Fatalf("body N=%d with network sequence accepted", n)
-		}
 		f.tx.Vin[2].Sequence = uint32(n)
-		if err := VerifySweep(f.ctx, f.tx, f.spent); err == nil {
-			t.Fatalf("body N=%d with matching sequence accepted", n)
+		if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrAnchor) {
+			t.Fatalf("sequence %d accepted: %v", n, err)
 		}
 	}
 }

@@ -57,7 +57,7 @@ func refundTx(prev [32]byte, index uint32, amount, delay int64, c, f [32]byte, p
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
 	return &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, PrevIdx: index, Sequence: uint32(pstb.RefundDelay(delay)),
-		Witness: [][]byte{pk[:], frame, pstb.FundingBody(c, delay, f), {pstb.Control}}}},
+		Witness: [][]byte{frame, pstb.FundingBody(c, pk), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: amount, PkScript: p2mr.ScriptPubKey(f)}}}
 }
 
@@ -88,7 +88,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	if (req.Public != "" && !req.Prepare && req.Signature == "") || (req.Prepare && req.Signature != "") || (req.Signature != "" && req.Public == "") {
 		return nil, -8, "external refund signing requires pq_key with either prepare or shrincs_signature"
 	}
-	ref, c, f, entry, err := resolveFunding(paths, net, params[0])
+	ref, c, _, f, entry, err := resolveFunding(paths, net, params[0])
 	if err != nil {
 		return nil, -8, err.Error()
 	}
@@ -116,7 +116,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	// Finalization always checks the actual external frame. The local
 	// signer always produces a stateless signature.
 	if req.Signature != "" {
-		tx.Vin[0].Witness[1], err = hex.DecodeString(req.Signature)
+		tx.Vin[0].Witness[0], err = hex.DecodeString(req.Signature)
 		if err != nil {
 			return nil, -8, "invalid refund signature"
 		}
@@ -124,7 +124,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 		const shortest = shrincs.StatelessIndicator - 1
 		frame := make([]byte, shrincs.SignatureSize(shortest))
 		frame[0] = shortest
-		tx.Vin[0].Witness[1] = frame
+		tx.Vin[0].Witness[0] = frame
 	}
 	if consensus.IsOutputDustEffective(tx.Vout[0], consensus.DefaultStandardPolicy(), consensus.MinRelayTxFeePerKB()) {
 		return nil, -8, "refund would be dust"
@@ -151,7 +151,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 		return nil, -8, err.Error()
 	}
 	result := map[string]any{"complete": false, "anchor": ref, "funding_koinu": entry.Value, "fee_koinu": fee, "refund_koinu": entry.Value - fee, "refund_address": chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(f)), "refund_at": first,
-		"genesis_wire": hex.EncodeToString(ctx.Genesis[:]), "funding_script": hex.EncodeToString(entry.PkScript), "body": hex.EncodeToString(tx.Vin[0].Witness[2]), "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "refund_digest": hex.EncodeToString(digest[:])}
+		"genesis_wire": hex.EncodeToString(ctx.Genesis[:]), "funding_script": hex.EncodeToString(entry.PkScript), "body": hex.EncodeToString(tx.Vin[0].Witness[1]), "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()), "refund_digest": hex.EncodeToString(digest[:])}
 	if req.Prepare {
 		result["stateless_template_fee_koinu"] = consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), statelessSize)
 		relay := consensus.FeeForSize(relayRate, statelessSize)
@@ -162,7 +162,7 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 		return result, 0, ""
 	}
 	if req.Signature == "" {
-		tx.Vin[0].Witness[1], err = signer.Sign(digest)
+		tx.Vin[0].Witness[0], err = signer.Sign(digest)
 		if err != nil {
 			return nil, -8, "refund signing failure"
 		}

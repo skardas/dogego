@@ -191,7 +191,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	// both RPC rounds across the mandatory activation boundary.
 	tx := &wire.Tx{Version: 2, LockTime: uint32(consensus.PSTBActivationHeight(net) - 1)}
 	for _, cn := range coins {
-		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: cn.prev, PrevIdx: cn.vout, Sequence: pstb.LegacySequence(tx.LockTime)})
+		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: cn.prev, PrevIdx: cn.vout, Sequence: pstb.LegacySequence})
 	}
 	delay := consensus.PSTBDelay(net)
 	// The legacy inputs hold every koinu the old keys hand over. By default
@@ -236,7 +236,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	// The record holds the exact signed bytes through X, the txid of T0.
 	x := pstb.SignedID(tx)
 	c := pstb.Record(genesis, x)
-	if err := addRecoverySize(plan, tx, pstb.FundingBody(c, delay, root)); err != nil {
+	if err := addRecoverySize(plan, tx, pstb.FundingBody(c, pq)); err != nil {
 		return nil, -8, err.Error()
 	}
 	st, err := pstbRecordStore(paths)
@@ -251,7 +251,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if err := st.Put(rec); err != nil {
 		return nil, -4, "createpstbrecord: cannot save the signed template: " + err.Error()
 	}
-	script := pstb.FundingScript(c, delay, root)
+	script := pstb.FundingScript(c, pq)
 	return map[string]interface{}{
 		"complete": true, "recovery": plan, "locktime": tx.LockTime,
 		"record": rec.C, "refund_delay": pstb.RefundDelay(delay), "refund_min_funding_koinu": minimumRefundFunding(paths, delay),
@@ -271,42 +271,47 @@ func legacySpent(coins []pstbLegacyCoin) []pstb.SpentOutput {
 }
 
 type fundingRef struct {
-	// Root is R, the migration root in the body. It may be left out when
+	// PQKey is P, the migration key in the body. It may be left out when
 	// the record is saved in this wallet.
-	Root   string  `json:"migration_root,omitempty"`
+	PQKey  string  `json:"pq_key,omitempty"`
 	Txid   string  `json:"txid"`
 	Vout   *uint32 `json:"vout"`
 	Record string  `json:"record"`
 }
 
-func resolveFunding(paths *DataPaths, net chain.Network, raw json.RawMessage) (ref fundingRef, c, root [32]byte, entry store.UtxoEntry, err error) {
+// resolveFunding finds the commitment output. The body is C || P, and
+// R = PolicyB(P) is derived.
+func resolveFunding(paths *DataPaths, net chain.Network, raw json.RawMessage) (ref fundingRef, c [32]byte, pq [pstb.PQKeySize]byte, root [32]byte, entry store.UtxoEntry, err error) {
 	if paths == nil || paths.Utxo == nil || decodeSignerOptions(raw, &ref) != nil || ref.Vout == nil {
-		return ref, c, root, entry, fmt.Errorf("expected {txid,vout,record} and a UTXO view")
+		return ref, c, pq, root, entry, fmt.Errorf("expected {txid,vout,record} and a UTXO view")
 	}
 	x, e := hex.DecodeString(ref.Record)
 	if e != nil || len(x) != 32 {
-		return ref, c, root, entry, fmt.Errorf("invalid record digest")
+		return ref, c, pq, root, entry, fmt.Errorf("invalid record digest")
 	}
 	copy(c[:], x)
 	ref.Txid = strings.ToLower(ref.Txid)
 	if _, err = decodeRPCPrevHashHex(ref.Txid); err != nil {
 		return
 	}
-	if ref.Root == "" {
+	if ref.PQKey == "" {
 		if st, e := pstbRecordStore(paths); e == nil {
 			if rec, ok := st.Get(hex.EncodeToString(c[:])); ok {
-				ref.Root = rec.MigrationRoot
+				ref.PQKey = rec.PQKey
 			}
 		}
 	}
-	x, e = hex.DecodeString(ref.Root)
-	if e != nil || len(x) != 32 {
-		return ref, c, root, entry, fmt.Errorf("migration_root is required: the record is not in this wallet")
+	x, e = hex.DecodeString(ref.PQKey)
+	if e != nil || len(x) != len(pq) {
+		return ref, c, pq, root, entry, fmt.Errorf("pq_key is required: the record is not in this wallet")
 	}
-	copy(root[:], x)
-	ref.Root = strings.ToLower(ref.Root)
+	copy(pq[:], x)
+	ref.PQKey = strings.ToLower(ref.PQKey)
+	if root, err = pstb.MigrationRoot(pq); err != nil {
+		return
+	}
 	entry, ok := paths.Utxo.Lookup(ref.Txid, *ref.Vout)
-	if !ok || entry.Value <= 0 || !consensus.PSTBCommitActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.FundingScript(c, consensus.PSTBDelay(net), root)) {
+	if !ok || entry.Value <= 0 || !consensus.PSTBCommitActive(entry.Height, net) || !bytes.Equal(entry.PkScript, pstb.FundingScript(c, pq)) {
 		err = fmt.Errorf("missing, spent or mismatched PSTB funding output")
 	}
 	return
@@ -317,7 +322,7 @@ func execGetPSTBAnchor(chainName string, paths *DataPaths, params []json.RawMess
 	if err != nil || len(params) != 1 {
 		return nil, -8, "expected {txid,vout,record}"
 	}
-	ref, _, _, entry, err := resolveFunding(paths, net, params[0])
+	ref, _, _, _, entry, err := resolveFunding(paths, net, params[0])
 	if err != nil {
 		return nil, -8, err.Error()
 	}
@@ -354,7 +359,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if code != 0 {
 		return nil, code, "createpstbsweep: " + msg
 	}
-	ref, c, root, entry, err := resolveFunding(paths, net, params[2])
+	ref, c, pq, root, entry, err := resolveFunding(paths, net, params[2])
 	if err != nil {
 		return nil, -8, err.Error()
 	}
@@ -366,8 +371,8 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if !ok {
 		return nil, -4, "createpstbsweep: record is not in this wallet"
 	}
-	if rec.MigrationRoot != hex.EncodeToString(root[:]) {
-		return nil, -8, "migration_root differs from the saved record"
+	if rec.PQKey != hex.EncodeToString(pq[:]) {
+		return nil, -8, "pq_key differs from the saved record"
 	}
 	base, err := hex.DecodeString(rec.Base)
 	if err != nil {
@@ -377,12 +382,6 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if err != nil || saved.HasWitness() || !bytes.Equal(saved.SerializeForHash(), base) {
 		return nil, -4, "invalid saved base"
 	}
-	var pq [pstb.PQKeySize]byte
-	pqb, e := hex.DecodeString(rec.PQKey)
-	if e != nil || len(pqb) != len(pq) {
-		return nil, -4, "invalid saved migration key"
-	}
-	copy(pq[:], pqb)
 	// The sweep is the saved T0 plus the commitment input. Nothing in T0
 	// can change: the record holds its exact bytes.
 	n := len(coins)
@@ -390,7 +389,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		return nil, -8, "signed transaction mismatch: cannot change the legacy inputs"
 	}
 	for i, cn := range coins {
-		if saved.Vin[i].PrevHash != cn.prev || saved.Vin[i].PrevIdx != cn.vout || saved.Vin[i].Sequence != pstb.LegacySequence(saved.LockTime) {
+		if saved.Vin[i].PrevHash != cn.prev || saved.Vin[i].PrevIdx != cn.vout || saved.Vin[i].Sequence != pstb.LegacySequence {
 			return nil, -8, "signed transaction mismatch: cannot change the legacy inputs"
 		}
 	}
@@ -438,10 +437,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	}
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
-	tx.Vin[n].Witness = [][]byte{pq[:], frame, pstb.FundingBody(c, delay, root), {pstb.Control}}
-	if r, err := pstb.MigrationRoot(pq); err != nil || r != root {
-		return nil, -4, "invalid migration key"
-	}
+	tx.Vin[n].Witness = [][]byte{frame, pstb.FundingBody(c, pq), {pstb.Control}}
 	genesis := consensus.GenesisWire(net)
 	ctx := pstb.Context{Genesis: genesis, Height: height, CommitHeight: consensus.PSTBCommitHeight(net), ActivationHeight: consensus.PSTBActivationHeight(net), Delay: delay}
 	digest, err := pstb.ReleaseDigest(ctx, tx, spent)
@@ -480,7 +476,7 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if !shrincs.Verify(pq[:], sig, digest) {
 		return nil, -4, "createpstbsweep: SHRINCS signature does not verify"
 	}
-	tx.Vin[n].Witness[1] = sig
+	tx.Vin[n].Witness[0] = sig
 	env := consensus.PSTBEnv{Height: height}
 	if err := consensus.VerifyScriptFlagsEnv(tx, view, flags, net, &env); err != nil {
 		return nil, -8, "sweep verification: " + err.Error()

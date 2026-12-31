@@ -4,7 +4,6 @@ package pstb
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 
 	"dogego/consensus/p2mr"
@@ -13,7 +12,7 @@ import (
 )
 
 const (
-	bodySize  = 72
+	bodySize  = 32 + PQKeySize // C || P
 	tagRefund = "DogePQ/PSTB/v3/Refund"
 )
 
@@ -22,42 +21,46 @@ var ErrRefund = errors.New("pstb-bad-refund")
 // RefundDelay is fixed by the network's sweep delay. No wallet override.
 func RefundDelay(delay int64) int64 { return 30 * delay }
 
-// FundingBody is "PSTB" || N || C || R, always 72 bytes. R is the policy B
-// root of the migration key. The same key signs the sweep and the refund.
-func FundingBody(c [32]byte, delay int64, r [32]byte) []byte {
-	b := binary.LittleEndian.AppendUint32([]byte(RecordTag), uint32(delay))
-	return append(append(b, c[:]...), r[:]...)
+// FundingBody is C || P, always 80 bytes. P is the migration key. The same
+// key signs the sweep and the refund, and R = PolicyB(P) is derived.
+func FundingBody(c [32]byte, pq [PQKeySize]byte) []byte {
+	return append(append(make([]byte, 0, bodySize), c[:]...), pq[:]...)
 }
 
-func FundingScript(c [32]byte, delay int64, r [32]byte) []byte {
-	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, FundingBody(c, delay, r)))
+func FundingScript(c [32]byte, pq [PQKeySize]byte) []byte {
+	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, FundingBody(c, pq)))
 }
 
-// keyMatchesBody checks body[40:72] == PolicyB(witness key) for every d6
-// spend. Call it only after the witness shape checks.
-func keyMatchesBody(w [][]byte) bool {
-	r, err := MigrationRoot([PQKeySize]byte(w[0]))
-	return err == nil && bytes.Equal(w[2][40:], r[:])
+// BodyRecord is C, the first 32 bytes of a frame-checked body.
+func BodyRecord(body []byte) [32]byte { return [32]byte(body[:32]) }
+
+// BodyKey is P, the last 48 bytes of a frame-checked body.
+func BodyKey(body []byte) [PQKeySize]byte { return [PQKeySize]byte(body[32:]) }
+
+// frameOK checks the d6 witness [sig, body, d7]. There is no annex and no
+// separate key item: the key is in the body.
+func frameOK(w [][]byte) bool {
+	return len(w) == 3 && len(w[0]) > 0 && len(w[0]) == shrincs.SignatureSize(w[0][0]) &&
+		len(w[1]) == bodySize && len(w[2]) == 1 && w[2][0] == Control
 }
 
 // CheckRefundFrame is deliberately disjoint from CheckFrame. A refund
 // spends one commitment and can only pay the migration key's own root.
+// The locktime is free: the refund signature covers it.
 func CheckRefundFrame(tx *wire.Tx) error {
-	if tx == nil || tx.Version != 2 || tx.LockTime != 0 || len(tx.Vin) != 1 || len(tx.Vout) != 1 || tx.Vout[0].Value <= 0 {
+	if tx == nil || tx.Version != 2 || len(tx.Vin) != 1 || len(tx.Vout) != 1 || tx.Vout[0].Value <= 0 {
 		return ErrRefund
 	}
 	in := tx.Vin[0]
-	w := in.Witness
-	if len(in.Script) != 0 || len(w) != 4 || len(w[0]) != PQKeySize || len(w[1]) == 0 || len(w[1]) != shrincs.SignatureSize(w[1][0]) ||
-		len(w[2]) != bodySize || string(w[2][:4]) != RecordTag || len(w[3]) != 1 || w[3][0] != Control {
+	if len(in.Script) != 0 || !frameOK(in.Witness) {
 		return ErrWitness
 	}
-	n := int64(binary.LittleEndian.Uint32(w[2][4:8]))
-	if n == 0 || RefundDelay(n) > 65535 || int64(in.Sequence) != RefundDelay(n) {
+	if in.Sequence == 0 || in.Sequence > 65535 {
 		return ErrRefund
 	}
-	// The refund pays only to the root of the key that signs it.
-	if !keyMatchesBody(w) || !bytes.Equal(tx.Vout[0].PkScript, p2mr.ScriptPubKey([32]byte(w[2][40:]))) {
+	// The refund pays only to the root of the key in the body.
+	r, err := MigrationRoot(BodyKey(in.Witness[1]))
+	if err != nil || !bytes.Equal(tx.Vout[0].PkScript, p2mr.ScriptPubKey(r)) {
 		return ErrRefund
 	}
 	return nil
@@ -65,6 +68,7 @@ func CheckRefundFrame(tx *wire.Tx) error {
 
 // RefundDigest authenticates the actual outpoint, amount, script, fee and
 // destination. The original payment and all legacy keys remain private.
+// The ordinary value rule (outputs <= inputs) bounds the output.
 func RefundDigest(ctx Context, tx *wire.Tx, coin SpentOutput) ([32]byte, error) {
 	var zero [32]byte
 	if err := CheckRefundFrame(tx); err != nil {
@@ -72,14 +76,16 @@ func RefundDigest(ctx Context, tx *wire.Tx, coin SpentOutput) ([32]byte, error) 
 	}
 	in := tx.Vin[0]
 	w := in.Witness
-	if ctx.Delay <= 0 || ctx.Delay > 65535/30 || int64(in.Sequence) != RefundDelay(ctx.Delay) ||
-		ctx.CommitHeight <= 0 || coin.Height < ctx.CommitHeight || coin.Value < tx.Vout[0].Value {
+	if ctx.Delay <= 0 || ctx.Delay > 65535/30 || int64(in.Sequence) != RefundDelay(ctx.Delay) {
+		return zero, ErrRefund
+	}
+	if ctx.CommitHeight <= 0 || coin.Height < ctx.CommitHeight {
 		return zero, ErrAnchor
 	}
 	if ctx.Height < coin.Height || ctx.Height-coin.Height < RefundDelay(ctx.Delay) {
 		return zero, ErrImmature
 	}
-	root := p2mr.LeafHash(LeafVersion, w[2])
+	root := p2mr.LeafHash(LeafVersion, w[1])
 	if !bytes.Equal(p2mr.ScriptPubKey(root), coin.PkScript) {
 		return zero, ErrAnchor
 	}
@@ -92,8 +98,8 @@ func VerifyRefund(ctx Context, tx *wire.Tx, coin SpentOutput) error {
 	if err != nil {
 		return err
 	}
-	w := tx.Vin[0].Witness
-	if !shrincs.Verify(w[0], w[1], d) {
+	pq := BodyKey(tx.Vin[0].Witness[1])
+	if !shrincs.Verify(pq[:], tx.Vin[0].Witness[0], d) {
 		return ErrPaymentSig
 	}
 	return nil

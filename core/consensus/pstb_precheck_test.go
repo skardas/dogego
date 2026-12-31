@@ -36,15 +36,17 @@ func TestPSTBPrecheckIsolation(t *testing.T) {
 			t.Fatalf("funding root: %v", err)
 		}
 		spent[n].PkScript[2] ^= 1
-		tx.Vin[n].Witness[0][0] ^= 1
-		want := pstb.ErrWitness
+		// The key is in the body. Another key gives another funding root
+		// (sweep) or another refund destination (refund).
+		tx.Vin[n].Witness[1][40] ^= 1
+		want := pstb.ErrAnchor
 		if n == 0 {
 			want = pstb.ErrRefund
 		}
 		if _, _, err := witnessPrecheck(tx, spent, flags); !errors.Is(err, want) {
 			t.Fatalf("key mismatch: %v", err)
 		}
-		tx.Vin[n].Witness[0][0] ^= 1
+		tx.Vin[n].Witness[1][40] ^= 1
 		if n > 0 {
 			tx.Vin[n-1].Script[9] = 0x02
 			if _, _, err := witnessPrecheck(tx, spent, flags); !errors.Is(err, pstb.ErrScriptSig) {
