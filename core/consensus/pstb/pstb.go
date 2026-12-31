@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// Package pstb verifies PSTB v3: a delayed commitment to a migration key
-// and a set of legacy coins. The recipient and fee are picked at release.
-// Each legacy signature (SIGHASH_NONE) covers every input outpoint, also
-// the commitment outpoint, so it works only next to the owner's commitment.
+// Package pstb verifies PSTB v3, the handover form. The legacy keys sign
+// first (ALL|ANYONECANPAY) and hand every coin to the migration key: the
+// sweep has one output, and it pays the migration key's own address. The
+// commitment holds the hash of those exact signatures.
 package pstb
 
 import (
@@ -24,9 +24,9 @@ const (
 	PQKeySize   = 48
 	LeafVersion = 0xd6
 	Control     = LeafVersion | 1
-	LegacyHash  = 0x02 // NONE, without ANYONECANPAY
+	LegacyHash  = 0x81 // ALL | ANYONECANPAY
 	RecordTag   = "PSTB"
-	TagPlan     = "DogePQ/PSTB/v3/Plan"
+	TagRecord   = "DogePQ/PSTB/v3/Record"
 	TagPayment  = "DogePQ/PSTB/v3/Release"
 )
 const (
@@ -90,19 +90,15 @@ func PaymentQ(sig []byte) int64 {
 	return p2mr.CostSHRINCSStateless
 }
 
-// SweepCost bounds the legacy work. Each 0x02 preimage holds all n+1
-// inputs (one with its 25-byte script) and no outputs.
+// SweepCost bounds the legacy work. Each 0x81 preimage holds one input
+// with its 25-byte script and the one 43-byte output: 123 bytes, one chunk.
 func SweepCost(tx *wire.Tx, paymentSig []byte) (q, rest int64, err error) {
 	if len(tx.Vin) < 2 {
 		return 0, 0, ErrCost
 	}
 	n := int64(len(tx.Vin) - 1)
-	l := 4 + int64(compactLen(uint64(n+1))) + 41*(n+1) + 25 + int64(compactLen(0)) + 4 + 4
-	chunks := (l + 511) / 512
-	if chunks > (1<<62)/n {
-		return 0, 0, ErrCost
-	}
-	return PaymentQ(paymentSig), n * chunks, nil
+	const l = 4 + 1 + (36 + 1 + 25 + 4) + 1 + 43 + 4 + 4
+	return PaymentQ(paymentSig), n * ((l + 511) / 512), nil
 }
 
 // KeyList returns the sorted unique legacy key encodings and list(K).
@@ -236,27 +232,18 @@ func appendCoin(b []byte, s SpentOutput) []byte {
 	return appendVar(binary.LittleEndian.AppendUint64(b, uint64(s.Value)), s.PkScript)
 }
 
-// Plan is M, the only commitment hash. It names the chain, the migration
-// root and every ordered legacy coin with its key. The delay and R sit
-// next to M in the body. The funding value is free.
-func Plan(g, root [32]byte, t *wire.Tx, spent []SpentOutput, keys [][]byte) ([32]byte, error) {
-	var zero [32]byte
-	if len(spent) == 0 || len(t.Vin) != len(spent) || len(keys) != len(spent) {
-		return zero, ErrRecord
-	}
-	b := append([]byte{}, g[:]...)
-	b = append(b, root[:]...)
-	b = appendCompact(b, uint64(len(keys)))
-	for i, s := range spent {
-		if s.Height <= 0 || s.Height > int64(^uint32(0)) {
-			return zero, ErrBirth
-		}
-		in := t.Vin[i]
-		b = append(b, Outpoint(in.PrevHash, in.PrevIdx)...)
-		b = binary.LittleEndian.AppendUint32(b, uint32(s.Height))
-		b = appendVar(appendCoin(b, s), keys[i])
-	}
-	return p2mr.TaggedHash(TagPlan, b), nil
+// Template is T0: the sweep without its last input. It holds the legacy
+// outpoints, the public keys, the signatures and the one output.
+func Template(t *wire.Tx) *wire.Tx {
+	base := *t
+	base.Vin = t.Vin[:len(t.Vin)-1]
+	return &base
+}
+
+// Record is C, the only commitment hash: T(Record, G || X), where X is
+// the txid of T0. So the commitment holds the exact legacy signatures.
+func Record(g, x [32]byte) [32]byte {
+	return p2mr.TaggedHash(TagRecord, g[:], x[:])
 }
 
 func PaymentDigest(g [32]byte, t *wire.Tx, spent []SpentOutput, root [32]byte) [32]byte {
@@ -299,31 +286,20 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 		return zero, ErrImmature
 	}
 	for _, s := range spent[:n] {
-		if s.Height >= anchor.Height {
+		if s.Height <= 0 || s.Height >= anchor.Height {
 			return zero, ErrBirth
 		}
-	}
-	for _, o := range t.Vout {
-		if len(o.PkScript) > 0 && o.PkScript[0] == 0x6a {
-			return zero, ErrRecord
-		}
-	}
-	base := *t
-	base.Vin = base.Vin[:n]
-	keys, err := LegacyKeys(&base)
-	if err != nil {
-		return zero, err
 	}
 	r, err := MigrationRoot([48]byte(w[0]))
 	if err != nil {
 		return zero, err
 	}
-	m, err := Plan(ctx.Genesis, r, &base, spent[:n], keys)
-	if err != nil {
-		return zero, err
+	// Exactly one output, and it pays the migration key's own root.
+	if len(t.Vout) != 1 || t.Vout[0].Value <= 0 || !bytes.Equal(t.Vout[0].PkScript, p2mr.ScriptPubKey(r)) {
+		return zero, ErrRecord
 	}
-	// The body holds the network delay, M and R.
-	body := FundingBody(m, ctx.Delay, r)
+	// The body holds the network delay, C and R.
+	body := FundingBody(Record(ctx.Genesis, SignedID(Template(t))), ctx.Delay, r)
 	root := p2mr.LeafHash(LeafVersion, body)
 	if !bytes.Equal(body, w[2]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
 		return zero, ErrRecord

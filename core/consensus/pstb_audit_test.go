@@ -93,8 +93,8 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 	withPSTBHeight(t, 98, 110)
 	sig := make([]byte, 5777)
 	sig[0] = 255
-	tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, 699), Vout: []wire.TxOut{{PkScript: p2mr.ScriptPubKey([32]byte{1})}}}
-	spent := make([]PrevOut, 699)
+	tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, 39252), Vout: []wire.TxOut{{PkScript: p2mr.ScriptPubKey([32]byte{1})}}}
+	spent := make([]PrevOut, 39252)
 	for i := range spent {
 		spent[i].PkScript = pstbP2PKHSpk(1)
 		tx.Vin[i].PrevIdx = uint32(i)
@@ -103,9 +103,9 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 		}
 		tx.Vin[i].Sequence = ^uint32(0)
 	}
-	tx.Vin[698].Witness = [][]byte{make([]byte, 48), sig, pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}
-	tx.Vin[698].Sequence = 10
-	spent[698].PkScript = pstbTestScript(make([]byte, 48), [32]byte{}, 10)
+	tx.Vin[39251].Witness = [][]byte{make([]byte, 48), sig, pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}
+	tx.Vin[39251].Sequence = 10
+	spent[39251].PkScript = pstbTestScript(make([]byte, 48), [32]byte{}, 10)
 	target := &TemplateTarget{Net: witnessTestNet, Height: 98}
 	if c, err := templateVerificationCost(tx, spent, target); err != nil || c != 0 {
 		t.Fatalf("reservation: %d %v", c, err)
@@ -115,20 +115,22 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 		t.Fatalf("sweep before mandatory activation: %v", err)
 	}
 	target.Height++
-	// Each 0x02 preimage holds every input: 698 legacy inputs are too many.
+	// Each 0x81 preimage is one chunk: 750 + n. So 39,250 legacy inputs
+	// fit the 40,000 budget and one more does not. (The block size limit
+	// binds long before that.)
 	for _, tt := range []*TemplateTarget{target, nil} {
 		if _, err := templateVerificationCost(tx, spent, tt); !errors.Is(err, ErrVerificationBudget) {
-			t.Fatalf("698 legacy inputs: %v", err)
+			t.Fatalf("39251 legacy inputs: %v", err)
 		}
 	}
 	tx.Vin = tx.Vin[1:]
-	if c, err := templateVerificationCost(tx, spent[1:], target); err != nil || c != 39782 {
-		t.Fatalf("697 legacy inputs: %d %v", c, err)
+	if c, err := templateVerificationCost(tx, spent[1:], target); err != nil || c != 40000 {
+		t.Fatalf("39250 legacy inputs: %d %v", c, err)
 	}
 }
 
 // Use the v3 vector (checked by pstb/testdata/check_v3.py) to exercise
-// 0x02 legacy script execution, the reserved-leaf rules and the age check.
+// 0x81 legacy script execution, the reserved-leaf rules and the age check.
 func TestPSTBV3BranchValidation(t *testing.T) {
 	data, err := os.ReadFile("pstb/testdata/dip3.txt")
 	if err != nil {
@@ -146,7 +148,7 @@ func TestPSTBV3BranchValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], pstbTestBody(v["P"], [32]byte(v["M"]), 1440), {pstb.Control}}
+	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], pstbTestBody(v["P"], [32]byte(v["C"]), 1440), {pstb.Control}}
 	spent := []PrevOut{{Height: 3, Value: 5000000000, PkScript: v["PK0"]}, {Height: 4, Value: 5000000000, PkScript: v["PK1"]}, {Height: 100, Value: 100000000, PkScript: p2mr.ScriptPubKey([32]byte(v["ROOT"]))}}
 	view := mapView{}
 	coins := make([]pstb.SpentOutput, len(spent))

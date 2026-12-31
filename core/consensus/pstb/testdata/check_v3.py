@@ -85,32 +85,30 @@ def main():
     assert all(i[2] == 0xfffffffe for i in vin[:n]) and vin[n][2] == N
     p, s, body, control = vin[n][3]
     assert control == b"\xd7" and p == f["P"] and s == f["S"]
-    # Each legacy scriptSig: <DER||0x02> <pubkey>.
-    keys = []
+    # Each legacy scriptSig: <DER||0x81> <pubkey>.
     for i in vin[:n]:
         sc = i[1]
-        assert sc[sc[0]] == 0x02
-        keys.append(sc[sc[0]+2:])
-    births, values, scripts = [3, 4], [50 * B] * 2, [f["PK0"], f["PK1"]]
+        assert sc[sc[0]] == 0x81
+    values, scripts = [50 * B] * 2, [f["PK0"], f["PK1"]]
     root = leaf(0xd2, bytes.fromhex("0001040101") + tag("DogePQ/SegWitKey/v1", b"\x04" + v(p)))
-    rows = b"".join(vin[i][0] + pack("<I", births[i]) + pack("<q", values[i]) + v(scripts[i]) + v(keys[i])
-                    for i in range(n))
-    # One plan hash. The funding value and the delay are not inside it.
-    m = tag("DogePQ/PSTB/v3/Plan", f["G"] + root + cs(n) + rows)
-    assert m == f["M"], "M"
-    # No output carries M. Payments start at vout 0 and hold no data.
-    assert vout and all(not s.startswith(b"\x6a") for _, s in vout), "payments"
-    # The body holds the network delay, M itself and R, the policy B root
-    # of the witness key. It is always 72 bytes.
-    assert body == b"PSTB" + pack("<I", N) + m + root and len(body) == 72, "body"
-    # SIGHASH_NONE preimage: all outpoints, own script and sequence, other
-    # sequences zero, no outputs. It covers the commitment outpoint.
+    assert root == f["R"], "R"
+    # Exactly one output. It pays the migration key's own root.
+    assert len(vout) == 1 and vout[0][0] > 0 and vout[0][1] == b"\x52\x20" + root, "output"
+    # T0 is the sweep without its last input. X is its txid.
+    t0 = stripped(version, vin[:n], vout, lock)
+    assert t0 == f["T0"] and double(t0) == f["X"], "X"
+    # One record hash. It holds the exact legacy signatures through X.
+    c = tag("DogePQ/PSTB/v3/Record", f["G"] + f["X"])
+    assert c == f["C"], "C"
+    # The body holds the network delay, C and R. It is always 72 bytes.
+    assert body == b"PSTB" + pack("<I", N) + c + root and len(body) == 72, "body"
+    # ALL|ANYONECANPAY preimage: one input with its script, the one output.
     for i in range(n):
-        ins = b"".join(p + (v(scripts[i]) + pack("<I", q) if j == i else b"\x00" + pack("<I", 0))
-                       for j, (p, _, q, _) in enumerate(vin))
-        pre = pack("<I", version) + cs(n + 1) + ins + cs(0) + pack("<I", lock) + pack("<I", 2)
+        prev, _, seq, _ = vin[i]
+        pre = (pack("<I", version) + cs(1) + prev + v(scripts[i]) + pack("<I", seq) +
+               cs(1) + pack("<q", vout[0][0]) + v(vout[0][1]) + pack("<I", lock) + pack("<I", 0x81))
         assert double(pre) == f["H%d" % i], "legacy digest %d" % i
-        assert len(pre) == 4 + 1 + 41 * (n + 1) + 25 + 1 + 4 + 4, "budget bound"
+        assert len(pre) == 123, "budget bound"
     r = leaf(0xd6, body)
     assert r == f["ROOT"], "ROOT"
     y = double(stripped(version, vin, vout, lock))

@@ -22,15 +22,15 @@ var ErrRefund = errors.New("pstb-bad-refund")
 // RefundDelay is fixed by the network's sweep delay. No wallet override.
 func RefundDelay(delay int64) int64 { return 30 * delay }
 
-// FundingBody is "PSTB" || N || M || R, always 72 bytes. R is the policy B
+// FundingBody is "PSTB" || N || C || R, always 72 bytes. R is the policy B
 // root of the migration key. The same key signs the sweep and the refund.
-func FundingBody(m [32]byte, delay int64, r [32]byte) []byte {
+func FundingBody(c [32]byte, delay int64, r [32]byte) []byte {
 	b := binary.LittleEndian.AppendUint32([]byte(RecordTag), uint32(delay))
-	return append(append(b, m[:]...), r[:]...)
+	return append(append(b, c[:]...), r[:]...)
 }
 
-func FundingScript(m [32]byte, delay int64, r [32]byte) []byte {
-	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, FundingBody(m, delay, r)))
+func FundingScript(c [32]byte, delay int64, r [32]byte) []byte {
+	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, FundingBody(c, delay, r)))
 }
 
 // keyMatchesBody checks body[40:72] == PolicyB(witness key) for every d6

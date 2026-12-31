@@ -16,8 +16,10 @@ func TestPSTBCPFP(t *testing.T) {
 	n := pstbNode(f)
 	n.Start()
 	fx := newPSTBFixture(t, n)
-	// Leave one koinu for the parent. Only the change belongs to this node.
-	payments := map[string]any{fx.kP2MR.Address(): 109.00999999, fx.destAddr: 1.0}
+	// Leave one koinu for the parent. The one output pays the migration
+	// address, so the migration key also signs the fee-paying child.
+	payments := map[string]any{fx.migAddr: 110.00999999}
+	const paid = 110*coin + 999999
 	rec := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, payments)
 	toHeight(t, n, 130, fx.miner.Address)
 	pub := publishRecord(t, n, 2, fx.miner, rec["scriptPubKey"].(string))
@@ -27,14 +29,9 @@ func TestPSTBCPFP(t *testing.T) {
 	sweep := mustSweep(t, n, fx.sweepInputs, payments, fx.sweepWIFs, anchor, nil)
 	raw := sweep["hex"].(string)
 	parent := decodeTx(t, raw)
-	v := -1
-	for i, o := range parent.Vout {
-		if o.Value == coin {
-			v = i
-		}
-	}
-	if v < 0 {
-		t.Fatal("missing 1 DOGE payment")
+	const v = 0
+	if len(parent.Vout) != 1 || parent.Vout[0].Value != paid {
+		t.Fatal("missing the one output", parent.Vout)
 	}
 	sendExpectErr(t, n, raw, "min fee", "parent alone")
 	invalid := decodeTx(t, raw)
@@ -45,7 +42,7 @@ func TestPSTBCPFP(t *testing.T) {
 	for _, bad := range []struct {
 		index int
 		fee   int64
-	}{{1 - v, coin / 10}, {2, coin / 10}, {3, coin / 10}, {v, 0}, {v, -1}, {v, 1}, {v, coin}, {v, coin - 1}} {
+	}{{1, coin / 10}, {2, coin / 10}, {3, coin / 10}, {v, 0}, {v, -1}, {v, 1}, {v, paid}, {v, paid - 1}} {
 		if err := n.RPC.Call(nil, "createpstbcpfp", raw, bad.index, bad.fee); err == nil {
 			t.Fatalf("accepted invalid selection %+v", bad)
 		}
@@ -60,7 +57,7 @@ func TestPSTBCPFP(t *testing.T) {
 		t.Fatal("invalid package or unexpected broadcast")
 	}
 	child := decodeTx(t, res.Package[1])
-	if len(child.Vin) != 1 || child.Vin[0].PrevHash != parent.TxHash() || child.Vin[0].PrevIdx != uint32(v) || len(child.Vout) != 1 || child.Vout[0].Value != coin-coin/10 || !bytes.Equal(child.Vout[0].PkScript, parent.Vout[v].PkScript) {
+	if len(child.Vin) != 1 || child.Vin[0].PrevHash != parent.TxHash() || child.Vin[0].PrevIdx != uint32(v) || len(child.Vout) != 1 || child.Vout[0].Value != paid-coin/10 || !bytes.Equal(child.Vout[0].PkScript, parent.Vout[v].PkScript) {
 		t.Fatal("incorrect child")
 	}
 	// Only n receives submitpackage. The miner learns both transactions over P2P.

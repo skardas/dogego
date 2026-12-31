@@ -2,6 +2,7 @@
 package rpc
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"testing"
@@ -24,10 +25,10 @@ func TestPSTBRecoveryPlan(t *testing.T) {
 		n                   int
 		stateless, stateful int64
 	}{
-		{695, 39670, 39120},
-		{697, 39782, 39232},
-		{698, 40536, 39986},
-		{699, 40593, 40043},
+		{695, 1445, 895},
+		{39250, 40000, 39450},
+		{39251, 40001, 39451},
+		{39800, 40550, 40000},
 	} {
 		n := tc.n
 		tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, n), Vout: []wire.TxOut{{PkScript: make([]byte, 34)}}}
@@ -35,7 +36,7 @@ func TestPSTBRecoveryPlan(t *testing.T) {
 		if len(tx.Vin) != n || (err != nil) != (tc.stateless > p2mr.MaxTxCost) {
 			t.Fatalf("%d inputs: wrong recovery decision or mutated template: %v", n, err)
 		}
-		if err == nil && (plan["sighash"] != 0x02 || plan["stateless_cost"] != tc.stateless) {
+		if err == nil && (plan["sighash"] != 0x81 || plan["stateless_cost"] != tc.stateless) {
 			t.Fatalf("%d inputs: invalid plan %v", n, plan)
 		}
 		tx.Vin = append(tx.Vin, wire.TxIn{})
@@ -101,7 +102,6 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 		return b
 	}
 	inputs := encode([]pstbInputRef{{Txid: txidToRPC(legacy)}})
-	outputs := map[string]any{chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey([32]byte{9})): 1}
 	pubs := []string{hex.EncodeToString(pub)}
 	req := map[string]any{"funding_koinu": 1000000, "pubkeys": pubs, "pq_key": hex.EncodeToString(pk)}
 	addr := encode(chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(root)))
@@ -126,29 +126,69 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	pkHex := hex.EncodeToString(pk)
 	var amount int64 = 10000000
 	req["funding_koinu"] = amount
-	// The record needs the public keys only. A legacy signature is refused.
-	req["ecdsa_signatures"] = []string{"00"}
-	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
-		t.Fatal("record accepted legacy signatures")
+	// Round 1: the legacy digest for T0. T0 has the legacy input and one
+	// output, which pays every legacy koinu to the migration address.
+	plan := record()
+	digest := decode(plan["ecdsa_digests"].([]string)[0])
+	unsigned, err := wire.DeserializeTx(decode(plan["unsigned_tx"]))
+	if err != nil || unsigned.LockTime != 109 || len(unsigned.Vin) != 1 || unsigned.Vin[0].Sequence != 0xfffffffe || plan["sighash"] != pstb.LegacyHash ||
+		len(unsigned.Vout) != 1 || unsigned.Vout[0].Value != 100000000 || !bytes.Equal(unsigned.Vout[0].PkScript, p2mr.ScriptPubKey(root)) || plan["complete"] != false {
+		t.Fatalf("bad template: %v %v", err, plan)
 	}
-	delete(req, "ecdsa_signatures")
+	checkDigest := func(wantMatch bool) {
+		t.Helper()
+		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x81, unsigned, 0)
+		if e != nil || (got == [32]byte(digest)) != wantMatch {
+			t.Fatalf("legacy signing digest, want match=%t: %v", wantMatch, e)
+		}
+	}
+	checkDigest(true)
+	unsigned.LockTime--
+	checkDigest(false)
+	unsigned.LockTime++
+	unsigned.Vin[0].Sequence = wire.SequenceFinal
+	checkDigest(false)
+	unsigned.Vin[0].Sequence = 0xfffffffe
+	// The signature covers the output value and script.
+	unsigned.Vout[0].Value--
+	checkDigest(false)
+	unsigned.Vout[0].Value++
+	unsigned.Vout[0].PkScript[5] ^= 1
+	checkDigest(false)
+	unsigned.Vout[0].PkScript[5] ^= 1
+	// It does not cover other inputs: the commitment input comes later.
+	unsigned.Vin = append(unsigned.Vin, wire.TxIn{PrevHash: fund, PrevIdx: 1, Sequence: 10})
+	checkDigest(true)
+	// Another output value gives another digest.
+	req["output_koinu"] = 100000000 - 5
+	if other := record(); other["ecdsa_digests"].([]string)[0] == plan["ecdsa_digests"].([]string)[0] || other["output_koinu"] != int64(100000000-5) {
+		t.Fatal("output_koinu ignored")
+	}
+	req["output_koinu"] = 100000000 + amount + 1
+	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
+		t.Fatal("output above the legacy inputs plus planned funding")
+	}
+	delete(req, "output_koinu")
+	// Round 2: the record exists only with valid signatures.
+	bad := ecdsa.Sign(key, make([]byte, 32)).Serialize()
+	req["ecdsa_signatures"] = []string{hex.EncodeToString(bad)}
+	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
+		t.Fatal("record accepted a signature over another digest")
+	}
+	req["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
 	rec := record()
-	// The record is M alone. The planned funding value is not inside it.
-	saved := req["funding_koinu"]
+	if rec["complete"] != true || rec["output_koinu"] != int64(100000000) || rec["available_koinu"] != 100000000+amount || len(rec["template_txid"].(string)) != 64 {
+		t.Fatal(rec)
+	}
+	// The planned funding value is not inside the record.
 	req["funding_koinu"] = amount + 1
 	if other := record(); other["record"] != rec["record"] || other["scriptPubKey"] != rec["scriptPubKey"] {
 		t.Fatal("funding value changed the record")
 	}
-	req["funding_koinu"] = saved
+	req["funding_koinu"] = amount
 	rec = record()
-	if _, ok := rec["message"]; ok {
-		t.Fatal("message field should be gone")
-	}
-	if rec["available_koinu"] != 100000000+amount {
-		t.Fatal(rec)
-	}
-	// v3 picks no payment in the record. Planned outputs are refused.
-	req["planned_outputs"] = outputs
+	// The output always pays the migration address. Other outputs are refused.
+	req["planned_outputs"] = map[string]any{chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey([32]byte{9})): 1}
 	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
 		t.Fatal("record accepted planned outputs")
 	}
@@ -169,46 +209,20 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	if _, c, m := execGetPSTBAnchor("regtest", paths, []json.RawMessage{ref}); c != 0 {
 		t.Fatal(m)
 	}
-	release := map[string]any{"pubkeys": pubs}
+	// The sweep has nothing to pick: T0 plus the commitment input.
+	release := map[string]any{"pubkeys": pubs, "prepare": true}
 	sweep := func() (any, int, string) {
-		return execCreatePSTBSweep("regtest", paths, nil, []json.RawMessage{inputs, encode(outputs), encode(release), ref})
+		return execCreatePSTBSweep("regtest", paths, nil, []json.RawMessage{inputs, encode(release), ref})
 	}
-	// Round 1: the legacy digest. It covers the commitment outpoint.
-	planAny, c, m := sweep()
-	if c != 0 {
-		t.Fatal(m)
-	}
-	plan := planAny.(map[string]any)
-	digest := decode(plan["ecdsa_digests"].([]string)[0])
-	unsigned, err := wire.DeserializeTx(decode(plan["unsigned_tx"]))
-	if err != nil || unsigned.LockTime != 109 || unsigned.Vin[0].Sequence != 0xfffffffe || len(unsigned.Vin) != 2 || plan["sighash"] != pstb.LegacyHash {
-		t.Fatalf("missing legacy height lock: %v %v", err, plan)
-	}
-	checkDigest := func(wantMatch bool) {
-		t.Helper()
-		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x02, unsigned, 0)
-		if e != nil || (got == [32]byte(digest)) != wantMatch {
-			t.Fatalf("legacy signing digest, want match=%t: %v", wantMatch, e)
-		}
-	}
-	checkDigest(true)
-	unsigned.LockTime--
-	checkDigest(false)
-	unsigned.LockTime++
-	unsigned.Vin[0].Sequence = wire.SequenceFinal
-	checkDigest(false)
-	unsigned.Vin[0].Sequence = 0xfffffffe
-	unsigned.Vin[1].PrevIdx++
-	checkDigest(false)
-	unsigned.Vin[1].PrevIdx--
-	unsigned.Vout[0].Value--
-	checkDigest(true)
-	release["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
-	release["prepare"] = true
 	if _, c, _ := sweep(); c == 0 {
 		t.Fatal("immature")
 	}
 	u.SetTipHeightForTest(120)
+	release["ecdsa_signatures"] = req["ecdsa_signatures"]
+	if _, c, _ := sweep(); c == 0 {
+		t.Fatal("sweep accepted legacy signatures: they belong to the record")
+	}
+	delete(release, "ecdsa_signatures")
 	result, c, m := sweep()
 	if c != 0 {
 		t.Fatal(m)
@@ -223,40 +237,18 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	if c != 0 {
 		t.Fatal(m)
 	}
-	if final.(map[string]any)["fee_koinu"] != funded {
-		t.Fatal("fee", final)
+	// The fee is exactly the commitment value: the output took every
+	// legacy koinu.
+	swept, err := wire.DeserializeTx(decode(final.(map[string]any)["hex"]))
+	if err != nil || final.(map[string]any)["fee_koinu"] != funded || len(swept.Vout) != 1 || swept.Vout[0].Value != 100000000 ||
+		!bytes.Equal(swept.Vout[0].PkScript, p2mr.ScriptPubKey(root)) || len(swept.Vin) != 2 {
+		t.Fatal("sweep shape or fee", err, final)
 	}
-	// The same record pays a new amount after a new release signature.
-	// The old signature does not cover the new payment.
-	paid := outputs
-	for k := range outputs {
-		outputs = map[string]any{k: 0.5}
-	}
-	if _, c, _ := sweep(); c == 0 {
-		t.Fatal("old release signature accepted for a new payment")
-	}
-	delete(release, "shrincs_signature")
-	release["prepare"] = true
-	second, c, m := sweep()
-	if c != 0 || second.(map[string]any)["payment_digest"] == result.(map[string]any)["payment_digest"] {
-		t.Fatal("new payment needs a new digest", m)
-	}
-	sig2, err := signer.Sign([32]byte(decode(second.(map[string]any)["payment_digest"])))
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(release, "prepare")
-	release["shrincs_signature"] = hex.EncodeToString(sig2)
-	if res2, c, m := sweep(); c != 0 || res2.(map[string]any)["fee_koinu"] != funded+50000000 {
-		t.Fatal("second sweep", m, res2)
-	}
-	outputs = paid
-	release["shrincs_signature"] = hex.EncodeToString(sig)
 	recovery := rec["recovery"].(map[string]any)
 	actualSize := final.(map[string]any)["vsize"].(int)
 	floor := consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), actualSize)
-	// The record sizes each legacy signature at its largest (72 bytes).
-	if est := recovery["stateless_vsize"].(int); est < actualSize || est > actualSize+2 || recovery["stateless_standard_weight"] != true ||
+	// The signed T0 is final, so the size is exact.
+	if est := recovery["stateless_vsize"].(int); est != actualSize || recovery["stateless_standard_weight"] != true ||
 		recovery["stateless_template_fee_koinu"].(int64) < floor {
 		t.Fatalf("incorrect recovery estimate for %d vB: %v", actualSize, recovery)
 	}

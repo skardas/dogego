@@ -485,7 +485,7 @@ func TestP2MRDeploymentsAndCookbook(t *testing.T) {
 	heights["pstb"] = 140
 	heights["pstbcommit"] = 125
 	examples["createpstbrecord"] = 3
-	examples["createpstbsweep"] = 4
+	examples["createpstbsweep"] = 3
 	examples["getpstbanchor"] = 1
 	examples["createpstbrefund"] = 2
 
