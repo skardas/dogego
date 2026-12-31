@@ -144,7 +144,9 @@ func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []strin
 	if refund != "" {
 		req["refund_address"] = refund
 	}
-	req["planned_outputs"] = outputs
+	// PSTB v3: the record approves no payment. The outputs are used
+	// again only at release, by createpstbsweep.
+	_ = outputs
 	if external != nil {
 		req["pq_key"] = hex.EncodeToString(external.Signers[0].PublicKey())
 	}
@@ -354,7 +356,7 @@ func TestPSTBPreparedSweepAtCutover(t *testing.T) {
 	fx.initAddresses(t, n)
 	outputs := map[string]any{fx.destAddr: 109.9}
 	req, _ := signerInputs(t, fx.sweepWIFs)
-	req["funding_koinu"], req["planned_outputs"] = pstbFunding, outputs
+	req["funding_koinu"] = pstbFunding
 	if err := n.RPC.Call(nil, "createpstbrecord", fx.sweepInputs, req, fx.migAddr); err == nil {
 		t.Fatal("wallet prepared before H_C was confirmed")
 	}
@@ -533,8 +535,10 @@ func TestPSTBEndToEnd(t *testing.T) {
 	if anchor["csv_height"] != float64(141) || anchor["funding_koinu"] != float64(pstbFunding) {
 		t.Fatal(anchor)
 	}
-	if _, err := createSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.8}, fx.sweepWIFs, anchor["anchor"], nil); err == nil {
-		t.Fatal("changed fee accepted")
+	// v3: the same record can pay a higher fee. Only one sweep can confirm.
+	if alt, err := createSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.8}, fx.sweepWIFs, anchor["anchor"], nil); err != nil ||
+		alt["fee_koinu"] != float64(110*coin+pstbFunding-1098*coin/10) {
+		t.Fatalf("changed fee in v3: %v %v", err, alt)
 	}
 	sweep := mustSweep(t, n, fx.sweepInputs, payments, fx.sweepWIFs, anchor["anchor"], nil)
 	raw := sweep["hex"].(string)
@@ -578,9 +582,14 @@ func TestPSTBOlderRecordPreference(t *testing.T) {
 	n := pstbNode(f)
 	n.Start()
 	fx := newPSTBFixture(t, n)
-	rec1 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 108.0})
-	rec2 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 109.0})
-	rec3 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 100.0})
+	// v3 records name no payment. The same coins, key and funding give the
+	// same record, so use a fresh migration key for each plan.
+	rec1 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, nil)
+	rec2 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, newP2MRAddr(t, n, "B", true), nil)
+	rec3 := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, newP2MRAddr(t, n, "B", true), nil)
+	if rec1["record"] == rec2["record"] || rec2["record"] == rec3["record"] {
+		t.Fatal("expected three different records")
+	}
 	toHeight(t, n, 130, fx.miner.Address)
 	pub1 := publishRecord(t, n, 2, fx.miner, rec1["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{pub1}, BlockOptions{}) // 131
@@ -812,27 +821,29 @@ func fundOutputsP2MR(t *testing.T, a *Node, fx *pstbFixture, recHex string) stri
 	return id
 }
 
-// TestPSTBBudget checks the 512-byte digest chunk transition at 696 inputs.
+// TestPSTBBudget checks the v3 budget boundary: 1466 legacy inputs fit a
+// stateless release, 1467 do not.
 func TestPSTBBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large sweeps")
 	}
+	const fit = 1466
 	f := New(t)
 	// Allow large transactions so relay weight policy does not mask the budget check.
 	n := pstbNode(f, "-acceptnonstdtxn=true")
-	n.Opts.Conf = map[string]any{"limitancestorsize": 150, "limitdescendantsize": 150}
+	n.Opts.Conf = map[string]any{"limitancestorsize": 400, "limitdescendantsize": 400}
 	n.Start()
 	miner := DeterministicKey(1)
 	key := DeterministicKey(40)
 	generatePSTBFunding(n, miner.Address)
 	var outs []Output
-	for i := 0; i < 696; i++ {
+	for i := 0; i < fit+1; i++ {
 		outs = append(outs, Output{Value: coin, PkScript: key.PkScript()})
 	}
 	fund := fundOutputs(t, n, 1, miner, outs)
 	mineOK(t, n, []*wire.Tx{fund}, BlockOptions{})
 	fid := TxIDHex(fund)
-	inputs := make([]map[string]any, 696)
+	inputs := make([]map[string]any, fit+1)
 	for i := range inputs {
 		inputs[i] = outRef(fid, uint32(i))
 	}
@@ -843,14 +854,12 @@ func TestPSTBBudget(t *testing.T) {
 	req, _ := signerInputs(t, []string{key.WIF})
 	activateMigration(t, n, miner, dest)
 	req["funding_koinu"] = pstbFunding
-	// Pay 1.11 DOGE for 695 inputs plus the anchor. 0.11 DOGE covers
-	// relay but falls below the default template floor for this size.
-	outputs := map[string]any{dest: 693.9}
-	req["planned_outputs"] = outputs
 	if err := n.RPC.Call(nil, "createpstbrecord", inputs, req, mig); err == nil || !strings.Contains(err.Error(), "verification-budget") {
-		t.Fatalf("696-input preflight: %v", err)
+		t.Fatalf("%d-input preflight: %v", fit+1, err)
 	}
-	rec := createRecord(t, n, inputs[:695], []string{key.WIF}, mig, outputs)
+	// The payment is picked at release. Leave 6 DOGE for the large fee.
+	outputs := map[string]any{dest: float64(fit - 6)}
+	rec := createRecord(t, n, inputs[:fit], []string{key.WIF}, mig, nil)
 	toHeight(t, n, 130, miner.Address)
 	pub := publishRecord(t, n, 2, miner, rec["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{pub}, BlockOptions{})
@@ -858,43 +867,42 @@ func TestPSTBBudget(t *testing.T) {
 	n.Generate(2, dest)
 	anchor := getAnchor(t, n, TxIDHex(pub), rec)["anchor"]
 
-	exact := mustSweep(t, n, inputs[:695], outputs, []string{key.WIF}, anchor, map[string]any{"stateless": true})
-	if exact["cost"].(float64) != 39670 {
-		t.Fatal("incorrect boundary cost")
+	exact := mustSweep(t, n, inputs[:fit], outputs, []string{key.WIF}, anchor, map[string]any{"stateless": true})
+	if exact["cost"].(float64) != 38866 {
+		t.Fatal("incorrect boundary cost", exact["cost"])
 	}
 	// The node must price an over-budget transaction before checking signatures.
 	over := decodeTx(t, exact["hex"].(string))
 	extra := over.Vin[1]
-	extra.PrevIdx = 695
+	extra.PrevIdx = fit
 	last := len(over.Vin) - 1
 	over.Vin = append(over.Vin[:last], extra, over.Vin[last])
 	q, r, err := pstb.SweepCost(over, []byte{255})
-	if err != nil || q+r != 40422 {
-		t.Fatalf("696-input cost %d: %v", q+r, err)
+	if err != nil || q+r != 40359 {
+		t.Fatalf("%d-input cost %d: %v", fit+1, q+r, err)
 	}
-	sendExpectErr(t, n, TxHex(over), "verification-budget", "696 inputs stateless")
+	sendExpectErr(t, n, TxHex(over), "verification-budget", "1467 inputs stateless")
 	ok, reason, err := MineTxs(n, []*wire.Tx{over}, BlockOptions{})
 	if err != nil || ok || !strings.Contains(reason, "bad-verification-budget") {
-		t.Fatalf("696 input block: %v %s %v", ok, reason, err)
+		t.Fatalf("1467 input block: %v %s %v", ok, reason, err)
 	}
 	signed := decodeTx(t, exact["hex"].(string))
 	size := consensus.TxPolicySize(signed)
 	recovery := rec["recovery"].(map[string]any)
-	if recovery["stateless_vsize"] != float64(size) || recovery["stateless_standard_weight"] != false ||
-		recovery["stateless_below_template_fee"] != false {
+	if recovery["stateless_vsize"] != float64(size) || recovery["stateless_standard_weight"] != false {
 		t.Fatalf("incorrect large sweep preflight for %d vB: %v", size, recovery)
 	}
-	fee := int64(695*coin+pstbFunding) - signed.Vout[0].Value
+	fee := int64(fit*coin+pstbFunding) - signed.Vout[fit].Value
 	if floor := consensus.FeeForSize(consensus.DefaultBlockMinTxFeePerKB, size); fee < floor {
-		t.Fatalf("695-input fee %d below template floor %d for %d vB", fee, floor, size)
+		t.Fatalf("%d-input fee %d below template floor %d for %d vB", fit, fee, floor, size)
 	}
-	t.Logf("695 legacy inputs, %d vB, %d koinu fee", size, fee)
+	t.Logf("%d legacy inputs, %d vB, %d koinu fee", fit, size, fee)
 	if _, err := n.SendRawTransaction(TxHex(signed)); err != nil {
-		t.Fatalf("695 inputs stateless: %v", err)
+		t.Fatalf("%d inputs stateless: %v", fit, err)
 	}
 	n.Generate(1, dest)
 	if !inBlock(t, n, n.BlockCount(), TxIDHex(signed)) {
-		t.Fatal("695-input sweep not mined")
+		t.Fatal("large sweep not mined")
 	}
 }
 

@@ -15,7 +15,8 @@ import (
 )
 
 func TestPSTBRefundVector(t *testing.T) {
-	// Same synthetic plan and outpoint as dips/tests/test_pstb.py.
+	// Same synthetic plan and outpoint as dips/tests/test_pstb.py, with the v3
+	// tag. testdata/check_v3.py style: rebuilt with the Python standard library.
 	dec := func(s string) []byte {
 		b, err := hex.DecodeString(s)
 		if err != nil {
@@ -37,7 +38,7 @@ func TestPSTBRefundVector(t *testing.T) {
 	ctx := pstb.Context{Genesis: [32]byte{1}, Height: 43300, CommitHeight: 50, ActivationHeight: 50, Delay: 1440}
 	coin := pstb.SpentOutput{Value: 100000000, Height: 100, PkScript: pstb.FundingScript(c, 1440, &f)}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
-	if err != nil || hex.EncodeToString(d[:]) != "3e80ccdf885e2f9b74a80ce3a0da512209fe88b187dc12d3c6b372a89ab4e561" {
+	if err != nil || hex.EncodeToString(d[:]) != "20f313a4e338b0d660b96a11abdf89ebcdef8796c1b8a2d250785e7bfc2123c1" {
 		t.Fatalf("digest %x: %v", d, err)
 	}
 }

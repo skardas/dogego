@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package pstb verifies delayed commitments to signed payment templates and CSV-locked P2MR outputs.
+// Package pstb verifies PSTB v3: delayed commitments to signed legacy approvals
+// whose recipient and fee the migration key picks at release.
 package pstb
 
 import (
@@ -21,11 +22,11 @@ const (
 	PQKeySize        = 48
 	LeafVersion      = 0xd6
 	Control          = LeafVersion | 1
-	LegacyHash       = 0x81 // ALL | ANYONECANPAY
+	LegacyHash       = 0x83 // SINGLE | ANYONECANPAY
 	RecordTag        = "PSTB"
-	TagAuthorization = "DogePQ/PSTB/v2/Authorization"
-	TagRecord        = "DogePQ/PSTB/v2/Record"
-	TagPayment       = "DogePQ/PSTB/v2/Release"
+	TagAuthorization = "DogePQ/PSTB/v3/Authorization"
+	TagRecord        = "DogePQ/PSTB/v3/Record"
+	TagPayment       = "DogePQ/PSTB/v3/Release"
 )
 const (
 	DelayMainnet int64 = 1440
@@ -88,27 +89,19 @@ func PaymentQ(sig []byte) int64 {
 	return p2mr.CostSHRINCSStateless
 }
 
-// SweepCost bounds the legacy work using the full input count, including funding.
+// SweepCost bounds the legacy work. Each 0x83 preimage holds one input,
+// up to n-1 blanked outputs of 9 bytes and one 43-byte authorization output.
 func SweepCost(tx *wire.Tx, paymentSig []byte) (q, rest int64, err error) {
-	n := int64(len(tx.Vin))
-	o := int64(compactLen(uint64(len(tx.Vout))))
-	for _, out := range tx.Vout {
-		o += 8 + int64(compactLen(uint64(len(out.PkScript)))) + int64(len(out.PkScript))
+	if len(tx.Vin) < 2 {
+		return 0, 0, ErrCost
 	}
-	l := 8 + int64(compactLen(uint64(n))) + 41*n + o + 25 + 4
+	n := int64(len(tx.Vin) - 1)
+	l := 4 + 1 + 41 + 25 + int64(compactLen(uint64(n))) + 9*(n-1) + 43 + 4 + 4
 	chunks := (l + 511) / 512
-
-	if n > 0 && chunks > (1<<62)/n {
+	if chunks > (1<<62)/n {
 		return 0, 0, ErrCost
 	}
-	if n < 2 {
-		return 0, 0, ErrCost
-	}
-	rest = (n - 1) * chunks
-	if rest < 0 {
-		return 0, 0, ErrCost
-	}
-	return PaymentQ(paymentSig), rest, nil
+	return PaymentQ(paymentSig), n * chunks, nil
 }
 
 // KeyList returns the sorted unique legacy key encodings and list(K).
@@ -140,7 +133,7 @@ func MigrationRoot(pq [PQKeySize]byte) ([32]byte, error) {
 	return root, err
 }
 
-// AuthorizationScript is the final, zero-value output signed by every input.
+// AuthorizationScript is the zero-value output at index i that legacy input i signs.
 func AuthorizationScript(m [32]byte) []byte { return append([]byte{0x6a, 32}, m[:]...) }
 
 // SignedID includes every scriptSig and excludes the later witness. Compute
@@ -207,7 +200,7 @@ func RecordScript(c [32]byte, delay int64) []byte {
 	return FundingScript(c, delay, nil)
 }
 
-// IsLeaf recognizes d6 even with an annex. The v2 frame itself forbids annexes.
+// IsLeaf recognizes d6 even with an annex. The sweep frame itself forbids annexes.
 func IsLeaf(stack [][]byte) bool {
 	n := len(stack)
 	if n >= 3 && len(stack[n-1]) > 0 && stack[n-1][0] == 0x50 {
@@ -296,7 +289,7 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 		return zero, err
 	}
 	n := len(t.Vin) - 1
-	if len(spent) != n+1 || len(t.Vout) < 2 {
+	if len(spent) != n+1 || len(t.Vout) < n+1 {
 		return zero, ErrRecord
 	}
 	anchor := spent[n]
@@ -307,10 +300,9 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	}
 	// Equivalent to a fixed block-based CSV condition. Independently enforce
 	// the age on the candidate branch even in simulations without versionbits.
-	// Original v2 locktime-zero plans only qualify with post-cutover funding.
+	// v3 has only the protected form: locktime is exactly H_S - 1.
 	if ctx.ActivationHeight < ctx.CommitHeight || ctx.ActivationHeight > wire.LocktimeThreshold ||
-		(t.LockTime == 0 && anchor.Height < ctx.ActivationHeight) ||
-		(t.LockTime != 0 && int64(t.LockTime) != ctx.ActivationHeight-1) {
+		int64(t.LockTime) != ctx.ActivationHeight-1 {
 		return zero, ErrAnchor
 	}
 	if ctx.Height < ctx.ActivationHeight || ctx.Height < anchor.Height || ctx.Height-anchor.Height < ctx.Delay {
@@ -321,13 +313,15 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 			return zero, ErrBirth
 		}
 	}
-	for _, o := range t.Vout[:len(t.Vout)-1] {
+	for _, o := range t.Vout[n:] {
 		if len(o.PkScript) > 0 && o.PkScript[0] == 0x6a {
 			return zero, ErrRecord
 		}
 	}
+	// T0: the legacy inputs and the n authorization outputs only.
 	base := *t
 	base.Vin = base.Vin[:n]
+	base.Vout = base.Vout[:n]
 	keys, err := LegacyKeys(&base)
 	if err != nil {
 		return zero, err
@@ -342,9 +336,11 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	}
 	f := refundRoot(w[2])
 	m = BindRefund(m, f)
-	last := t.Vout[len(t.Vout)-1]
-	if last.Value != 0 || !bytes.Equal(last.PkScript, AuthorizationScript(m)) {
-		return zero, ErrRecord
+	auth := AuthorizationScript(m)
+	for _, o := range t.Vout[:n] {
+		if o.Value != 0 || !bytes.Equal(o.PkScript, auth) {
+			return zero, ErrRecord
+		}
 	}
 	body := FundingBody(Record(m, SignedID(&base)), ctx.Delay, f)
 	root := p2mr.LeafHash(LeafVersion, body)

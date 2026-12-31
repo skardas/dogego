@@ -14,8 +14,8 @@ import (
 
 const (
 	refundBodySize = 72
-	tagRefundPlan  = "DogePQ/PSTB/v2/RefundPlan"
-	tagRefund      = "DogePQ/PSTB/v2/Refund"
+	tagRefundPlan  = "DogePQ/PSTB/v3/RefundPlan"
+	tagRefund      = "DogePQ/PSTB/v3/Refund"
 )
 
 var ErrRefund = errors.New("pstb-bad-refund")
@@ -24,7 +24,7 @@ var ErrRefund = errors.New("pstb-bad-refund")
 func RefundDelay(delay int64) int64 { return 30 * delay }
 
 // BindRefund commits the legacy signers to the independent refund key.
-// A nil root preserves every byte of a non-refundable v2 plan.
+// A nil root preserves every byte of a non-refundable plan.
 func BindRefund(m [32]byte, f *[32]byte) [32]byte {
 	if f == nil {
 		return m

@@ -190,3 +190,35 @@ func TestPSTBFundingMaturity(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Relay allows the v3 authorization outputs of a sweep, and nothing more.
+func TestPSTBAuthOutputsStandard(t *testing.T) {
+	sig := make([]byte, 5777)
+	sig[0] = 255
+	auth := wire.TxOut{PkScript: pstb.AuthorizationScript([32]byte{4})}
+	pay := wire.TxOut{Value: 100 * 1e8, PkScript: append(append([]byte{0xa9, 20}, make([]byte, 20)...), 0x87)}
+	tx := &wire.Tx{Version: 2, LockTime: 129, Vout: []wire.TxOut{auth, auth, pay}}
+	for i := 0; i < 2; i++ {
+		tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: uint32(i), Script: pstbFramedScript(), Sequence: 0xfffffffe})
+	}
+	tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: 9, Sequence: 10, Witness: [][]byte{make([]byte, 48), sig, pstb.Body([32]byte{}, 10), {pstb.Control}}})
+	pol := DefaultStandardPolicy()
+	if err := IsStandardTx(tx, pol, DefaultMinRelayTxFeePerKB); err != nil {
+		t.Fatalf("v3 sweep: %v", err)
+	}
+	for name, outs := range map[string][]wire.TxOut{
+		"extra data output":    {auth, auth, pay, {PkScript: []byte{0x6a, 1, 1}}},
+		"different auth":       {auth, {PkScript: pstb.AuthorizationScript([32]byte{5})}, pay},
+		"too few auth outputs": {auth, pay, auth},
+	} {
+		bad := *tx
+		bad.Vout = outs
+		if err := IsStandardTx(&bad, pol, DefaultMinRelayTxFeePerKB); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	plain := &wire.Tx{Version: 2, Vin: []wire.TxIn{{Script: []byte{0x51}}}, Vout: []wire.TxOut{auth, auth}}
+	if err := IsStandardTx(plain, pol, DefaultMinRelayTxFeePerKB); err == nil {
+		t.Fatal("two data outputs accepted outside a sweep")
+	}
+}

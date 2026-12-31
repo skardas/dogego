@@ -90,7 +90,7 @@ func (s Schedule) Add(g *Group) error {
 	return nil
 }
 
-const scheduleFile = "pstb_v2_sweeps.json"
+const scheduleFile = "pstb_v3_sweeps.json"
 
 // ScheduleFile is owned by the scheduler under its mutex.
 type ScheduleFile struct {

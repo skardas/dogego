@@ -20,7 +20,7 @@ import (
 )
 
 // FileName is the record file inside the chain data directory.
-const FileName = "pstb_v2_records.json"
+const FileName = "pstb_v3_records.json"
 
 // Record is one prepared PSTB commitment.
 type Record struct {

@@ -59,8 +59,10 @@ func recoveryPlan(tx *wire.Tx, req recordSigner) (map[string]any, error) {
 }
 
 // These are policy estimates only. A package or a miner may use other floors.
-func addRecoverySize(plan map[string]any, signed *wire.Tx, body []byte, fee int64) error {
+// The payment is picked at release, so the estimate uses one P2MR output.
+func addRecoverySize(plan map[string]any, signed *wire.Tx, body []byte) error {
 	final := *signed
+	final.Vout = append(append([]wire.TxOut{}, signed.Vout...), wire.TxOut{PkScript: p2mr.ScriptPubKey([32]byte{})})
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
 	final.Vin = append(append([]wire.TxIn{}, signed.Vin...), wire.TxIn{
@@ -76,13 +78,12 @@ func addRecoverySize(plan map[string]any, signed *wire.Tx, body []byte, fee int6
 	plan["stateless_vsize"] = vsize
 	plan["stateless_standard_weight"] = weight < consensus.MaxStandardTxWeight
 	plan["stateless_template_fee_koinu"] = floor
-	plan["stateless_below_template_fee"] = fee < floor
 	return nil
 }
 
 func buildPSTBTx(name string, paths *DataPaths, coins []pstbLegacyCoin, outs map[string]json.RawMessage, lock uint32, replace *bool) (*wire.Tx, int, string) {
 	if lock != 0 || replace != nil {
-		return nil, -8, "PSTB v2 fixes locktime and input sequences"
+		return nil, -8, "PSTB fixes locktime and input sequences"
 	}
 	ins := make([]json.RawMessage, len(coins))
 	for i, c := range coins {

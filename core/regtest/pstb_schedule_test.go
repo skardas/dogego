@@ -109,7 +109,7 @@ func TestPSTBScheduledSweepRival(t *testing.T) {
 	if getTxOut(t, n, TxIDHex(fx.fund), 0, false) != nil {
 		t.Fatal("A still available")
 	}
-	if out := getTxOut(t, n, id, 0, false); out == nil || out.Value != 59.9 {
+	if out := getTxOut(t, n, id, len(a), false); out == nil || out.Value != 59.9 {
 		t.Fatalf("owner output %v", out)
 	}
 	_, err := createSweep(t, peer, a, map[string]any{rivalDest: 59.8}, keys, p2["anchor"], nil)
@@ -196,7 +196,7 @@ func TestPSTBScheduledStaleAnchor(t *testing.T) {
 	sw := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 109.9}, fx.sweepWIFs, p["anchor"], nil)
 	raw := sw["hex"].(string)
 	bad := decodeTx(t, raw)
-	bad.Vout[0].Value--
+	bad.Vout[len(bad.Vout)-1].Value--
 	if err := n.RPC.Call(nil, "schedulepstbsweeps", []string{TxHex(bad)}); err == nil {
 		t.Fatal("invalid sweep scheduled")
 	}

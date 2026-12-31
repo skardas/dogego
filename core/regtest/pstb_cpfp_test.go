@@ -27,9 +27,15 @@ func TestPSTBCPFP(t *testing.T) {
 	sweep := mustSweep(t, n, fx.sweepInputs, payments, fx.sweepWIFs, anchor, nil)
 	raw := sweep["hex"].(string)
 	parent := decodeTx(t, raw)
-	v := 0
-	if parent.Vout[0].Value != coin {
-		v = 1
+	// v3 puts one authorization output per legacy input first.
+	v := -1
+	for i, o := range parent.Vout {
+		if o.Value == coin {
+			v = i
+		}
+	}
+	if v < 0 {
+		t.Fatal("missing 1 DOGE payment")
 	}
 	sendExpectErr(t, n, raw, "min fee", "parent alone")
 	invalid := decodeTx(t, raw)
@@ -40,7 +46,7 @@ func TestPSTBCPFP(t *testing.T) {
 	for _, bad := range []struct {
 		index int
 		fee   int64
-	}{{1 - v, coin / 10}, {2, coin / 10}, {3, coin / 10}, {v, 0}, {v, -1}, {v, 1}, {v, coin}, {v, coin - 1}} {
+	}{{0, coin / 10}, {7 - v, coin / 10}, {len(parent.Vout), coin / 10}, {len(parent.Vout) + 1, coin / 10}, {v, 0}, {v, -1}, {v, 1}, {v, coin}, {v, coin - 1}} {
 		if err := n.RPC.Call(nil, "createpstbcpfp", raw, bad.index, bad.fee); err == nil {
 			t.Fatalf("accepted invalid selection %+v", bad)
 		}

@@ -24,10 +24,10 @@ func TestPSTBRecoveryPlan(t *testing.T) {
 		n                   int
 		stateless, stateful int64
 	}{
-		{695, 39670, 39120},
-		{696, 40422, 39872},
-		{698, 40536, 39986},
-		{699, 40593, 40043},
+		{695, 9785, 9235},
+		{1466, 38866, 38316},
+		{1467, 40359, 39809},
+		{1474, 40548, 39998},
 	} {
 		n := tc.n
 		tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, n), Vout: []wire.TxOut{{PkScript: make([]byte, 34)}, {PkScript: pstb.AuthorizationScript([32]byte{})}}}
@@ -35,7 +35,7 @@ func TestPSTBRecoveryPlan(t *testing.T) {
 		if len(tx.Vin) != n || (err != nil) != (tc.stateless > p2mr.MaxTxCost) {
 			t.Fatalf("%d inputs: wrong recovery decision or mutated template: %v", n, err)
 		}
-		if err == nil && (plan["sighash"] != 0x81 || plan["stateless_cost"] != tc.stateless) {
+		if err == nil && (plan["sighash"] != 0x83 || plan["stateless_cost"] != tc.stateless) {
 			t.Fatalf("%d inputs: invalid plan %v", n, plan)
 		}
 		tx.Vin = append(tx.Vin, wire.TxIn{})
@@ -103,7 +103,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	inputs := encode([]pstbInputRef{{Txid: txidToRPC(legacy)}})
 	outputs := map[string]any{chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey([32]byte{9})): 1}
 	pubs := []string{hex.EncodeToString(pub)}
-	req := map[string]any{"funding_koinu": 1000000, "planned_outputs": outputs, "pubkeys": pubs, "pq_key": hex.EncodeToString(pk)}
+	req := map[string]any{"funding_koinu": 1000000, "pubkeys": pubs, "pq_key": hex.EncodeToString(pk)}
 	addr := encode(chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(root)))
 	record := func() map[string]any {
 		res, c, m := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr})
@@ -153,7 +153,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	checkDigest := func(wantMatch bool) {
 		t.Helper()
-		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x81, unsigned, 0)
+		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x83, unsigned, 0)
 		if e != nil || (got == [32]byte(digest)) != wantMatch {
 			t.Fatalf("legacy signing digest, want match=%t: %v", wantMatch, e)
 		}
@@ -166,9 +166,15 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	checkDigest(false)
 	req["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
 	rec := record()
-	if rec["fee_koinu"] != amount {
+	if rec["available_koinu"] != 100000000+amount {
 		t.Fatal(rec)
 	}
+	// v3 picks no payment in the record. Planned outputs are refused.
+	req["planned_outputs"] = outputs
+	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
+		t.Fatal("record accepted planned outputs")
+	}
+	delete(req, "planned_outputs")
 	ref := encode(map[string]any{"txid": txidToRPC(fund), "vout": 1, "record": rec["record"], "refund_address": refundAddress})
 	u.AddUtxoForTest([36]byte(pstb.Outpoint(fund, 1)), store.UtxoEntry{Height: 111, Value: amount, PkScript: decode(rec["scriptPubKey"])})
 	u.SetTipHeightForTest(119)
@@ -197,11 +203,40 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	if c != 0 {
 		t.Fatal(m)
 	}
+	if final.(map[string]any)["fee_koinu"] != amount {
+		t.Fatal("fee", final)
+	}
+	// The same record pays a new amount after a new release signature.
+	// The old signature does not cover the new payment.
+	paid := outputs
+	for k := range outputs {
+		outputs = map[string]any{k: 0.5}
+	}
+	if _, c, _ := sweep(); c == 0 {
+		t.Fatal("old release signature accepted for a new payment")
+	}
+	delete(release, "shrincs_signature")
+	release["prepare"] = true
+	second, c, m := sweep()
+	if c != 0 || second.(map[string]any)["payment_digest"] == result.(map[string]any)["payment_digest"] {
+		t.Fatal("new payment needs a new digest", m)
+	}
+	sig2, err := signer.Sign([32]byte(decode(second.(map[string]any)["payment_digest"])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(release, "prepare")
+	release["shrincs_signature"] = hex.EncodeToString(sig2)
+	if res2, c, m := sweep(); c != 0 || res2.(map[string]any)["fee_koinu"] != amount+50000000 {
+		t.Fatal("second sweep", m, res2)
+	}
+	outputs = paid
+	release["shrincs_signature"] = hex.EncodeToString(sig)
 	recovery := rec["recovery"].(map[string]any)
 	actualSize := final.(map[string]any)["vsize"].(int)
 	floor := consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), actualSize)
 	if recovery["stateless_vsize"] != actualSize || recovery["stateless_standard_weight"] != true ||
-		recovery["stateless_template_fee_koinu"] != floor || recovery["stateless_below_template_fee"] != (amount < floor) {
+		recovery["stateless_template_fee_koinu"] != floor {
 		t.Fatalf("incorrect recovery estimate for %d vB: %v", actualSize, recovery)
 	}
 	refundParams := []json.RawMessage{ref, encode(1000000)}
