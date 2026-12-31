@@ -188,13 +188,15 @@ func (j *HeaderJournal) refreshCountCache() {
 	if j == nil {
 		return
 	}
-	j.mu.RLock()
+	// A refresh is a write. An earlier manifest read must not publish
+	// after a later append or rewind has already updated the cached tip.
+	j.mu.Lock()
 	j.reconcileCountCacheLocked()
-	j.mu.RUnlock()
+	j.mu.Unlock()
 }
 
 // reconcileCountCacheLocked updates cachedCount/cachedTip from on-disk size.
-// Caller must hold j.mu (read or write).
+// Caller must hold j.mu exclusively.
 func (j *HeaderJournal) reconcileCountCacheLocked() {
 	if j == nil {
 		return
@@ -227,14 +229,9 @@ func (j *HeaderJournal) reconcileCountCacheLocked() {
 	j.cachedTip.Store(n - 1)
 }
 
-// ReconcileCountCacheFromDisk refreshes the tip/count cache from headers.bin (used before truncate/prune).
+// ReconcileCountCacheFromDisk refreshes the cached height before truncate/prune.
 func (j *HeaderJournal) ReconcileCountCacheFromDisk() {
-	if j == nil {
-		return
-	}
-	j.mu.RLock()
-	j.reconcileCountCacheLocked()
-	j.mu.RUnlock()
+	j.refreshCountCache()
 }
 
 // repairPartialHeaderJournalTail drops a torn trailing write (common after force-kill during append).
@@ -265,22 +262,12 @@ func (j *HeaderJournal) Count() (int64, error) {
 		if n := j.cachedCount.Load(); n >= 0 {
 			return n, nil
 		}
-		if tip, _, ok := j.TipSnapshotNoWait(); ok {
-			c := tip + 1
-			j.cachedCount.Store(c)
-			j.cachedTip.Store(tip)
-			return c, nil
-		}
-		j.seg.mu.RLock()
-		c := j.seg.countLocked()
-		j.seg.mu.RUnlock()
-		j.cachedCount.Store(c)
-		if c > 0 {
-			j.cachedTip.Store(c - 1)
-		} else {
-			j.cachedTip.Store(-1)
-		}
-		return c, nil
+		// Refill under the same lock as append and truncate. Publishing
+		// an unlocked snapshot here could undo a concurrent refresh.
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.reconcileCountCacheLocked()
+		return j.cachedCount.Load(), nil
 	}
 	st, err := os.Stat(j.path)
 	if err != nil {
@@ -323,6 +310,8 @@ func (j *HeaderJournal) SyncTipFromDisk() (tip int64, count int64, err error) {
 		return -1, 0, fmt.Errorf("nil journal")
 	}
 	if j.seg != nil {
+		j.mu.Lock()
+		defer j.mu.Unlock()
 		if err := j.seg.reloadManifestFromDisk(); err != nil {
 			return -1, 0, err
 		}
@@ -346,6 +335,7 @@ func (j *HeaderJournal) SyncTipFromDisk() (tip int64, count int64, err error) {
 		j.seg.mu.RUnlock()
 		j.cachedCount.Store(n)
 		j.cachedTip.Store(n - 1)
+		return n - 1, n, nil
 	}
 	count, err = j.Count()
 	if err != nil {
@@ -527,8 +517,6 @@ func (j *HeaderJournal) TipHeight() (int64, error) {
 			return tip, nil
 		}
 		if tip, _, ok := j.TipSnapshotNoWait(); ok {
-			j.cachedTip.Store(tip)
-			j.cachedCount.Store(tip + 1)
 			return tip, nil
 		}
 	}
