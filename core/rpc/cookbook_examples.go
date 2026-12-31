@@ -21,7 +21,7 @@ func CookbookExampleParams(method string) []any {
 var cookbookExampleParams = map[string][]any{
 	"getnewp2mraddress":   {"B", false, "migration"},
 	"signp2mrtransaction": {"HEX", nil, map[string]any{"stateless": true}},
-	"createpstbrecord":    {[]any{map[string]any{"txid": "TXID", "vout": 0}}, map[string]any{"pubkeys": []string{"PUBKEY_HEX"}, "funding_koinu": 100000000}, "MIGRATION_ADDRESS"},
+	"createpstbrecord":    {[]any{map[string]any{"txid": "TXID", "vout": 0}}, map[string]any{"pubkeys": []string{"PUBKEY_HEX"}}, "MIGRATION_ADDRESS"},
 	"getpstbanchor":       {map[string]any{"txid": "FUNDING_TXID", "vout": 0, "record": "RECORD_HEX"}},
 	"schedulepstbsweeps":  {[]any{"SIGNED_SWEEP_HEX"}},
 	"cancelpstbschedule":  {"FIRST_SWEEP_TXID"},

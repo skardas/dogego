@@ -141,7 +141,7 @@ func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []st
 func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey, funding int64) map[string]any {
 	t.Helper()
 	req, keys := signerInputs(t, wifs)
-	req["funding_koinu"] = funding
+	_ = funding // not a record field: the commitment may hold any value
 	// PSTB v3, handover form: the one output pays the migration address.
 	// The test picks only its value: the sum of `outputs`. With nil the
 	// output takes every legacy koinu and the commitment value is the fee.
@@ -366,7 +366,6 @@ func TestPSTBPreparedSweepAtCutover(t *testing.T) {
 	fx.initAddresses(t, n)
 	outputs := map[string]any{fx.destAddr: 109.9}
 	req, _ := signerInputs(t, fx.sweepWIFs)
-	req["funding_koinu"] = pstbFunding
 	if err := n.RPC.Call(nil, "createpstbrecord", fx.sweepInputs, req, fx.migAddr); err == nil {
 		t.Fatal("wallet prepared before H_C was confirmed")
 	}

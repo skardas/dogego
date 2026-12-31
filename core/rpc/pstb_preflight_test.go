@@ -32,11 +32,11 @@ func TestPSTBRecoveryPlan(t *testing.T) {
 	} {
 		n := tc.n
 		tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, n), Vout: []wire.TxOut{{PkScript: make([]byte, 34)}}}
-		plan, err := recoveryPlan(tx, recordSigner{Funding: 1})
+		plan, err := recoveryPlan(tx)
 		if len(tx.Vin) != n || (err != nil) != (tc.stateless > p2mr.MaxTxCost) {
 			t.Fatalf("%d inputs: wrong recovery decision or mutated template: %v", n, err)
 		}
-		if err == nil && (plan["sighash"] != 0x81 || plan["stateless_cost"] != tc.stateless) {
+		if err == nil && plan["stateless_cost"] != tc.stateless {
 			t.Fatalf("%d inputs: invalid plan %v", n, plan)
 		}
 		tx.Vin = append(tx.Vin, wire.TxIn{})
@@ -103,7 +103,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	inputs := encode([]pstbInputRef{{Txid: txidToRPC(legacy)}})
 	pubs := []string{hex.EncodeToString(pub)}
-	req := map[string]any{"funding_koinu": 1000000, "pubkeys": pubs, "pq_key": hex.EncodeToString(pk)}
+	req := map[string]any{"pubkeys": pubs, "pq_key": hex.EncodeToString(pk)}
 	addr := encode(chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(root)))
 	record := func() map[string]any {
 		res, c, m := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr})
@@ -112,9 +112,8 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 		}
 		return res.(map[string]any)
 	}
-	// Every record is refundable by the migration key. The old refund
-	// options are gone.
-	for _, old := range []string{"refund_address", "refund_pubkey"} {
+	// Fields of older forms are unknown now, so they are refused.
+	for _, old := range []string{"refund_address", "refund_pubkey", "funding_koinu", "planned_outputs", "locktime", "replaceable"} {
 		req[old] = hex.EncodeToString(pk)
 		if _, code, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); code == 0 {
 			t.Fatal("record accepted " + old)
@@ -125,7 +124,6 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	refundExternal := signer
 	pkHex := hex.EncodeToString(pk)
 	var amount int64 = 10000000
-	req["funding_koinu"] = amount
 	// Round 1: the legacy digest for T0. T0 has the legacy input and one
 	// output, which pays every legacy koinu to the migration address.
 	plan := record()
@@ -164,9 +162,9 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	if other := record(); other["ecdsa_digests"].([]string)[0] == plan["ecdsa_digests"].([]string)[0] || other["output_koinu"] != int64(100000000-5) {
 		t.Fatal("output_koinu ignored")
 	}
-	req["output_koinu"] = 100000000 + amount + 1
+	req["output_koinu"] = -1
 	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
-		t.Fatal("output above the legacy inputs plus planned funding")
+		t.Fatal("negative output")
 	}
 	delete(req, "output_koinu")
 	// Round 2: the record exists only with valid signatures.
@@ -177,23 +175,16 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	req["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
 	rec := record()
-	if rec["complete"] != true || rec["output_koinu"] != int64(100000000) || rec["available_koinu"] != 100000000+amount || len(rec["template_txid"].(string)) != 64 {
+	if rec["complete"] != true || rec["output_koinu"] != int64(100000000) || rec["legacy_koinu"] != int64(100000000) || len(rec["template_txid"].(string)) != 64 {
 		t.Fatal(rec)
 	}
-	// The planned funding value is not inside the record.
-	req["funding_koinu"] = amount + 1
-	if other := record(); other["record"] != rec["record"] || other["scriptPubKey"] != rec["scriptPubKey"] {
-		t.Fatal("funding value changed the record")
+	// The result has no leftovers of the older forms.
+	for _, old := range []string{"list_k", "first_outpoint", "first_input", "birth", "keys", "genesis_wire", "available_koinu", "funding_koinu"} {
+		if _, ok := rec[old]; ok {
+			t.Fatal("leftover field " + old)
+		}
 	}
-	req["funding_koinu"] = amount
-	rec = record()
-	// The output always pays the migration address. Other outputs are refused.
-	req["planned_outputs"] = map[string]any{chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey([32]byte{9})): 1}
-	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
-		t.Fatal("record accepted planned outputs")
-	}
-	delete(req, "planned_outputs")
-	// The commitment holds more than the planned value. That is allowed.
+	// The commitment may hold any positive value.
 	funded := amount + 777
 	// The anchor names R only for a wallet that has not saved the record.
 	anchor := map[string]any{"txid": txidToRPC(fund), "vout": 1, "record": rec["record"]}

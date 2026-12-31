@@ -12,7 +12,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"sort"
 
 	"dogego/consensus/internal/strictder"
 	"dogego/consensus/p2mr"
@@ -51,19 +50,6 @@ var (
 	ErrCost         = errors.New("pstb-bad-cost")
 )
 
-func compactLen(n uint64) int {
-	switch {
-	case n < 0xfd:
-		return 1
-	case n <= 0xffff:
-		return 3
-	case n <= 0xffffffff:
-		return 5
-	default:
-		return 9
-	}
-}
-
 func appendCompact(b []byte, n uint64) []byte {
 	switch {
 	case n < 0xfd:
@@ -101,25 +87,7 @@ func SweepCost(tx *wire.Tx, paymentSig []byte) (q, rest int64, err error) {
 	return PaymentQ(paymentSig), n * ((l + 511) / 512), nil
 }
 
-// KeyList returns the sorted unique legacy key encodings and list(K).
-func KeyList(keys [][]byte) (sorted [][]byte, encoded []byte) {
-	cp := make([][]byte, 0, len(keys))
-	cp = append(cp, keys...)
-	sort.Slice(cp, func(i, j int) bool { return bytes.Compare(cp[i], cp[j]) < 0 })
-	for _, k := range cp {
-		if len(sorted) > 0 && bytes.Equal(sorted[len(sorted)-1], k) {
-			continue
-		}
-		sorted = append(sorted, k)
-	}
-	encoded = appendCompact(nil, uint64(len(sorted)))
-	for _, k := range sorted {
-		encoded = appendVar(encoded, k)
-	}
-	return sorted, encoded
-}
-
-// Outpoint is A = txid_wire || index:u32.
+// Outpoint is txid_wire || index:u32.
 func Outpoint(txid [32]byte, index uint32) []byte {
 	return binary.LittleEndian.AppendUint32(append([]byte(nil), txid[:]...), index)
 }
@@ -148,32 +116,17 @@ func sha256d(b []byte) [32]byte {
 
 // PSTB requires two direct pushes and strict DER even below the ordinary
 // BIP66 height. The interpreter still checks the public key and signature.
-func legacyKey(sc []byte) []byte {
+func legacyScriptOK(sc []byte) bool {
 	if len(sc) == 0 {
-		return nil
+		return false
 	}
 	size := int(sc[0])
 	if size < 9 || size > 73 || len(sc) < size+2 || sc[size] != LegacyHash ||
 		!strictder.Valid(sc[1:size+1]) {
-		return nil
+		return false
 	}
 	keyLen := int(sc[size+1])
-	if (keyLen != 33 && keyLen != 65) || len(sc) != size+2+keyLen {
-		return nil
-	}
-	return sc[size+2:]
-}
-
-// LegacyKeys extracts the exact public key bytes from a signed template.
-func LegacyKeys(tx *wire.Tx) ([][]byte, error) {
-	keys := make([][]byte, len(tx.Vin))
-	for i, in := range tx.Vin {
-		keys[i] = legacyKey(in.Script)
-		if keys[i] == nil {
-			return nil, fmt.Errorf("%w: input %d", ErrScriptSig, i)
-		}
-	}
-	return keys, nil
+	return (keyLen == 33 || keyLen == 65) && len(sc) == size+2+keyLen
 }
 
 type Context struct {
@@ -221,7 +174,7 @@ func CheckFrame(tx *wire.Tx) error {
 		return ErrWitness
 	}
 	for i, in := range tx.Vin[:n] {
-		if legacyKey(in.Script) == nil {
+		if !legacyScriptOK(in.Script) {
 			return fmt.Errorf("%w: input %d", ErrScriptSig, i)
 		}
 	}

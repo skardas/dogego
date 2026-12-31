@@ -4,7 +4,6 @@ package rpc
 import (
 	"bytes"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 
 	"dogego/consensus"
@@ -19,14 +18,10 @@ import (
 
 // Only public data crosses the signing RPC boundary.
 type recordSigner struct {
-	PublicKeys   []string        `json:"pubkeys"`
-	Signatures   []string        `json:"ecdsa_signatures"`
-	LockTime     uint32          `json:"locktime"`
-	Replaceable  *bool           `json:"replaceable"`
-	MigrationKey string          `json:"pq_key"`
-	Outputs      json.RawMessage `json:"planned_outputs"`
-	Funding      int64           `json:"funding_koinu"`
-	Output       int64           `json:"output_koinu"`
+	PublicKeys   []string `json:"pubkeys"`
+	Signatures   []string `json:"ecdsa_signatures"`
+	MigrationKey string   `json:"pq_key"`
+	Output       int64    `json:"output_koinu"`
 }
 type sweepSigner struct {
 	PublicKeys []string `json:"pubkeys"`
@@ -46,14 +41,14 @@ func checkRecovery(tx *wire.Tx) (int64, error) {
 }
 
 // Check the exact signed output layout against the worst-case signing mode.
-func recoveryPlan(tx *wire.Tx, req recordSigner) (map[string]any, error) {
+func recoveryPlan(tx *wire.Tx) (map[string]any, error) {
 	final := *tx
 	final.Vin = append(append([]wire.TxIn{}, tx.Vin...), wire.TxIn{})
 	cost, err := checkRecovery(&final)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"stateless_cost": cost, "funding_koinu": req.Funding, "sighash": pstb.LegacyHash}, nil
+	return map[string]any{"stateless_cost": cost}, nil
 }
 
 // These are policy estimates only. A package or a miner may use other floors.

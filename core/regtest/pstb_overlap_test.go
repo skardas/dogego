@@ -14,10 +14,8 @@ import (
 // TestPSTBOverlappingRecords follows the wallet recovery example in DIP-PSTB.
 // Both records mature before ABC confirms. Only C overlaps.
 func TestPSTBOverlappingRecords(t *testing.T) {
-	const (
-		wrongFirst  = "input 0 must be the record's first coin"
-		changedBase = "signed transaction mismatch"
-	)
+	// The saved T0 fixes every legacy input, the first one too.
+	const changedBase = "signed transaction mismatch"
 	for _, tc := range []struct {
 		name       string
 		sharedKey  bool
@@ -25,8 +23,8 @@ func TestPSTBOverlappingRecords(t *testing.T) {
 		wantErr    string // signing DE with the second record
 		substitute bool
 	}{
-		{"same_key_C_first", true, "CDE", wrongFirst, false},
-		{"different_keys_C_first", false, "CDE", wrongFirst, false},
+		{"same_key_C_first", true, "CDE", changedBase, false},
+		{"different_keys_C_first", false, "CDE", changedBase, false},
 		{"same_key_D_first", true, "DEC", changedBase, false},
 		{"different_keys_D_first", false, "DEC", changedBase, false},
 		{"different_keys_D_first_with_substitute", false, "DEC", changedBase, true},

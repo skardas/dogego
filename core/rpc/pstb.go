@@ -186,28 +186,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if !consensus.PSTBCommitActive(paths.Utxo.TipHeight(), net) {
 		return nil, -8, "PSTB funding requires a confirmed preparation block"
 	}
-	// The funding value is not part of the record. It is only the wallet's
-	// planned value, used for the refund floor and available_koinu.
-	if req.Funding < 0 || req.Funding > consensus.MaxMoney {
-		return nil, -8, "funding_koinu out of range"
-	}
-	keys := make([][]byte, len(coins))
-	for i, c := range coins {
-		keys[i] = c.pubkey
-	}
-	birth := coins[0].entry.Height
-	if birth <= 0 || birth > int64(^uint32(0)) {
-		return nil, -8, "unknown first coin height"
-	}
 	genesis := consensus.GenesisWire(net)
-	a := pstb.Outpoint(coins[0].prev, coins[0].vout)
-	sorted, list := pstb.KeyList(keys)
-	if len(req.Outputs) > 0 && string(req.Outputs) != "null" {
-		return nil, -8, "PSTB v3 has one output, to the migration address: use output_koinu for its value"
-	}
-	if req.LockTime != 0 || req.Replaceable != nil {
-		return nil, -8, "PSTB fixes locktime and input sequences"
-	}
 	// Lock each old signature to H_S even if an external signer takes
 	// both RPC rounds across the mandatory activation boundary.
 	tx := &wire.Tx{Version: 2, LockTime: uint32(consensus.PSTBActivationHeight(net) - 1)}
@@ -215,8 +194,6 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: cn.prev, PrevIdx: cn.vout, Sequence: pstb.LegacySequence(tx.LockTime)})
 	}
 	delay := consensus.PSTBDelay(net)
-	// Every record is refundable by the migration key after 30 N blocks.
-	refundDelay := pstb.RefundDelay(delay)
 	// The legacy inputs hold every koinu the old keys hand over. By default
 	// the one output pays all of it, and the commitment value is the fee.
 	var legacy int64
@@ -226,16 +203,14 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		}
 		legacy += cn.entry.Value
 	}
-	if req.Funding > consensus.MaxMoney-legacy {
-		return nil, -8, "funding_koinu out of range"
-	}
-	value := legacy + req.Funding
+	// The default output takes every legacy koinu. A larger output is
+	// allowed: the commitment then pays the difference.
 	out := req.Output
 	if out == 0 {
 		out = legacy
 	}
-	if out <= 0 || out > value {
-		return nil, -8, "output_koinu must be positive and at most the legacy inputs plus funding_koinu"
+	if out <= 0 || out > consensus.MaxMoney {
+		return nil, -8, "output_koinu out of range"
 	}
 	// T0: the legacy inputs and the one output to the migration address.
 	// Each old key signs it with ALL|ANYONECANPAY. This hands the coin to
@@ -244,7 +219,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if consensus.IsOutputDustEffective(tx.Vout[0], consensus.DefaultStandardPolicy(), consensus.MinRelayTxFeePerKB()) {
 		return nil, -8, "output_koinu would be dust"
 	}
-	plan, err := recoveryPlan(tx, req)
+	plan, err := recoveryPlan(tx)
 	if err != nil {
 		return nil, -8, err.Error()
 	}
@@ -253,10 +228,9 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -8, err.Error()
 	}
 	if req.Signatures == nil {
-		return map[string]any{"complete": false, "sighash": pstb.LegacyHash, "sweep_height": consensus.PSTBActivationHeight(net), "locktime": tx.LockTime,
-			"refund_delay": refundDelay, "genesis_wire": hex.EncodeToString(genesis[:]), "migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]),
-			"first_outpoint": hex.EncodeToString(a), "birth": birth, "list_k": hex.EncodeToString(list), "output_koinu": out, "legacy_koinu": legacy,
-			"funding_koinu": req.Funding, "available_koinu": value, "delay": delay, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()),
+		return map[string]any{"complete": false, "sighash": pstb.LegacyHash, "locktime": tx.LockTime,
+			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]),
+			"output_koinu": out, "legacy_koinu": legacy, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()),
 			"ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}, 0, ""
 	}
 	// The record holds the exact signed bytes through X, the txid of T0.
@@ -265,38 +239,27 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if err := addRecoverySize(plan, tx, pstb.FundingBody(c, delay, root)); err != nil {
 		return nil, -8, err.Error()
 	}
-	keyHex := make([]string, len(sorted))
-	for i, k := range sorted {
-		keyHex[i] = hex.EncodeToString(k)
-	}
 	st, err := pstbRecordStore(paths)
 	if err != nil {
 		return nil, -4, err.Error()
 	}
-	rec := pstbrecords.Record{Funding: req.Funding,
+	rec := pstbrecords.Record{
 		C: hex.EncodeToString(c[:]), Base: hex.EncodeToString(tx.SerializeForHash()),
-		MigrationRoot: hex.EncodeToString(root[:]), PQKey: hex.EncodeToString(pq[:]),
-		FirstTxid: txidToRPC(coins[0].prev), FirstVout: coins[0].vout, Birth: birth, Keys: keyHex, Label: label,
+		MigrationRoot: hex.EncodeToString(root[:]), PQKey: hex.EncodeToString(pq[:]), Label: label,
 	}
 	// Save the signed T0 before the record is handed to a publisher.
 	if err := st.Put(rec); err != nil {
 		return nil, -4, "createpstbrecord: cannot save the signed template: " + err.Error()
 	}
+	script := pstb.FundingScript(c, delay, root)
 	return map[string]interface{}{
-		"complete": true, "recovery": plan, "sweep_height": consensus.PSTBActivationHeight(net), "locktime": tx.LockTime,
-		"record": rec.C, "refund_delay": refundDelay, "refund_min_funding_koinu": minimumRefundFunding(paths, delay),
+		"complete": true, "recovery": plan, "locktime": tx.LockTime,
+		"record": rec.C, "refund_delay": pstb.RefundDelay(delay), "refund_min_funding_koinu": minimumRefundFunding(paths, delay),
 		"template_txid": txidToRPC(x), "output_koinu": out, "legacy_koinu": legacy,
-		"funding_koinu": req.Funding, "available_koinu": value, "funding_address": chain.WitnessAddressFromScript(net, pstb.FundingScript(c, delay, root)),
-		"scriptPubKey":   hex.EncodeToString(pstb.FundingScript(c, delay, root)),
-		"genesis_wire":   hex.EncodeToString(genesis[:]),
-		"pq_key":         rec.PQKey,
-		"first_outpoint": hex.EncodeToString(a),
-		"list_k":         hex.EncodeToString(list),
-		"migration_root": rec.MigrationRoot,
-		"first_input":    map[string]interface{}{"txid": rec.FirstTxid, "vout": rec.FirstVout},
-		"birth":          birth,
-		"keys":           keyHex,
-		"delay":          consensus.PSTBDelay(net),
+		"funding_address": chain.WitnessAddressFromScript(net, script),
+		"scriptPubKey":    hex.EncodeToString(script),
+		"pq_key":          rec.PQKey,
+		"migration_root":  rec.MigrationRoot,
 	}, 0, ""
 }
 func legacySpent(coins []pstbLegacyCoin) []pstb.SpentOutput {
@@ -375,10 +338,8 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		return nil, -8, "createpstbsweep: PSTB is not scheduled on this network"
 	}
 	var opts struct {
-		Offline     bool   `json:"offline"`
-		Stateless   bool   `json:"stateless"`
-		LockTime    uint32 `json:"locktime"`
-		Replaceable *bool  `json:"replaceable"`
+		Offline   bool `json:"offline"`
+		Stateless bool `json:"stateless"`
 	}
 	if len(params) > 3 && string(params[3]) != "null" {
 		if err := decodeSignerOptions(params[3], &opts); err != nil {
@@ -386,9 +347,6 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		}
 	}
 	var req sweepSigner
-	if opts.LockTime != 0 || opts.Replaceable != nil {
-		return nil, -8, "PSTB fixes locktime and input sequences"
-	}
 	if len(params) > 4 || decodeSignerOptions(params[1], &req) != nil {
 		return nil, -8, "public signer object required, never send private keys"
 	}
@@ -410,9 +368,6 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	}
 	if rec.MigrationRoot != hex.EncodeToString(root[:]) {
 		return nil, -8, "migration_root differs from the saved record"
-	}
-	if rec.FirstTxid != txidToRPC(coins[0].prev) || rec.FirstVout != coins[0].vout {
-		return nil, -8, fmt.Sprintf("createpstbsweep: input 0 must be the record's first coin %s:%d", rec.FirstTxid, rec.FirstVout)
 	}
 	base, err := hex.DecodeString(rec.Base)
 	if err != nil {
@@ -557,9 +512,7 @@ func execListPSTBRecords(paths *DataPaths) (interface{}, int, string) {
 	out := []interface{}{}
 	for _, r := range st.All() {
 		out = append(out, map[string]interface{}{
-			"record": r.C, "funding_koinu": r.Funding, "migration_root": r.MigrationRoot,
-			"first_input": map[string]interface{}{"txid": r.FirstTxid, "vout": r.FirstVout},
-			"birth":       r.Birth, "keys": r.Keys, "label": r.Label,
+			"record": r.C, "migration_root": r.MigrationRoot, "pq_key": r.PQKey, "label": r.Label,
 		})
 	}
 	return out, 0, ""

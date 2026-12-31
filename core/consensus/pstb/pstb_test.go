@@ -429,8 +429,9 @@ func TestLegacyKeyFraming(t *testing.T) {
 	// Structurally valid DER for (1,1). The script interpreter verifies ECDSA.
 	s := append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, LegacyHash, 33, 2}, make([]byte, 32)...)
 	tx := &wire.Tx{Vin: []wire.TxIn{{Script: s}, {Script: s}}}
-	if k, err := LegacyKeys(tx); err != nil || len(k) != 2 || !bytes.Equal(k[1], s[11:]) {
-		t.Fatal(k, err)
+	framed := func() bool { return legacyScriptOK(tx.Vin[0].Script) && legacyScriptOK(tx.Vin[1].Script) }
+	if !framed() {
+		t.Fatal("valid framing refused")
 	}
 	// Keep the direct pushes, lengths and 0x81 unchanged. Check each
 	// legacy input independently of ordinary BIP66 deployment and ECDSA.
@@ -439,7 +440,7 @@ func TestLegacyKeyFraming(t *testing.T) {
 			b := bytes.Clone(s)
 			b[offset] = 0x80
 			tx.Vin[i].Script = b
-			if _, err := LegacyKeys(tx); !errors.Is(err, ErrScriptSig) {
+			if framed() {
 				t.Fatalf("accepted malformed DER in input %d at %d", i, offset)
 			}
 		}
@@ -449,13 +450,13 @@ func TestLegacyKeyFraming(t *testing.T) {
 		b := bytes.Clone(s)
 		b[9] = flag
 		tx.Vin[1].Script = b
-		if _, err := LegacyKeys(tx); !errors.Is(err, ErrScriptSig) {
+		if framed() {
 			t.Fatalf("accepted flag %x", flag)
 		}
 	}
 	for _, bad := range [][]byte{nil, s[:10], s[:len(s)-1], append(bytes.Clone(s), 0), append([]byte{76}, s...), append(append(bytes.Clone(s[:10]), 76), s[10:]...)} {
 		tx.Vin[1].Script = bad
-		if _, err := LegacyKeys(tx); !errors.Is(err, ErrScriptSig) {
+		if framed() {
 			t.Fatalf("accepted script %x", bad)
 		}
 	}

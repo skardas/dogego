@@ -15,10 +15,10 @@ func TestPutGetPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(Record{C: "aa", Base: "11", Birth: 5}); err != nil {
+	if err := s.Put(Record{C: "aa", Base: "11", Label: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(Record{C: "aa", Base: "22", Birth: 6, Funding: 12345}); err != nil {
+	if err := s.Put(Record{C: "aa", Base: "22", Label: "b", PQKey: "33"}); err != nil {
 		t.Fatal(err)
 	}
 	r, ok := s.Get("aa")
@@ -37,7 +37,7 @@ func TestPutGetPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := s2.Get("aa"); !ok || r.Birth != 6 || r.Funding != 12345 {
+	if r, ok := s2.Get("aa"); !ok || r.Label != "b" || r.PQKey != "33" {
 		t.Fatalf("reload %+v", r)
 	}
 }
@@ -55,14 +55,8 @@ func TestStaleWriteDoesNotReplaceRecord(t *testing.T) {
 		}
 	}
 	stale := &Store{path: s.path}
-	r := Record{C: "aa", Base: "11", Keys: []string{"original"}}
-	if err := s.Put(r); err != nil {
+	if err := s.Put(Record{C: "aa", Base: "11"}); err != nil {
 		t.Fatal(err)
-	}
-	r.Keys[0] = "mutated"
-	got, _ := s.Get("aa")
-	if got.Keys[0] != "original" {
-		t.Fatal("caller mutated stored record")
 	}
 	if err := stale.Put(Record{C: "aa", Base: "22"}); err == nil {
 		t.Fatal("accepted stale writer")

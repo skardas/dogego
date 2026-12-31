@@ -24,16 +24,11 @@ const FileName = "pstb_v3_records.json"
 
 // Record is one prepared PSTB commitment.
 type Record struct {
-	Funding       int64    `json:"funding_koinu"` // planned value only, not committed
-	C             string   `json:"record"`        // hex C, the record hash in the body
-	Base          string   `json:"signed_base"`   // hex T0 with the legacy signatures
-	MigrationRoot string   `json:"migration_root"` // hex R (policy B root)
-	PQKey         string   `json:"pq_key"`         // hex 48-byte SHRINCS key
-	FirstTxid     string   `json:"first_txid"`     // RPC txid of coin A
-	FirstVout     uint32   `json:"first_vout"`
-	Birth         int64    `json:"birth"`
-	Keys          []string `json:"keys"` // sorted unique legacy key encodings (hex)
-	Label         string   `json:"label,omitempty"`
+	C             string `json:"record"`         // hex C, the record hash in the body
+	Base          string `json:"signed_base"`    // hex T0 with the legacy signatures
+	MigrationRoot string `json:"migration_root"` // hex R (policy B root)
+	PQKey         string `json:"pq_key"`         // hex 48-byte SHRINCS key
+	Label         string `json:"label,omitempty"`
 }
 
 type fileFormat struct {
@@ -164,7 +159,7 @@ func replacePrivateFile(path string, b []byte, expected [32]byte) (bool, error) 
 func (s *Store) Put(r Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := cloneRecord(r)
+	cp := r
 	records := slices.Clone(s.records)
 	for i, old := range s.records {
 		if old.C == r.C {
@@ -176,15 +171,13 @@ func (s *Store) Put(r Record) error {
 	return s.saveLocked(records)
 }
 
-func cloneRecord(r Record) Record { r.Keys = slices.Clone(r.Keys); return r }
-
 // Get returns the record with commitment c (hex).
 func (s *Store) Get(c string) (Record, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.records {
 		if r.C == c {
-			return cloneRecord(*r), true
+			return *r, true
 		}
 	}
 	return Record{}, false
@@ -196,7 +189,7 @@ func (s *Store) All() []Record {
 	defer s.mu.Unlock()
 	out := make([]Record, 0, len(s.records))
 	for _, r := range s.records {
-		out = append(out, cloneRecord(*r))
+		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].C < out[j].C })
 	return out
