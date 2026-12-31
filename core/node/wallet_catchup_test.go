@@ -215,7 +215,7 @@ func TestWalletCatchUpRescanRunsOverStoredBodiesWhenHeadersLead(t *testing.T) {
 func TestWalletCatchUpRescanContinuesAfterPartialIndex(t *testing.T) {
 	ctx, paths, j, raw, w, cont := testWalletCatchUpSetup(t)
 	if cont < 1 {
-		t.Skipf("contiguous=%d; need at least height 1 for partial cursor", cont)
+		t.Fatalf("contiguous=%d; need at least height 1 for partial cursor", cont)
 	}
 	w.SeedScannedTx([]wallet.ScannedTx{{
 		TxID: "bb", Category: "receive", BlockHeight: 0,

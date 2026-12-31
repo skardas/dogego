@@ -108,6 +108,12 @@ func (s *RawBlockStore) storedPayloadSize(hashLE [32]byte) (int, bool) {
 			}
 			return int(fi.Size()), true
 		}
+		// A torn tail can leave a locator whose record no longer fits on disk.
+		// Keep LikelyHasBody cheap, but never count such a record as stored.
+		fi, err := os.Stat(bundledBlkPath(s.dir, loc.FileNum))
+		if err != nil || loc.Offset > uint64(fi.Size()) || uint64(loc.RecordLen) > uint64(fi.Size())-loc.Offset {
+			return 0, false
+		}
 		// Bundled: prefer Uncompressed; RecordLen is the on-disk record (may be compressed).
 		if loc.Uncompressed > 0 {
 			return int(loc.Uncompressed), true
