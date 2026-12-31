@@ -82,13 +82,11 @@ func VerifyScriptFlagsEnv(tx *wire.Tx, view PrevOutView, flags ScriptVerifyFlags
 	}
 	var wctx *witnessTxContext
 	if flags&ScriptVerifyP2MR != 0 {
-		if err := CheckWitnessContainer(tx, spent, flags); err != nil {
+		isPSTB, _, err := witnessPrecheck(tx, spent, flags)
+		if err != nil {
 			return err
 		}
-		if _, err := TxVerificationCost(tx, spent, flags); err != nil {
-			return err
-		}
-		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
+		if wctx, err = checkedWitnessContext(tx, spent, net, isPSTB); err != nil {
 			return err
 		}
 		wctx.pstbEnv = env

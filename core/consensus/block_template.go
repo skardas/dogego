@@ -131,7 +131,7 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 			return false
 		}
 		if pstbSpend {
-			w, err := newWitnessTxContext(tx, spent, t.Net)
+			w, err := checkedWitnessContext(tx, spent, t.Net, pstbSpend)
 			if err != nil {
 				return false
 			}

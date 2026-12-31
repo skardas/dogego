@@ -153,10 +153,11 @@ func (b *scriptBatch) enqueueTx(txIndex uint32, tx *wire.Tx, view PrevOutView, f
 	if flags&ScriptVerifyP2MR != 0 {
 		// Framing and budget were checked by the block precheck; the witness
 		// container is cheap and rechecked here on the connect thread.
-		if err := CheckWitnessContainer(tx, spent, flags); err != nil {
+		isPSTB, err := inspectWitness(tx, spent, flags)
+		if err != nil {
 			return err
 		}
-		if wctx, err = newWitnessTxContext(tx, spent, net); err != nil {
+		if wctx, err = checkedWitnessContext(tx, spent, net, isPSTB); err != nil {
 			return err
 		}
 		wctx.pstbEnv = env

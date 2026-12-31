@@ -243,10 +243,8 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 			return zero, ErrBirth
 		}
 	}
-	r, err := MigrationRoot([48]byte(w[0]))
-	if err != nil {
-		return zero, err
-	}
+	// CheckFrame already matched these bytes to Policy B of the witness key.
+	r := [32]byte(w[2][40:])
 	// Exactly one output, and it pays the migration key's own root.
 	if len(t.Vout) != 1 || t.Vout[0].Value <= 0 || !bytes.Equal(t.Vout[0].PkScript, p2mr.ScriptPubKey(r)) {
 		return zero, ErrRecord

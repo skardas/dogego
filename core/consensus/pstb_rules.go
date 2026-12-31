@@ -120,15 +120,6 @@ func CheckPSTBOutputs(tx *wire.Tx, flags ScriptVerifyFlags) error {
 	return nil
 }
 
-func anySpentP2PKH(spent []PrevOut) bool {
-	for _, p := range spent {
-		if IsExactP2PKH(p.PkScript) {
-			return true
-		}
-	}
-	return false
-}
-
 // Detect either side of the pair. A reserved leaf with an annex must
 // also trigger this rule, even when no legacy coin is present.
 func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool, error) {
@@ -136,16 +127,23 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (boo
 		return false, ErrPSTBContext
 	}
 	mandatory := flags&ScriptVerifyPSTB != 0
-	required := mandatory && anySpentP2PKH(spent)
+	// Classify the legacy prefix and detect a reserved leaf in one pass.
+	legacy := 0
+	required := false
 	for i, p := range spent {
-		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok && pstb.IsLeaf(tx.Vin[i].Witness) {
-			required = true
+		if IsExactP2PKH(p.PkScript) {
+			legacy++
+			if mandatory {
+				required = true
+			}
+		} else if !required && pstb.IsLeaf(tx.Vin[i].Witness) {
+			_, required = p2mr.ParseScriptPubKey(p.PkScript)
 		}
 	}
 	if !required {
 		return false, nil
 	}
-	if len(tx.Vin) == 1 && !anySpentP2PKH(spent) {
+	if len(tx.Vin) == 1 && legacy == 0 {
 		if err := pstb.CheckRefundFrame(tx); err != nil {
 			return false, err
 		}
@@ -162,7 +160,7 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (boo
 		return false, ErrPSTBMissingSweep
 	}
 	n := len(tx.Vin) - 1
-	if !allSpentP2PKH(spent[:n]) {
+	if legacy != n {
 		return false, ErrPSTBMixedInputs
 	}
 	root, ok := p2mr.ParseScriptPubKey(spent[n].PkScript)
@@ -178,19 +176,26 @@ func checkPSTBInputs(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (boo
 	return true, nil
 }
 
+// The standalone cost entry point also accepts untrusted transactions.
 func pstbSpendCost(tx *wire.Tx) (int64, error) {
 	if len(tx.Vin) == 1 {
 		if err := pstb.CheckRefundFrame(tx); err != nil {
 			return 0, err
 		}
+	} else if err := pstb.CheckFrame(tx); err != nil {
+		return 0, err
+	}
+	return checkedPSTBCost(tx)
+}
+
+// Called only after the sweep or refund frame passed for this transaction.
+func checkedPSTBCost(tx *wire.Tx) (int64, error) {
+	if len(tx.Vin) == 1 {
 		q := pstb.PaymentQ(tx.Vin[0].Witness[1])
 		if q > p2mr.MaxInputCost || q > p2mr.MaxTxCost {
 			return 0, ErrVerificationBudget
 		}
 		return q, nil
-	}
-	if err := pstb.CheckFrame(tx); err != nil {
-		return 0, err
 	}
 	q, rest, err := pstb.SweepCost(tx, tx.Vin[len(tx.Vin)-1].Witness[1])
 	if err != nil {

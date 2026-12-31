@@ -175,27 +175,39 @@ func HasPMKBReservation(tx *wire.Tx, spent []PrevOut) bool {
 // witness only in the reserved PMKB framing; witnesses on other non-witness
 // inputs are rejected per input during script verification.
 func CheckWitnessContainer(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) error {
+	_, err := inspectWitness(tx, spent, flags)
+	return err
+}
+
+// A successful PSTB classification includes the frame and funding script.
+// Its only witness is d6, so the all-P2PKH reservation cannot apply.
+func inspectWitness(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool, error) {
 	if flags&pstbFlags != 0 && !IsCoinbaseTx(tx) {
-		// DIP-PSTB: every P2PKH spend is a sweep; detect it from the spent
-		// outputs even when the witness is missing.
-		if _, err := checkPSTBInputs(tx, spent, flags); err != nil {
-			return err
+		ok, err := checkPSTBInputs(tx, spent, flags)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			if flags&ScriptVerifyP2MR == 0 {
+				return false, ErrWitnessNotSupported
+			}
+			return true, nil
 		}
 	}
 	if !tx.HasWitness() {
-		return nil
+		return false, nil
 	}
 	if flags&ScriptVerifyP2MR == 0 {
-		return ErrWitnessNotSupported
+		return false, ErrWitnessNotSupported
 	}
 	if IsCoinbaseTx(tx) {
 		// The coinbase reserved value is checked with the block commitment.
-		return nil
+		return false, nil
 	}
 	if allSpentP2PKH(spent) && !PMKBReservationFramingOK(tx) {
-		return ErrBadPMKBReservation
+		return false, ErrBadPMKBReservation
 	}
-	return nil
+	return false, nil
 }
 
 // witnessTxContext carries the per-transaction data that witness input
@@ -208,7 +220,17 @@ type witnessTxContext struct {
 	genesis   [32]byte
 	net       chain.Network
 	// pstbEnv is the branch context for DIP-PSTB sweep checks.
-	pstbEnv *PSTBEnv
+	pstbEnv     *PSTBEnv
+	pstbChecked bool
+}
+
+// Keep the classification local to this immutable transaction and UTXO snapshot.
+// A d6 spend uses its own release/refund digest, never the P2MR sighash cache.
+func checkedWitnessContext(tx *wire.Tx, spent []PrevOut, net chain.Network, isPSTB bool) (*witnessTxContext, error) {
+	if isPSTB {
+		return &witnessTxContext{spent: spent, genesis: GenesisWire(net), net: net, pstbChecked: true}, nil
+	}
+	return newWitnessTxContext(tx, spent, net)
 }
 
 func newWitnessTxContext(tx *wire.Tx, spent []PrevOut, net chain.Network) (*witnessTxContext, error) {
@@ -253,10 +275,12 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 			return fmt.Errorf("script-verify: witness program evaluates false")
 		}
 		if flags&pstbFlags != 0 && ver == p2mr.WitnessVersion && pstb.IsLeaf(in.Witness) {
-			if ok, err := checkPSTBInputs(tx, w.spent, flags); err != nil {
-				return err
-			} else if !ok {
-				return pstb.ErrAnchor
+			if !w.pstbChecked {
+				if ok, err := checkPSTBInputs(tx, w.spent, flags); err != nil {
+					return err
+				} else if !ok {
+					return pstb.ErrAnchor
+				}
 			}
 			return verifyPSTBSpend(tx, w)
 		}
@@ -347,9 +371,29 @@ func TxVerificationCost(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (
 			return 0, err
 		}
 		if ok {
-			return pstbSpendCost(tx)
+			return checkedPSTBCost(tx)
 		}
 	}
+	return p2mrVerificationCost(tx, spent)
+}
+
+func witnessPrecheck(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool, int64, error) {
+	isPSTB, err := inspectWitness(tx, spent, flags)
+	if err != nil {
+		return false, 0, err
+	}
+	if flags&ScriptVerifyP2MR == 0 || IsCoinbaseTx(tx) {
+		return false, 0, nil
+	}
+	if isPSTB {
+		cost, err := checkedPSTBCost(tx)
+		return true, cost, err
+	}
+	cost, err := p2mrVerificationCost(tx, spent)
+	return false, cost, err
+}
+
+func p2mrVerificationCost(tx *wire.Tx, spent []PrevOut) (int64, error) {
 	var total int64
 	for i := range tx.Vin {
 		ver, prog, ok := witnessProgram(spent[i].PkScript)
@@ -526,10 +570,7 @@ func PrecheckBlockBudget(txs []*wire.Tx, height int64, net chain.Network, chainV
 		if _, err := checkTxInputsAtHeight(tx, view, height, net, true); err != nil {
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
-		if err := CheckWitnessContainer(tx, spent, flags); err != nil {
-			return fmt.Errorf("tx %d: %w", i, err)
-		}
-		c, err := TxVerificationCost(tx, spent, flags)
+		_, c, err := witnessPrecheck(tx, spent, flags)
 		if err != nil {
 			return fmt.Errorf("tx %d: %w", i, err)
 		}
