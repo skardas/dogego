@@ -13,15 +13,15 @@ import (
 
 func TestNormalizeInstallerLocale(t *testing.T) {
 	cases := map[string]string{
-		"en":                 "en",
-		"fr":                 "fr",
-		"pt-PT":              "pt-PT",
-		"portuguese":         "pt-PT",
-		"chinesesimplified":  "zh",
-		"Japanese":           "ja",
-		"de-DE":              "de",
-		"nope":               "",
-		"":                   "",
+		"en":                "en",
+		"fr":                "fr",
+		"pt-PT":             "pt-PT",
+		"portuguese":        "pt-PT",
+		"chinesesimplified": "zh",
+		"Japanese":          "ja",
+		"de-DE":             "de",
+		"nope":              "",
+		"":                  "",
 	}
 	for in, want := range cases {
 		if got := normalizeInstallerLocale(in); got != want {
@@ -31,10 +31,7 @@ func TestNormalizeInstallerLocale(t *testing.T) {
 }
 
 func TestSaveInstallerLocaleRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("APPDATA", dir)
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	dir := testUserConfigHome(t)
 	if err := SaveInstallerLocale("french"); err != nil {
 		t.Fatal(err)
 	}
