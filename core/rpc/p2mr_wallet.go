@@ -291,6 +291,9 @@ func execSignP2MRTransaction(chainName string, paths *DataPaths, params []json.R
 		}
 		tx.Vin[i].Witness = w
 		tx.Vin[i].Script = nil
+		if _, err := p2mr.VerifyInput(p2mr.InputContext{Tx: tx, Index: i, Cache: cache, Genesis: genesis}, root); err != nil {
+			return nil, -4, fmt.Sprintf("P2MR signature self-check failed for input %d: %v", i, err)
+		}
 		signed++
 	}
 	ser, err := tx.Serialize()
