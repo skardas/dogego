@@ -107,8 +107,7 @@ func TestPSTBOverlappingRecords(t *testing.T) {
 				if !inBlock(t, n, n.BlockCount(), txid) {
 					t.Fatal("sweep not mined")
 				}
-				// The payment follows one authorization output per legacy input.
-				out := getTxOut(t, n, txid, len(decodeTx(t, raw).Vin)-1, false)
+				out := getTxOut(t, n, txid, 0, false)
 				if out == nil || int64(out.Value*1e8+0.5) != want {
 					t.Fatalf("sweep output %+v, want %d base units", out, want)
 				}

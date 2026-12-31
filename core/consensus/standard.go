@@ -6,9 +6,7 @@
 package consensus
 
 import (
-	"bytes"
 	"dogego/consensus/p2mr"
-	"dogego/consensus/pstb"
 	"errors"
 	"fmt"
 
@@ -216,33 +214,10 @@ func IsStandardTx(tx *wire.Tx, pol StandardPolicy, dustRelayPerKB uint64) error 
 			return fmt.Errorf("%w: dust", ErrNonStandardTx)
 		}
 	}
-	if dataOuts > 1 && dataOuts-pstbAuthOutputs(tx) > 0 {
+	if dataOuts > 1 {
 		return fmt.Errorf("%w: multi-op-return", ErrNonStandardTx)
 	}
 	return nil
-}
-
-// pstbAuthOutputs counts the PSTB v3 authorization outputs of a sweep-shaped
-// transaction: one identical zero-value 6a 20 <M> output per legacy input,
-// first. Consensus checks M itself. Relay allows these data outputs only.
-func pstbAuthOutputs(tx *wire.Tx) int {
-	if pstb.CheckFrame(tx) != nil {
-		return 0
-	}
-	n := len(tx.Vin) - 1
-	if len(tx.Vout) <= n {
-		return 0
-	}
-	first := tx.Vout[0].PkScript
-	if len(first) != 34 || first[0] != 0x6a || first[1] != 32 {
-		return 0
-	}
-	for _, o := range tx.Vout[:n] {
-		if o.Value != 0 || !bytes.Equal(o.PkScript, first) {
-			return 0
-		}
-	}
-	return n
 }
 
 // AreInputsStandard rejects inputs whose script type is unknown and expensive P2SH redeem

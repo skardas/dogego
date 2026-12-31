@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// Package pstb verifies PSTB v3: delayed commitments to signed legacy approvals
-// whose recipient and fee the migration key picks at release.
+// Package pstb verifies PSTB v3: a delayed commitment to a migration key
+// and a set of legacy coins. The recipient and fee are picked at release.
+// Each legacy signature (SIGHASH_NONE) covers every input outpoint, also
+// the commitment outpoint, so it works only next to the owner's commitment.
 package pstb
 
 import (
@@ -22,7 +24,7 @@ const (
 	PQKeySize        = 48
 	LeafVersion      = 0xd6
 	Control          = LeafVersion | 1
-	LegacyHash       = 0x83 // SINGLE | ANYONECANPAY
+	LegacyHash       = 0x02 // NONE, without ANYONECANPAY
 	RecordTag        = "PSTB"
 	TagAuthorization = "DogePQ/PSTB/v3/Authorization"
 	TagRecord        = "DogePQ/PSTB/v3/Record"
@@ -89,14 +91,14 @@ func PaymentQ(sig []byte) int64 {
 	return p2mr.CostSHRINCSStateless
 }
 
-// SweepCost bounds the legacy work. Each 0x83 preimage holds one input,
-// up to n-1 blanked outputs of 9 bytes and one 43-byte authorization output.
+// SweepCost bounds the legacy work. Each 0x02 preimage holds all n+1
+// inputs (one with its 25-byte script) and no outputs.
 func SweepCost(tx *wire.Tx, paymentSig []byte) (q, rest int64, err error) {
 	if len(tx.Vin) < 2 {
 		return 0, 0, ErrCost
 	}
 	n := int64(len(tx.Vin) - 1)
-	l := 4 + 1 + 41 + 25 + int64(compactLen(uint64(n))) + 9*(n-1) + 43 + 4 + 4
+	l := 4 + int64(compactLen(uint64(n+1))) + 41*(n+1) + 25 + int64(compactLen(0)) + 4 + 4
 	chunks := (l + 511) / 512
 	if chunks > (1<<62)/n {
 		return 0, 0, ErrCost
@@ -133,15 +135,14 @@ func MigrationRoot(pq [PQKeySize]byte) ([32]byte, error) {
 	return root, err
 }
 
-// AuthorizationScript is the zero-value output at index i that legacy input i signs.
-func AuthorizationScript(m [32]byte) []byte { return append([]byte{0x6a, 32}, m[:]...) }
-
 // SignedID includes every scriptSig and excludes the later witness. Compute
 // from bytes because a transaction under construction may have a cached ID.
 func SignedID(tx *wire.Tx) [32]byte { return sha256d(tx.SerializeForHash()) }
 
-func Record(m, x [32]byte) [32]byte {
-	return p2mr.TaggedHash(TagRecord, m[:], x[:])
+// Record is C. It binds the plan only. The legacy signatures come later
+// and bind themselves to the funded commitment outpoint.
+func Record(m [32]byte) [32]byte {
+	return p2mr.TaggedHash(TagRecord, m[:])
 }
 
 // SpentOutput is a previous output of a sweep input.
@@ -289,7 +290,7 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 		return zero, err
 	}
 	n := len(t.Vin) - 1
-	if len(spent) != n+1 || len(t.Vout) < n+1 {
+	if len(spent) != n+1 || len(t.Vout) < 1 {
 		return zero, ErrRecord
 	}
 	anchor := spent[n]
@@ -313,15 +314,13 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 			return zero, ErrBirth
 		}
 	}
-	for _, o := range t.Vout[n:] {
+	for _, o := range t.Vout {
 		if len(o.PkScript) > 0 && o.PkScript[0] == 0x6a {
 			return zero, ErrRecord
 		}
 	}
-	// T0: the legacy inputs and the n authorization outputs only.
 	base := *t
 	base.Vin = base.Vin[:n]
-	base.Vout = base.Vout[:n]
 	keys, err := LegacyKeys(&base)
 	if err != nil {
 		return zero, err
@@ -336,13 +335,7 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	}
 	f := refundRoot(w[2])
 	m = BindRefund(m, f)
-	auth := AuthorizationScript(m)
-	for _, o := range t.Vout[:n] {
-		if o.Value != 0 || !bytes.Equal(o.PkScript, auth) {
-			return zero, ErrRecord
-		}
-	}
-	body := FundingBody(Record(m, SignedID(&base)), ctx.Delay, f)
+	body := FundingBody(Record(m), ctx.Delay, f)
 	root := p2mr.LeafHash(LeafVersion, body)
 	if !bytes.Equal(body, w[2]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
 		return zero, ErrRecord

@@ -32,6 +32,7 @@ type recordSigner struct {
 }
 type sweepSigner struct {
 	PublicKeys []string `json:"pubkeys"`
+	Signatures []string `json:"ecdsa_signatures"`
 	Prepare    bool     `json:"prepare"`
 	Payment    string   `json:"shrincs_signature"`
 }

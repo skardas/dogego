@@ -24,18 +24,18 @@ func TestPSTBRecoveryPlan(t *testing.T) {
 		n                   int
 		stateless, stateful int64
 	}{
-		{695, 9785, 9235},
-		{1466, 38866, 38316},
-		{1467, 40359, 39809},
-		{1474, 40548, 39998},
+		{695, 39670, 39120},
+		{697, 39782, 39232},
+		{698, 40536, 39986},
+		{699, 40593, 40043},
 	} {
 		n := tc.n
-		tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, n), Vout: []wire.TxOut{{PkScript: make([]byte, 34)}, {PkScript: pstb.AuthorizationScript([32]byte{})}}}
+		tx := &wire.Tx{Version: 2, Vin: make([]wire.TxIn, n), Vout: []wire.TxOut{{PkScript: make([]byte, 34)}}}
 		plan, err := recoveryPlan(tx, recordSigner{Funding: 1})
 		if len(tx.Vin) != n || (err != nil) != (tc.stateless > p2mr.MaxTxCost) {
 			t.Fatalf("%d inputs: wrong recovery decision or mutated template: %v", n, err)
 		}
-		if err == nil && (plan["sighash"] != 0x83 || plan["stateless_cost"] != tc.stateless) {
+		if err == nil && (plan["sighash"] != 0x02 || plan["stateless_cost"] != tc.stateless) {
 			t.Fatalf("%d inputs: invalid plan %v", n, plan)
 		}
 		tx.Vin = append(tx.Vin, wire.TxIn{})
@@ -145,26 +145,12 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 		amount = 10000000
 		req["funding_koinu"] = amount
 	}
-	plan := record()
-	digest := decode(plan["ecdsa_digests"].([]string)[0])
-	unsigned, err := wire.DeserializeTx(decode(plan["unsigned_tx"]))
-	if err != nil || unsigned.LockTime != 109 || unsigned.Vin[0].Sequence != 0xfffffffe {
-		t.Fatalf("missing legacy height lock: %v", err)
+	// The record needs the public keys only. A legacy signature is refused.
+	req["ecdsa_signatures"] = []string{"00"}
+	if _, c, _ := execCreatePSTBRecord("regtest", paths, nil, []json.RawMessage{inputs, encode(req), addr}); c == 0 {
+		t.Fatal("record accepted legacy signatures")
 	}
-	checkDigest := func(wantMatch bool) {
-		t.Helper()
-		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x83, unsigned, 0)
-		if e != nil || (got == [32]byte(digest)) != wantMatch {
-			t.Fatalf("legacy signing digest, want match=%t: %v", wantMatch, e)
-		}
-	}
-	checkDigest(true)
-	unsigned.LockTime--
-	checkDigest(false)
-	unsigned.LockTime++
-	unsigned.Vin[0].Sequence = wire.SequenceFinal
-	checkDigest(false)
-	req["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
+	delete(req, "ecdsa_signatures")
 	rec := record()
 	if rec["available_koinu"] != 100000000+amount {
 		t.Fatal(rec)
@@ -181,10 +167,42 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	if _, c, m := execGetPSTBAnchor("regtest", paths, []json.RawMessage{ref}); c != 0 {
 		t.Fatal(m)
 	}
-	release := map[string]any{"pubkeys": pubs, "prepare": true}
+	release := map[string]any{"pubkeys": pubs}
 	sweep := func() (any, int, string) {
 		return execCreatePSTBSweep("regtest", paths, nil, []json.RawMessage{inputs, encode(outputs), encode(release), ref})
 	}
+	// Round 1: the legacy digest. It covers the commitment outpoint.
+	planAny, c, m := sweep()
+	if c != 0 {
+		t.Fatal(m)
+	}
+	plan := planAny.(map[string]any)
+	digest := decode(plan["ecdsa_digests"].([]string)[0])
+	unsigned, err := wire.DeserializeTx(decode(plan["unsigned_tx"]))
+	if err != nil || unsigned.LockTime != 109 || unsigned.Vin[0].Sequence != 0xfffffffe || len(unsigned.Vin) != 2 || plan["sighash"] != pstb.LegacyHash {
+		t.Fatalf("missing legacy height lock: %v %v", err, plan)
+	}
+	checkDigest := func(wantMatch bool) {
+		t.Helper()
+		got, e := wire.CalcSignatureHashLegacy(append(script, 0x88, 0xac), 0x02, unsigned, 0)
+		if e != nil || (got == [32]byte(digest)) != wantMatch {
+			t.Fatalf("legacy signing digest, want match=%t: %v", wantMatch, e)
+		}
+	}
+	checkDigest(true)
+	unsigned.LockTime--
+	checkDigest(false)
+	unsigned.LockTime++
+	unsigned.Vin[0].Sequence = wire.SequenceFinal
+	checkDigest(false)
+	unsigned.Vin[0].Sequence = 0xfffffffe
+	unsigned.Vin[1].PrevIdx++
+	checkDigest(false)
+	unsigned.Vin[1].PrevIdx--
+	unsigned.Vout[0].Value--
+	checkDigest(true)
+	release["ecdsa_signatures"] = []string{hex.EncodeToString(ecdsa.Sign(key, digest).Serialize())}
+	release["prepare"] = true
 	if _, c, _ := sweep(); c == 0 {
 		t.Fatal("immature")
 	}
@@ -235,8 +253,9 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	recovery := rec["recovery"].(map[string]any)
 	actualSize := final.(map[string]any)["vsize"].(int)
 	floor := consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), actualSize)
-	if recovery["stateless_vsize"] != actualSize || recovery["stateless_standard_weight"] != true ||
-		recovery["stateless_template_fee_koinu"] != floor {
+	// The record sizes each legacy signature at its largest (72 bytes).
+	if est := recovery["stateless_vsize"].(int); est < actualSize || est > actualSize+2 || recovery["stateless_standard_weight"] != true ||
+		recovery["stateless_template_fee_koinu"].(int64) < floor {
 		t.Fatalf("incorrect recovery estimate for %d vB: %v", actualSize, recovery)
 	}
 	refundParams := []json.RawMessage{ref, encode(1000000)}

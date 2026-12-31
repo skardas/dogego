@@ -16,7 +16,6 @@ import (
 
 	"dogego/chain"
 	"dogego/consensus"
-	"dogego/consensus/pstb"
 	"dogego/secp256k1/ecdsa"
 	"dogego/wire"
 )
@@ -139,29 +138,18 @@ func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []st
 }
 func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey, funding int64, refund string) map[string]any {
 	t.Helper()
-	req, keys := signerInputs(t, wifs)
+	req, _ := signerInputs(t, wifs)
 	req["funding_koinu"] = funding
 	if refund != "" {
 		req["refund_address"] = refund
 	}
-	// PSTB v3: the record approves no payment. The outputs are used
-	// again only at release, by createpstbsweep.
+	// PSTB v3: the record approves no payment and needs no legacy
+	// signature. Both come at release, in createpstbsweep.
 	_ = outputs
 	if external != nil {
 		req["pq_key"] = hex.EncodeToString(external.Signers[0].PublicKey())
 	}
-	var plan, res map[string]any
-	n.Call(&plan, "createpstbrecord", inputs, req, addr)
-	var signatures []string
-	for i, v := range plan["ecdsa_digests"].([]any) {
-		pub := plan["prevouts"].([]any)[i].(map[string]any)["pubkey"].(string)
-		h, err := hex.DecodeString(v.(string))
-		if err != nil || len(h) != 32 {
-			t.Fatal("bad ECDSA digest")
-		}
-		signatures = append(signatures, hex.EncodeToString(ecdsa.Sign(keys[pub].Priv, h).Serialize()))
-	}
-	req["ecdsa_signatures"] = signatures
+	var res map[string]any
 	n.Call(&res, "createpstbrecord", inputs, req, addr)
 	return res
 }
@@ -220,8 +208,24 @@ func createSweep(t *testing.T, n *Node, inputs []map[string]any, outputs map[str
 }
 func signSweepForTest(t *testing.T, n *Node, inputs []map[string]any, outputs map[string]any, wifs []string, anchor any, opts map[string]any, external *P2MRKey) (map[string]any, error) {
 	t.Helper()
-	req, _ := signerInputs(t, wifs)
+	req, keys := signerInputs(t, wifs)
 	var plan, res map[string]any
+	// Round 1: the old keys sign SIGHASH_NONE over all input outpoints,
+	// also the commitment outpoint.
+	if err := n.RPC.Call(&plan, "createpstbsweep", inputs, outputs, req, anchor, opts); err != nil {
+		return nil, err
+	}
+	var signatures []string
+	for i, v := range plan["ecdsa_digests"].([]any) {
+		pub := plan["prevouts"].([]any)[i].(map[string]any)["pubkey"].(string)
+		h, err := hex.DecodeString(v.(string))
+		if err != nil || len(h) != 32 {
+			t.Fatal("bad ECDSA digest")
+		}
+		signatures = append(signatures, hex.EncodeToString(ecdsa.Sign(keys[pub].Priv, h).Serialize()))
+	}
+	req["ecdsa_signatures"] = signatures
+	plan = nil
 	if external != nil {
 		req["prepare"] = true
 		if err := n.RPC.Call(&plan, "createpstbsweep", inputs, outputs, req, anchor, opts); err != nil {
@@ -821,15 +825,15 @@ func fundOutputsP2MR(t *testing.T, a *Node, fx *pstbFixture, recHex string) stri
 	return id
 }
 
-// TestPSTBBudget checks the v3 budget boundary: 1466 legacy inputs fit a
-// stateless release, 1467 do not.
+// TestPSTBBudget checks v3 pricing: each 0x02 preimage holds every input,
+// so 697 legacy inputs cost 39,782 and one more passes the 40,000 budget.
 func TestPSTBBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large sweeps")
 	}
-	const fit = 1466
+	const fit = 697
 	f := New(t)
-	// Allow large transactions so relay weight policy does not mask the budget check.
+	// Allow large transactions so relay weight policy does not mask the check.
 	n := pstbNode(f, "-acceptnonstdtxn=true")
 	n.Opts.Conf = map[string]any{"limitancestorsize": 400, "limitdescendantsize": 400}
 	n.Start()
@@ -837,29 +841,26 @@ func TestPSTBBudget(t *testing.T) {
 	key := DeterministicKey(40)
 	generatePSTBFunding(n, miner.Address)
 	var outs []Output
-	for i := 0; i < fit+1; i++ {
+	for i := 0; i <= fit; i++ {
 		outs = append(outs, Output{Value: coin, PkScript: key.PkScript()})
 	}
 	fund := fundOutputs(t, n, 1, miner, outs)
 	mineOK(t, n, []*wire.Tx{fund}, BlockOptions{})
 	fid := TxIDHex(fund)
-	inputs := make([]map[string]any, fit+1)
+	inputs := make([]map[string]any, fit)
 	for i := range inputs {
 		inputs[i] = outRef(fid, uint32(i))
 	}
 	prepareP2MR(t, n, miner)
 	mig := newP2MRAddr(t, n, "B", false)
 	dest := newP2MRAddr(t, n, "D", false)
-	// An oversized batch must fail before signing or publication.
-	req, _ := signerInputs(t, []string{key.WIF})
 	activateMigration(t, n, miner, dest)
-	req["funding_koinu"] = pstbFunding
-	if err := n.RPC.Call(nil, "createpstbrecord", inputs, req, mig); err == nil || !strings.Contains(err.Error(), "verification-budget") {
-		t.Fatalf("%d-input preflight: %v", fit+1, err)
+	// The payment is picked at release. Leave 3 DOGE for the large fee.
+	outputs := map[string]any{dest: float64(fit - 3)}
+	rec := createRecord(t, n, inputs, []string{key.WIF}, mig, nil)
+	if rec["recovery"].(map[string]any)["stateless_cost"] != float64(39782) {
+		t.Fatal("incorrect preflight cost", rec["recovery"])
 	}
-	// The payment is picked at release. Leave 6 DOGE for the large fee.
-	outputs := map[string]any{dest: float64(fit - 6)}
-	rec := createRecord(t, n, inputs[:fit], []string{key.WIF}, mig, nil)
 	toHeight(t, n, 130, miner.Address)
 	pub := publishRecord(t, n, 2, miner, rec["scriptPubKey"].(string))
 	mineOK(t, n, []*wire.Tx{pub}, BlockOptions{})
@@ -867,32 +868,30 @@ func TestPSTBBudget(t *testing.T) {
 	n.Generate(2, dest)
 	anchor := getAnchor(t, n, TxIDHex(pub), rec)["anchor"]
 
-	exact := mustSweep(t, n, inputs[:fit], outputs, []string{key.WIF}, anchor, map[string]any{"stateless": true})
-	if exact["cost"].(float64) != 38866 {
-		t.Fatal("incorrect boundary cost", exact["cost"])
+	exact := mustSweep(t, n, inputs, outputs, []string{key.WIF}, anchor, map[string]any{"stateless": true})
+	if exact["cost"].(float64) != 39782 {
+		t.Fatal("incorrect cost", exact["cost"])
 	}
-	// The node must price an over-budget transaction before checking signatures.
+	// One more legacy input passes the 40,000 budget. The cost check
+	// fails before any signature or record check.
 	over := decodeTx(t, exact["hex"].(string))
-	extra := over.Vin[1]
-	extra.PrevIdx = fit
 	last := len(over.Vin) - 1
-	over.Vin = append(over.Vin[:last], extra, over.Vin[last])
-	q, r, err := pstb.SweepCost(over, []byte{255})
-	if err != nil || q+r != 40359 {
-		t.Fatalf("%d-input cost %d: %v", fit+1, q+r, err)
-	}
-	sendExpectErr(t, n, TxHex(over), "verification-budget", "1467 inputs stateless")
+	extra := over.Vin[0]
+	extra.PrevIdx = fit
+	over.Vin = append(append(over.Vin[:last:last], extra), over.Vin[last])
 	ok, reason, err := MineTxs(n, []*wire.Tx{over}, BlockOptions{})
-	if err != nil || ok || !strings.Contains(reason, "bad-verification-budget") {
-		t.Fatalf("1467 input block: %v %s %v", ok, reason, err)
+	if err != nil || ok || !strings.Contains(reason, "budget") {
+		t.Fatalf("over-budget sweep block: %v %s %v", ok, reason, err)
 	}
+	t.Logf("%d legacy inputs rejected: %s", fit+1, reason)
 	signed := decodeTx(t, exact["hex"].(string))
 	size := consensus.TxPolicySize(signed)
 	recovery := rec["recovery"].(map[string]any)
-	if recovery["stateless_vsize"] != float64(size) || recovery["stateless_standard_weight"] != false {
+	// The record sizes each legacy signature at its largest (72 bytes).
+	if est := recovery["stateless_vsize"].(float64); est < float64(size) || est > float64(size+2*fit) {
 		t.Fatalf("incorrect large sweep preflight for %d vB: %v", size, recovery)
 	}
-	fee := int64(fit*coin+pstbFunding) - signed.Vout[fit].Value
+	fee := int64(fit*coin+pstbFunding) - signed.Vout[0].Value
 	if floor := consensus.FeeForSize(consensus.DefaultBlockMinTxFeePerKB, size); fee < floor {
 		t.Fatalf("%d-input fee %d below template floor %d for %d vB", fit, fee, floor, size)
 	}

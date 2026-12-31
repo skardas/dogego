@@ -85,11 +85,11 @@ def main():
     assert all(i[2] == 0xfffffffe for i in vin[:n]) and vin[n][2] == N
     p, s, body, control = vin[n][3]
     assert control == b"\xd7" and p == f["P"] and s == f["S"]
-    # Each legacy scriptSig: <DER||0x83> <pubkey>.
+    # Each legacy scriptSig: <DER||0x02> <pubkey>.
     keys = []
     for i in vin[:n]:
         sc = i[1]
-        assert sc[sc[0]] == 0x83
+        assert sc[sc[0]] == 0x02
         keys.append(sc[sc[0]+2:])
     births, values, scripts = [3, 4], [50 * B] * 2, [f["PK0"], f["PK1"]]
     root = leaf(0xd2, bytes.fromhex("0001040101") + tag("DogePQ/SegWitKey/v1", b"\x04" + v(p)))
@@ -97,14 +97,19 @@ def main():
                     for i in range(n))
     m = tag("DogePQ/PSTB/v3/Authorization", f["G"] + root + pack("<qI", B, N) + cs(n) + rows)
     assert m == f["M"], "M"
-    assert all(o == (0, b"\x6a\x20" + m) for o in vout[:n]), "authorization outputs"
-    assert len(vout) > n and all(not s.startswith(b"\x6a") for _, s in vout[n:]), "payments"
-    t0 = stripped(version, vin[:n], vout[:n], lock)
-    assert t0 == f["T0"], "T0"
-    x = double(t0)
-    assert x == f["X"], "X"
-    c = tag("DogePQ/PSTB/v3/Record", m + x)
+    # No output carries M. Payments start at vout 0 and hold no data.
+    assert vout and all(not s.startswith(b"\x6a") for _, s in vout), "payments"
+    # The record binds the plan only. There is no template hash.
+    c = tag("DogePQ/PSTB/v3/Record", m)
     assert c == f["C"] and body == b"PSTB" + pack("<I", N) + c, "C"
+    # SIGHASH_NONE preimage: all outpoints, own script and sequence, other
+    # sequences zero, no outputs. It covers the commitment outpoint.
+    for i in range(n):
+        ins = b"".join(p + (v(scripts[i]) + pack("<I", q) if j == i else b"\x00" + pack("<I", 0))
+                       for j, (p, _, q, _) in enumerate(vin))
+        pre = pack("<I", version) + cs(n + 1) + ins + cs(0) + pack("<I", lock) + pack("<I", 2)
+        assert double(pre) == f["H%d" % i], "legacy digest %d" % i
+        assert len(pre) == 4 + 1 + 41 * (n + 1) + 25 + 1 + 4 + 4, "budget bound"
     r = leaf(0xd6, body)
     assert r == f["ROOT"], "ROOT"
     y = double(stripped(version, vin, vout, lock))
