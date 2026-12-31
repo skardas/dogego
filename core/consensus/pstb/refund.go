@@ -14,7 +14,6 @@ import (
 
 const (
 	refundBodySize = 72
-	tagRefundPlan  = "DogePQ/PSTB/v3/RefundPlan"
 	tagRefund      = "DogePQ/PSTB/v3/Refund"
 )
 
@@ -23,25 +22,17 @@ var ErrRefund = errors.New("pstb-bad-refund")
 // RefundDelay is fixed by the network's sweep delay. No wallet override.
 func RefundDelay(delay int64) int64 { return 30 * delay }
 
-// BindRefund commits the legacy signers to the independent refund key.
-// A nil root preserves every byte of a non-refundable plan.
-func BindRefund(m [32]byte, f *[32]byte) [32]byte {
-	if f == nil {
-		return m
-	}
-	return p2mr.TaggedHash(tagRefundPlan, m[:], f[:])
-}
-
-func FundingBody(c [32]byte, delay int64, f *[32]byte) []byte {
-	b := Body(c, delay)
+// FundingBody is "PSTB" || N || M, plus the refund root F when present.
+func FundingBody(m [32]byte, delay int64, f *[32]byte) []byte {
+	b := Body(m, delay)
 	if f != nil {
 		b = append(b, f[:]...)
 	}
 	return b
 }
 
-func FundingScript(c [32]byte, delay int64, f *[32]byte) []byte {
-	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, FundingBody(c, delay, f)))
+func FundingScript(m [32]byte, delay int64, f *[32]byte) []byte {
+	return p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, FundingBody(m, delay, f)))
 }
 
 func refundRoot(body []byte) *[32]byte {

@@ -185,8 +185,10 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if !consensus.PSTBCommitActive(paths.Utxo.TipHeight(), net) {
 		return nil, -8, "PSTB funding requires a confirmed preparation block"
 	}
-	if req.Funding <= 0 || req.Funding > consensus.MaxMoney {
-		return nil, -8, "positive funding_koinu required"
+	// The funding value is not part of the record. It is only the wallet's
+	// planned value, used for the refund floor and available_koinu.
+	if req.Funding < 0 || req.Funding > consensus.MaxMoney {
+		return nil, -8, "funding_koinu out of range"
 	}
 	keys := make([][]byte, len(coins))
 	for i, c := range coins {
@@ -228,11 +230,10 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	} else if req.RefundKey != "" {
 		return nil, -8, "refund_pubkey requires refund_address"
 	}
-	m, err := pstb.AuthorizationMessage(genesis, root, req.Funding, delay, tx, legacySpent(coins), keys)
+	c, err := pstb.Plan(genesis, root, tx, legacySpent(coins), keys)
 	if err != nil {
 		return nil, -8, err.Error()
 	}
-	m = pstb.BindRefund(m, refund)
 	// No legacy signature yet. The old keys sign at release, because each
 	// SIGHASH_NONE signature covers the funded commitment outpoint.
 	if req.Signatures != nil {
@@ -249,7 +250,6 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	if err != nil {
 		return nil, -8, err.Error()
 	}
-	c := pstb.Record(m)
 	// Estimate the fallback weight with full-size legacy scripts.
 	sized := *tx
 	sized.Vin = append([]wire.TxIn(nil), tx.Vin...)
@@ -268,9 +268,14 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -4, err.Error()
 	}
 	rec := pstbrecords.Record{Funding: req.Funding, RefundAddress: req.RefundAddress,
-		C: hex.EncodeToString(c[:]), M: hex.EncodeToString(m[:]), Base: hex.EncodeToString(tx.SerializeForHash()),
+		C: hex.EncodeToString(c[:]), Base: hex.EncodeToString(tx.SerializeForHash()),
 		MigrationRoot: hex.EncodeToString(root[:]), PQKey: hex.EncodeToString(pq[:]),
 		FirstTxid: txidToRPC(coins[0].prev), FirstVout: coins[0].vout, Birth: birth, Keys: keyHex, Label: label,
+	}
+	// The record is M alone, so the same coins and key give the same record
+	// with or without a refund root. Keep one refund choice per record.
+	if old, ok := st.Get(rec.C); ok && !strings.EqualFold(old.RefundAddress, rec.RefundAddress) {
+		return nil, -8, "this record is already saved with another refund choice: use a new migration key"
 	}
 	// Save the plan before the record is handed to a publisher.
 	if err := st.Put(rec); err != nil {
@@ -281,7 +286,6 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		"record": rec.C, "refund_address": req.RefundAddress, "refund_delay": refundDelay,
 		"funding_koinu": req.Funding, "available_koinu": value, "funding_address": chain.WitnessAddressFromScript(net, pstb.FundingScript(c, delay, refund)),
 		"scriptPubKey":   hex.EncodeToString(pstb.FundingScript(c, delay, refund)),
-		"message":        rec.M,
 		"genesis_wire":   hex.EncodeToString(genesis[:]),
 		"pq_key":         rec.PQKey,
 		"first_outpoint": hex.EncodeToString(a),
@@ -393,9 +397,6 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	refund, err := pstbRefundRoot(net, ref.RefundAddress)
 	if err != nil || !strings.EqualFold(rec.RefundAddress, ref.RefundAddress) {
 		return nil, -8, "refund address differs from signed plan"
-	}
-	if entry.Value != rec.Funding {
-		return nil, -8, "funding amount mismatch"
 	}
 	if rec.FirstTxid != txidToRPC(coins[0].prev) || rec.FirstVout != coins[0].vout {
 		return nil, -8, fmt.Sprintf("createpstbsweep: input 0 must be the record's first coin %s:%d", rec.FirstTxid, rec.FirstVout)

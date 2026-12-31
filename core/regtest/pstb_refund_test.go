@@ -24,7 +24,9 @@ func TestPSTBRefundRace(t *testing.T) {
 	for i, group := range inputs {
 		addr := newP2MRAddr(t, n, "B", false)
 		rec := signFundedPlan(t, n, group, keys[i], fx.migAddr, map[string]any{fx.destAddr: amounts[i]}, nil, coin/10, addr)
-		pub := publishFundedPlan(t, n, int64(2+i), rec["scriptPubKey"].(string), coin/10)
+		// The funding value is not committed. Pay more than planned to the
+		// first record (0.15) and less to the second (0.075).
+		pub := publishFundedPlan(t, n, int64(2+i), rec["scriptPubKey"].(string), []int64{coin/10 + coin/20, coin/10 - coin/40}[i])
 		pubs = append(pubs, pub)
 		refs = append(refs, map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"], "refund_address": addr})
 	}
@@ -60,7 +62,7 @@ func TestPSTBRefundRace(t *testing.T) {
 			t.Fatalf("commitment %d not consumed, tx %s, block %v, in mempool %v", i, id, blockAt(t, n, 431).Tx, inMempool(t, n, id))
 		}
 	}
-	if o := getTxOut(t, n, ids[0], 0, false); o == nil || o.Value != 0.08 {
+	if o := getTxOut(t, n, ids[0], 0, false); o == nil || o.Value != 0.13 {
 		t.Fatal("refund amount", o)
 	}
 	if getTxOut(t, n, TxIDHex(fx.fund), 0, false) == nil || getTxOut(t, n, TxIDHex(fx.fund), 1, false) != nil {

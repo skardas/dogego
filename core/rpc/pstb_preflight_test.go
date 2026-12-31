@@ -152,6 +152,17 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	delete(req, "ecdsa_signatures")
 	rec := record()
+	// The record is M alone. The planned funding value is not inside it.
+	saved := req["funding_koinu"]
+	req["funding_koinu"] = amount + 1
+	if other := record(); other["record"] != rec["record"] || other["scriptPubKey"] != rec["scriptPubKey"] {
+		t.Fatal("funding value changed the record")
+	}
+	req["funding_koinu"] = saved
+	rec = record()
+	if _, ok := rec["message"]; ok {
+		t.Fatal("message field should be gone")
+	}
 	if rec["available_koinu"] != 100000000+amount {
 		t.Fatal(rec)
 	}
@@ -161,8 +172,10 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 		t.Fatal("record accepted planned outputs")
 	}
 	delete(req, "planned_outputs")
+	// The commitment holds more than the planned value. That is allowed.
+	funded := amount + 777
 	ref := encode(map[string]any{"txid": txidToRPC(fund), "vout": 1, "record": rec["record"], "refund_address": refundAddress})
-	u.AddUtxoForTest([36]byte(pstb.Outpoint(fund, 1)), store.UtxoEntry{Height: 111, Value: amount, PkScript: decode(rec["scriptPubKey"])})
+	u.AddUtxoForTest([36]byte(pstb.Outpoint(fund, 1)), store.UtxoEntry{Height: 111, Value: funded, PkScript: decode(rec["scriptPubKey"])})
 	u.SetTipHeightForTest(119)
 	if _, c, m := execGetPSTBAnchor("regtest", paths, []json.RawMessage{ref}); c != 0 {
 		t.Fatal(m)
@@ -221,7 +234,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	if c != 0 {
 		t.Fatal(m)
 	}
-	if final.(map[string]any)["fee_koinu"] != amount {
+	if final.(map[string]any)["fee_koinu"] != funded {
 		t.Fatal("fee", final)
 	}
 	// The same record pays a new amount after a new release signature.
@@ -245,7 +258,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 	}
 	delete(release, "prepare")
 	release["shrincs_signature"] = hex.EncodeToString(sig2)
-	if res2, c, m := sweep(); c != 0 || res2.(map[string]any)["fee_koinu"] != amount+50000000 {
+	if res2, c, m := sweep(); c != 0 || res2.(map[string]any)["fee_koinu"] != funded+50000000 {
 		t.Fatal("second sweep", m, res2)
 	}
 	outputs = paid
@@ -353,7 +366,7 @@ func testPSTBFundedRPC(t *testing.T, mode string) {
 		}
 		raw := decode(response["hex"])
 		tx, e := wire.DeserializeTx(raw)
-		if e != nil || len(tx.Vin) != 1 || tx.Vin[0].Sequence != 300 || tx.Vout[0].Value != 9000000 || chain.WitnessAddressFromScript(net, tx.Vout[0].PkScript) != refundAddress {
+		if e != nil || len(tx.Vin) != 1 || tx.Vin[0].Sequence != 300 || tx.Vout[0].Value != funded-1000000 || chain.WitnessAddressFromScript(net, tx.Vout[0].PkScript) != refundAddress {
 			t.Fatal("bad refund", e)
 		}
 	}

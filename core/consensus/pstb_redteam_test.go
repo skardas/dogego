@@ -65,9 +65,16 @@ type rtWorld struct {
 	view mapView
 }
 
-// commit builds the record for the coins and the party, and funds it at
+// commit builds the plan for the coins and the party, and funds it at
 // the given outpoint and height. Only public data is needed.
 func (w *rtWorld) commit(p *rtParty, coins []rtCoin, at [32]byte, vout uint32, height int64) []byte {
+	w.t.Helper()
+	return w.commitWith(p, coins, at, vout, height, rtFunding, rtDelay, nil)
+}
+
+// commitWith also picks the funding value, the delay in the body and the
+// refund root. None of them is inside M.
+func (w *rtWorld) commitWith(p *rtParty, coins []rtCoin, at [32]byte, vout uint32, height, value, delay int64, f *[32]byte) []byte {
 	w.t.Helper()
 	tx := &wire.Tx{Version: 2, LockTime: rtLock}
 	spent := make([]pstb.SpentOutput, len(coins))
@@ -77,13 +84,31 @@ func (w *rtWorld) commit(p *rtParty, coins []rtCoin, at [32]byte, vout uint32, h
 		spent[i] = pstb.SpentOutput{Height: c.height, Value: c.value, PkScript: c.script()}
 		keys[i] = c.pub()
 	}
-	m, err := pstb.AuthorizationMessage(GenesisWire(w.net), p.root, rtFunding, rtDelay, tx, spent, keys)
+	m, err := pstb.Plan(GenesisWire(w.net), p.root, tx, spent, keys)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	c := pstb.Record(m)
-	w.view[outpointKey(at, vout)] = PrevOut{Height: height, Value: rtFunding, PkScript: pstb.FundingScript(c, rtDelay, nil)}
-	return pstb.FundingBody(c, rtDelay, nil)
+	w.view[outpointKey(at, vout)] = PrevOut{Height: height, Value: value, PkScript: pstb.FundingScript(m, delay, f)}
+	return pstb.FundingBody(m, delay, f)
+}
+
+// refund builds and signs a refund of the commitment to the party's root.
+func (w *rtWorld) refund(p *rtParty, body []byte, at [32]byte, vout uint32, pay, height int64) *wire.Tx {
+	w.t.Helper()
+	sig := make([]byte, shrincs.StatelessSignatureSize)
+	sig[0] = shrincs.StatelessIndicator
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: at, PrevIdx: vout, Sequence: uint32(pstb.RefundDelay(rtDelay)), Witness: [][]byte{p.pq[:], sig, body, {pstb.Control}}}},
+		Vout: []wire.TxOut{{Value: pay, PkScript: p2mr.ScriptPubKey(p.root)}}}
+	e := w.view[outpointKey(at, vout)]
+	ctx := pstb.Context{Genesis: GenesisWire(w.net), Height: height, CommitHeight: 99, ActivationHeight: 110, Delay: rtDelay}
+	d, err := pstb.RefundDigest(ctx, tx, pstb.SpentOutput{Value: e.Value, Height: e.Height, PkScript: e.PkScript})
+	if err == nil {
+		tx.Vin[0].Witness[1], err = p.signer.Sign(d)
+	}
+	if err != nil {
+		w.t.Logf("refund not signable: %v", err)
+	}
+	return tx
 }
 
 // frame builds the sweep without any signature.
@@ -401,6 +426,136 @@ func TestPSTBRedTeam(t *testing.T) {
 	tx = rtClone(honest)
 	tx.Vin = tx.Vin[:3]
 	reject("8 no commitment input", tx, "")
+	// 9. The simple commitment: F, B and N are outside M.
+	// a. The victim's M with the attacker's refund root F, funded by the
+	// attacker at another outpoint. The owner's existing signatures name
+	// outpoint O, so they do not work there.
+	af := attacker.root
+	o3 := [32]byte{0xd1}
+	fbody := w.commitWith(owner, coins, o3, 0, 111, rtFunding, rtDelay, &af)
+	if !bytes.Equal(fbody[:40], body) {
+		t.Fatal("expected the same M under another refund root")
+	}
+	tx = w.frame(owner, coins, fbody, o3, 0, total-rtFunding)
+	for i := range sigs {
+		tx.Vin[i].Script = bytes.Clone(sigs[i])
+	}
+	w.release(owner, tx, h)
+	reject("9a victim M + attacker F, existing signatures", tx, "input 0")
+	// The owner's commitment O with the attacker's F in the witness body.
+	tx = rtClone(honest)
+	tx.Vin[3].Witness[2] = bytes.Clone(fbody)
+	reject("9a owner outpoint, body with attacker F", tx, "")
+	// A tricked victim signs the legacy inputs for O3. The attacker still
+	// has no release signature: its own key does not match R inside M.
+	tricked := w.frame(owner, coins, fbody, o3, 0, 1)
+	for i, c := range coins {
+		w.signLegacy(tricked, i, c)
+	}
+	reject("9a tricked legacy signatures, no release signature", tricked, "")
+	tx = rtClone(tricked)
+	tx.Vin[3].Witness[0] = attacker.pq[:]
+	reject("9a tricked legacy signatures, attacker key", tx, "")
+	// Only the owner's key releases it, to the owner's outputs.
+	tricked.Vout[0].Value = total - rtFunding
+	w.release(owner, tricked, h)
+	if err := w.check(tricked, h); err != nil {
+		t.Fatalf("9a: owner release at the attacker-funded commitment: %v", err)
+	}
+	// The refund of O3 pays only the commitment value to the attacker's F.
+	const refundAt = 111 + 30*rtDelay
+	if err := w.check(w.refund(attacker, fbody, o3, 0, rtFunding-1000000, refundAt), refundAt); err != nil {
+		t.Fatalf("9a: attacker refund of its own funding: %v", err)
+	}
+	if err := w.check(w.refund(attacker, fbody, o3, 0, rtFunding-1000000, refundAt), refundAt-1); !errors.Is(err, pstb.ErrImmature) {
+		t.Fatal("ATTACK SUCCEEDED: early refund")
+	}
+	if err := w.check(w.refund(owner, fbody, o3, 0, rtFunding-1000000, refundAt), refundAt); err == nil {
+		t.Fatal("ATTACK SUCCEEDED: refund to a root that is not F")
+	}
+	// The attacker cannot refund the owner's commitment O (no F there).
+	if err := w.check(w.refund(attacker, body, o, 0, rtFunding-1000000, refundAt), refundAt); err == nil {
+		t.Fatal("ATTACK SUCCEEDED: refund of a commitment without F")
+	}
+	if err := w.check(w.refund(attacker, fbody, o, 0, rtFunding-1000000, refundAt), refundAt); err == nil {
+		t.Fatal("ATTACK SUCCEEDED: refund of the owner's commitment with a swapped body")
+	}
+	t.Log("9a tricked victim: sweep still needs the owner's key; only the refund of the attacker's own funding goes to F")
+
+	// b. Any positive funding value. The sweep is valid, the fee counts the
+	// real value, and the refund returns the real value.
+	of := owner.root
+	for i, value := range []int64{1000, rtFunding / 3, 9 * rtFunding} {
+		at := [32]byte{0xe0, byte(i)}
+		vb := w.commitWith(owner, coins, at, 0, 111, value, rtDelay, &of)
+		const fee = 5000000
+		x := w.frame(owner, coins, vb, at, 0, 150*rtFunding+value-fee)
+		for j, c := range coins {
+			w.signLegacy(x, j, c)
+		}
+		w.release(owner, x, h)
+		if err := w.check(x, h); err != nil {
+			t.Fatalf("9b funding %d: %v", value, err)
+		}
+		sp, _ := resolveSpent(x, w.view)
+		got := -x.Vout[0].Value
+		for _, p := range sp {
+			got += p.Value
+		}
+		if got != fee {
+			t.Fatalf("9b funding %d: fee %d", value, got)
+		}
+		// One koinu more than the inputs hold is refused.
+		x.Vout[0].Value += fee + 1
+		w.release(owner, x, h)
+		if err := CheckTxInputsAtHeight(x, w.view, h, w.net); err == nil {
+			t.Fatalf("ATTACK SUCCEEDED: funding %d: outputs above inputs", value)
+		}
+		if value > 1000000 {
+			if err := w.check(w.refund(owner, vb, at, 0, value-1000000, refundAt), refundAt); err != nil {
+				t.Fatalf("9b refund of funding %d: %v", value, err)
+			}
+		}
+		// The owner's signatures for another value's outpoint do not move.
+		x = w.frame(owner, coins, vb, at, 0, 1)
+		for j := range sigs {
+			x.Vin[j].Script = bytes.Clone(sigs[j])
+		}
+		w.release(owner, x, h)
+		reject("9b other funding value, existing signatures", x, "input 0")
+	}
+
+	// c. The same M with another N in the body. A short N would skip the
+	// wait, so the body N must be the network N.
+	for i, n := range []int64{1, 5, 9, 11, 1440} {
+		at := [32]byte{0xf0, byte(i)}
+		nb := w.commitWith(owner, coins, at, 0, 111, rtFunding, n, nil)
+		for _, seq := range []uint32{rtDelay, uint32(n)} {
+			x := w.frame(owner, coins, nb, at, 0, total-rtFunding)
+			x.Vin[3].Sequence = seq
+			for j, c := range coins {
+				w.signLegacy(x, j, c)
+			}
+			// Sign the release directly: the wallet path refuses this body.
+			sp, _ := resolveSpent(x, w.view)
+			cs := make([]pstb.SpentOutput, len(sp))
+			for j, p := range sp {
+				cs[j] = pstb.SpentOutput{Height: p.Height, Value: p.Value, PkScript: p.PkScript}
+			}
+			root, _ := p2mr.ParseScriptPubKey(sp[3].PkScript)
+			sig, err := owner.signer.Sign(pstb.PaymentDigest(GenesisWire(w.net), x, cs, root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.Vin[3].Witness[1] = sig
+			if err := w.check(x, 111+1440); err == nil {
+				t.Fatalf("ATTACK SUCCEEDED: body N=%d with sequence %d", n, seq)
+			} else if seq == rtDelay {
+				t.Logf("9c body N=%-4d rejected: %v", n, err)
+			}
+		}
+	}
+
 	// The honest sweep is still valid after all of this.
 	if err := w.check(honest, h); err != nil {
 		t.Fatal(err)

@@ -41,7 +41,7 @@ type v3Fixture struct {
 	spent  []SpentOutput
 	keys   []*secp256k1.PrivateKey
 	signer *p2mr.SHRINCSSigner
-	m, c   [32]byte
+	m      [32]byte
 	ctx    Context
 }
 
@@ -90,16 +90,14 @@ func newV3(t *testing.T, refund *[32]byte) *v3Fixture {
 		f.keys = append(f.keys, k)
 		pubs = append(pubs, pub)
 	}
-	m, err := AuthorizationMessage(vecGenesis, r, vecAmount, vecDelay, tx, f.spent, pubs)
+	f.m, err = Plan(vecGenesis, r, tx, f.spent, pubs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.m = BindRefund(m, refund)
 	// The record needs no legacy signature. Fund it first.
-	f.c = Record(f.m)
-	body := FundingBody(f.c, vecDelay, refund)
+	body := FundingBody(f.m, vecDelay, refund)
 	anchor := sha256.Sum256([]byte("test funding transaction"))
-	f.spent = append(f.spent, SpentOutput{Height: 100, Value: vecAmount, PkScript: FundingScript(f.c, vecDelay, refund)})
+	f.spent = append(f.spent, SpentOutput{Height: 100, Value: vecAmount, PkScript: FundingScript(f.m, vecDelay, refund)})
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
 	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: anchor, Sequence: vecDelay, Witness: [][]byte{pq[:], frame, body, {Control}}})
@@ -179,7 +177,7 @@ func TestDIPVector(t *testing.T) {
 		b    []byte
 	}{
 		{"G", vecGenesis[:]}, {"P", w[0]}, {"S", w[1]}, {"TX", raw},
-		{"M", f.m[:]}, {"C", f.c[:]}, {"ROOT", f.spent[2].PkScript[2:]}, {"Y", y[:]}, {"D", d[:]},
+		{"M", f.m[:]}, {"ROOT", f.spent[2].PkScript[2:]}, {"Y", y[:]}, {"D", d[:]},
 		{"PK0", f.spent[0].PkScript}, {"PK1", f.spent[1].PkScript},
 	}
 	for i := range f.keys {
@@ -248,9 +246,12 @@ func TestSweepRules(t *testing.T) {
 	spent[1].Height++
 	reject("changed birth", ErrRecord)
 	spent[1].Height--
+	// The funding value is free, but the release signature covers it.
 	spent[2].Value++
-	reject("changed funding amount", ErrRecord)
-	spent[2].Value--
+	reject("changed funding amount", ErrPaymentSig)
+	spent[2].Value = 0
+	reject("zero funding", ErrRecord)
+	spent[2].Value = vecAmount
 	tx.Vin[2].PrevIdx++
 	reject("release for another outpoint", ErrPaymentSig)
 	tx.Vin[2].PrevIdx--
@@ -343,6 +344,58 @@ func TestSweepRefundPlan(t *testing.T) {
 	}
 	if len(f.tx.Vin[2].Witness[2]) != refundBodySize {
 		t.Fatal("refund body expected")
+	}
+	// The refund root is not inside M. It changes only the body and root.
+	plain := newV3(t, nil)
+	if f.m != plain.m || bytes.Equal(f.spent[2].PkScript, plain.spent[2].PkScript) {
+		t.Fatal("same M and another root expected")
+	}
+	// Another refund root, or none, in the witness body: the body no
+	// longer matches the funded script.
+	for name, body := range map[string][]byte{
+		"other F": FundingBody(f.m, vecDelay, &[32]byte{6}),
+		"no F":    FundingBody(f.m, vecDelay, nil),
+	} {
+		tx := cloneTx(f.tx)
+		tx.Vin[2].Witness[2] = body
+		if err := VerifySweep(f.ctx, tx, f.spent); !errors.Is(err, ErrRecord) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// The body must hold the network delay N. Another N is refused even when
+// the funded script matches that body.
+func TestSweepBodyDelay(t *testing.T) {
+	for _, n := range []int64{1, vecDelay - 1, vecDelay + 1, 65535} {
+		f := newV3(t, nil)
+		body := FundingBody(f.m, n, nil)
+		f.tx.Vin[2].Witness[2] = body
+		f.spent[2].PkScript = FundingScript(f.m, n, nil)
+		if err := VerifySweep(f.ctx, f.tx, f.spent); err == nil {
+			t.Fatalf("body N=%d with network sequence accepted", n)
+		}
+		f.tx.Vin[2].Sequence = uint32(n)
+		if err := VerifySweep(f.ctx, f.tx, f.spent); err == nil {
+			t.Fatalf("body N=%d with matching sequence accepted", n)
+		}
+	}
+}
+
+// The funding value is free. A smaller or larger commitment gives a valid
+// sweep, and the value goes to the fee or the payments.
+func TestSweepAnyFundingValue(t *testing.T) {
+	for _, value := range []int64{1, vecAmount / 2, 7 * vecAmount} {
+		f := newV3(t, nil)
+		f.spent[2].Value = value
+		f.tx.Vout[0].Value = 100*vecAmount + value - 10000000
+		if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrPaymentSig) {
+			t.Fatalf("old release signature for value %d: %v", value, err)
+		}
+		f.sign(t)
+		if err := VerifySweep(f.ctx, f.tx, f.spent); err != nil || !legacyOK(f.tx, f.spent) {
+			t.Fatalf("value %d: %v", value, err)
+		}
 	}
 }
 

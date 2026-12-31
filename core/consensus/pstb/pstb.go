@@ -21,14 +21,13 @@ import (
 )
 
 const (
-	PQKeySize        = 48
-	LeafVersion      = 0xd6
-	Control          = LeafVersion | 1
-	LegacyHash       = 0x02 // NONE, without ANYONECANPAY
-	RecordTag        = "PSTB"
-	TagAuthorization = "DogePQ/PSTB/v3/Authorization"
-	TagRecord        = "DogePQ/PSTB/v3/Record"
-	TagPayment       = "DogePQ/PSTB/v3/Release"
+	PQKeySize   = 48
+	LeafVersion = 0xd6
+	Control     = LeafVersion | 1
+	LegacyHash  = 0x02 // NONE, without ANYONECANPAY
+	RecordTag   = "PSTB"
+	TagPlan     = "DogePQ/PSTB/v3/Plan"
+	TagPayment  = "DogePQ/PSTB/v3/Release"
 )
 const (
 	DelayMainnet int64 = 1440
@@ -139,12 +138,6 @@ func MigrationRoot(pq [PQKeySize]byte) ([32]byte, error) {
 // from bytes because a transaction under construction may have a cached ID.
 func SignedID(tx *wire.Tx) [32]byte { return sha256d(tx.SerializeForHash()) }
 
-// Record is C. It binds the plan only. The legacy signatures come later
-// and bind themselves to the funded commitment outpoint.
-func Record(m [32]byte) [32]byte {
-	return p2mr.TaggedHash(TagRecord, m[:])
-}
-
 // SpentOutput is a previous output of a sweep input.
 type SpentOutput struct {
 	Height   int64
@@ -249,17 +242,16 @@ func appendCoin(b []byte, s SpentOutput) []byte {
 	return appendVar(binary.LittleEndian.AppendUint64(b, uint64(s.Value)), s.PkScript)
 }
 
-// AuthorizationMessage authenticates all the ordered legacy inputs via the final
-// signed output, even though each signature permits the late funding input.
-func AuthorizationMessage(g, root [32]byte, amount, delay int64, t *wire.Tx, spent []SpentOutput, keys [][]byte) ([32]byte, error) {
+// Plan is M, the only commitment hash. It names the chain, the migration
+// root and every ordered legacy coin with its key. The delay and the
+// refund root sit next to M in the body. The funding value is free.
+func Plan(g, root [32]byte, t *wire.Tx, spent []SpentOutput, keys [][]byte) ([32]byte, error) {
 	var zero [32]byte
-	if len(spent) == 0 || len(t.Vin) != len(spent) || len(keys) != len(spent) || amount <= 0 || delay <= 0 || delay > 65535 {
+	if len(spent) == 0 || len(t.Vin) != len(spent) || len(keys) != len(spent) {
 		return zero, ErrRecord
 	}
 	b := append([]byte{}, g[:]...)
 	b = append(b, root[:]...)
-	b = binary.LittleEndian.AppendUint64(b, uint64(amount))
-	b = binary.LittleEndian.AppendUint32(b, uint32(delay))
 	b = appendCompact(b, uint64(len(keys)))
 	for i, s := range spent {
 		if s.Height <= 0 || s.Height > int64(^uint32(0)) {
@@ -270,7 +262,7 @@ func AuthorizationMessage(g, root [32]byte, amount, delay int64, t *wire.Tx, spe
 		b = binary.LittleEndian.AppendUint32(b, uint32(s.Height))
 		b = appendVar(appendCoin(b, s), keys[i])
 	}
-	return p2mr.TaggedHash(TagAuthorization, b), nil
+	return p2mr.TaggedHash(TagPlan, b), nil
 }
 
 func PaymentDigest(g [32]byte, t *wire.Tx, spent []SpentOutput, root [32]byte) [32]byte {
@@ -294,6 +286,9 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 		return zero, ErrRecord
 	}
 	anchor := spent[n]
+	if anchor.Value <= 0 {
+		return zero, ErrRecord
+	}
 	in := t.Vin[n]
 	w := in.Witness
 	if ctx.Delay <= 0 || ctx.Delay > 65535 || int64(in.Sequence) != ctx.Delay || ctx.CommitHeight <= 0 || anchor.Height < ctx.CommitHeight {
@@ -329,13 +324,13 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	if err != nil {
 		return zero, err
 	}
-	m, err := AuthorizationMessage(ctx.Genesis, r, anchor.Value, ctx.Delay, &base, spent[:n], keys)
+	m, err := Plan(ctx.Genesis, r, &base, spent[:n], keys)
 	if err != nil {
 		return zero, err
 	}
-	f := refundRoot(w[2])
-	m = BindRefund(m, f)
-	body := FundingBody(Record(m), ctx.Delay, f)
+	// The body holds the network delay, M and the optional refund root.
+	// The legacy signatures cover the commitment outpoint, and so this body.
+	body := FundingBody(m, ctx.Delay, refundRoot(w[2]))
 	root := p2mr.LeafHash(LeafVersion, body)
 	if !bytes.Equal(body, w[2]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
 		return zero, ErrRecord

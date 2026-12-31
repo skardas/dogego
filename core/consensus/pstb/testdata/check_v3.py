@@ -95,13 +95,13 @@ def main():
     root = leaf(0xd2, bytes.fromhex("0001040101") + tag("DogePQ/SegWitKey/v1", b"\x04" + v(p)))
     rows = b"".join(vin[i][0] + pack("<I", births[i]) + pack("<q", values[i]) + v(scripts[i]) + v(keys[i])
                     for i in range(n))
-    m = tag("DogePQ/PSTB/v3/Authorization", f["G"] + root + pack("<qI", B, N) + cs(n) + rows)
+    # One plan hash. The funding value and the delay are not inside it.
+    m = tag("DogePQ/PSTB/v3/Plan", f["G"] + root + cs(n) + rows)
     assert m == f["M"], "M"
     # No output carries M. Payments start at vout 0 and hold no data.
     assert vout and all(not s.startswith(b"\x6a") for _, s in vout), "payments"
-    # The record binds the plan only. There is no template hash.
-    c = tag("DogePQ/PSTB/v3/Record", m)
-    assert c == f["C"] and body == b"PSTB" + pack("<I", N) + c, "C"
+    # The body holds M itself, after the network delay.
+    assert body == b"PSTB" + pack("<I", N) + m and len(body) == 40, "body"
     # SIGHASH_NONE preimage: all outpoints, own script and sequence, other
     # sequences zero, no outputs. It covers the commitment outpoint.
     for i in range(n):
