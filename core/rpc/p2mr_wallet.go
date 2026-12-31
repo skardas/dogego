@@ -22,6 +22,7 @@ import (
 //	listp2mraddresses
 //	signp2mrtransaction "hex" ( [{"txid","vout","scriptPubKey","amount"},...] )
 //	getp2mrinfo
+//	setp2mrseed ( "mnemonic" "passphrase" {"account":n,"gap":n,"rescan":bool} )  (p2mr_seed.go)
 
 func p2mrStore(paths *DataPaths) (*p2mrkeys.Store, error) {
 	if paths == nil || paths.ChainDataDir == "" {
@@ -78,6 +79,10 @@ func p2mrEntryJSON(net chain.Network, s *p2mrkeys.Store, e *p2mrkeys.Entry) (map
 	}
 	if e.Label != "" {
 		out["label"] = e.Label
+	}
+	if e.SeedPath != "" {
+		out["purpose"] = e.Purpose
+		out["seed_path"] = e.SeedPath
 	}
 	return out, nil
 }

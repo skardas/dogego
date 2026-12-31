@@ -45,11 +45,24 @@ type Entry struct {
 	Stateful bool   `json:"stateful,omitempty"`
 	Keys     []Key  `json:"keys"`
 	Label    string `json:"label,omitempty"`
+	// Purpose and SeedPath are set for keys derived from the seed.
+	Purpose  string `json:"purpose,omitempty"`
+	SeedPath string `json:"seed_path,omitempty"`
+}
+
+// SeedState is the account node of a DogePQ seed (see seed.go) and the next
+// index of each "policy/purpose".
+type SeedState struct {
+	Account   uint32            `json:"account"`
+	Key       string            `json:"key"`
+	ChainCode string            `json:"chain_code"`
+	Next      map[string]uint32 `json:"next"`
 }
 
 type fileFormat struct {
-	Version int      `json:"version"`
-	Entries []*Entry `json:"entries"`
+	Version int        `json:"version"`
+	Entries []*Entry   `json:"entries"`
+	Seed    *SeedState `json:"seed,omitempty"`
 }
 
 // Store is a file-backed keystore. It is safe for concurrent use.
@@ -57,6 +70,7 @@ type Store struct {
 	mu       sync.Mutex
 	path     string
 	entries  []*Entry
+	seed     *SeedState
 	diskHash [32]byte
 	// states holds the one StatefulSigner of each stateful SHRINCS key
 	// (keyed by root and key index). shrincs requires a single signer per
@@ -102,6 +116,7 @@ func Open(dir string) (*Store, error) {
 			return nil, fmt.Errorf("p2mr wallet: %w", err)
 		}
 		s.entries = f.Entries
+		s.seed = f.Seed
 		s.diskHash = sha256.Sum256(b)
 	case errors.Is(err, os.ErrNotExist):
 	default:
@@ -112,7 +127,7 @@ func Open(dir string) (*Store, error) {
 }
 
 func (s *Store) saveLocked() error {
-	b, err := json.MarshalIndent(fileFormat{Version: 1, Entries: s.entries}, "", "  ")
+	b, err := json.MarshalIndent(fileFormat{Version: 1, Entries: s.entries, Seed: s.seed}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -187,8 +202,19 @@ func (s *Store) liveLocked(root string) *Entry {
 }
 
 // New generates keys for policy ("A".."D") and stores the entry. stateful
-// selects SHRINCS stateful signing for policies B and D.
+// selects SHRINCS stateful signing for policies B and D. With a seed the keys
+// come from the next receive index of the policy, otherwise from the OS RNG.
 func (s *Store) New(policy string, stateful bool, label string) (*Entry, error) {
+	s.mu.Lock()
+	seeded := s.seed != nil
+	var index uint32
+	if seeded {
+		index = s.seed.Next[policy+"/receive"]
+	}
+	s.mu.Unlock()
+	if seeded {
+		return s.newSeeded(policy, "receive", index, stateful, label, true)
+	}
 	pol, err := p2mr.ParsePolicy(policy)
 	if err != nil {
 		return nil, err
@@ -211,6 +237,58 @@ func (s *Store) New(policy string, stateful bool, label string) (*Entry, error) 
 		}
 		e.Keys = append(e.Keys, Key{Suite: suite, Secret: hex.EncodeToString(secret)})
 	}
+	return s.add(e, stateful, nil)
+}
+
+// NewAt stores the seed keys of policy/purpose at index (stateless). An
+// existing entry for the same keys is returned unchanged.
+func (s *Store) NewAt(policy, purpose string, index uint32) (*Entry, error) {
+	return s.newSeeded(policy, purpose, index, false, "", false)
+}
+
+func (s *Store) newSeeded(policy, purpose string, index uint32, stateful bool, label string, advance bool) (*Entry, error) {
+	pol, err := p2mr.ParsePolicy(policy)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	st := s.seed
+	s.mu.Unlock()
+	if st == nil {
+		return nil, errors.New("p2mr wallet: no seed")
+	}
+	node, err := st.node()
+	if err != nil {
+		return nil, err
+	}
+	e := &Entry{Policy: policy, Stateful: stateful, Label: label, Purpose: purpose,
+		SeedPath: SeedPath(st.Account, policy, purpose, index)}
+	for i, suite := range pol.Suites() {
+		anchor, err := node.Anchor(policy, purpose, index, i)
+		if err != nil {
+			return nil, err
+		}
+		secret, err := ClauseSecret(suite, anchor)
+		if err != nil {
+			return nil, err
+		}
+		e.Keys = append(e.Keys, Key{Suite: suite, Secret: hex.EncodeToString(secret)})
+	}
+	var bump func()
+	if advance {
+		key := policy + "/" + purpose
+		bump = func() {
+			if s.seed.Next[key] <= index {
+				s.seed.Next[key] = index + 1
+			}
+		}
+	}
+	return s.add(e, stateful, bump)
+}
+
+// add computes the leaf of e, enrols stateful keys and saves e. update runs
+// under the lock before the save.
+func (s *Store) add(e *Entry, stateful bool, update func()) (*Entry, error) {
 	signers, err := s.signersLocked(e, false)
 	if err != nil {
 		return nil, err
@@ -219,6 +297,14 @@ func (s *Store) New(policy string, stateful bool, label string) (*Entry, error) 
 	if err != nil {
 		return nil, err
 	}
+	e.Body = hex.EncodeToString(body)
+	e.Root = hex.EncodeToString(root[:])
+	s.mu.Lock()
+	if old := s.liveLocked(e.Root); old != nil && update == nil {
+		s.mu.Unlock()
+		return copyEntry(old), nil
+	}
+	s.mu.Unlock()
 	if stateful {
 		for _, signer := range signers {
 			if sg, ok := signer.(*p2mr.SHRINCSSigner); ok {
@@ -228,16 +314,113 @@ func (s *Store) New(policy string, stateful bool, label string) (*Entry, error) 
 			}
 		}
 	}
-	e.Body = hex.EncodeToString(body)
-	e.Root = hex.EncodeToString(root[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries = append(s.entries, e)
+	var prevNext map[string]uint32
+	if update != nil {
+		prevNext = make(map[string]uint32, len(s.seed.Next))
+		for k, v := range s.seed.Next {
+			prevNext[k] = v
+		}
+		update()
+	}
+	exists := s.liveLocked(e.Root) != nil
+	if !exists {
+		s.entries = append(s.entries, e)
+	}
 	if err := s.saveLocked(); err != nil {
-		s.entries = s.entries[:len(s.entries)-1]
+		if !exists {
+			s.entries = s.entries[:len(s.entries)-1]
+		}
+		if prevNext != nil {
+			s.seed.Next = prevNext
+		}
 		return nil, err
 	}
+	if exists {
+		return copyEntry(s.liveLocked(e.Root)), nil
+	}
 	return copyEntry(e), nil
+}
+
+// HasSeed reports whether new keys come from a seed.
+func (s *Store) HasSeed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seed != nil
+}
+
+// SetSeed stores the account node of a BIP39 seed. A store keeps one seed.
+func (s *Store) SetSeed(seed []byte, account uint32) error {
+	if account >= hardened {
+		return errors.New("p2mr wallet: invalid account")
+	}
+	node, err := AccountNode(seed, account)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seed != nil {
+		return errors.New("p2mr wallet: this wallet already has a P2MR seed")
+	}
+	s.seed = &SeedState{Account: account, Key: hex.EncodeToString(node.Key[:]),
+		ChainCode: hex.EncodeToString(node.ChainCode[:]), Next: map[string]uint32{}}
+	if err := s.saveLocked(); err != nil {
+		s.seed = nil
+		return err
+	}
+	return nil
+}
+
+// SetNext raises the next index of policy/purpose to at least next.
+func (s *Store) SetNext(policy, purpose string, next uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seed == nil {
+		return errors.New("p2mr wallet: no seed")
+	}
+	key := policy + "/" + purpose
+	if s.seed.Next[key] >= next {
+		return nil
+	}
+	prev := s.seed.Next[key]
+	s.seed.Next[key] = next
+	if err := s.saveLocked(); err != nil {
+		s.seed.Next[key] = prev
+		return err
+	}
+	return nil
+}
+
+// Seed returns a copy of the seed state, or nil.
+func (s *Store) Seed() *SeedState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seed == nil {
+		return nil
+	}
+	c := *s.seed
+	c.Next = make(map[string]uint32, len(s.seed.Next))
+	for k, v := range s.seed.Next {
+		c.Next[k] = v
+	}
+	return &c
+}
+
+func (st *SeedState) node() (SeedNode, error) {
+	var n SeedNode
+	k, err := hex.DecodeString(st.Key)
+	if err != nil || len(k) != 32 {
+		return n, errors.New("p2mr wallet: bad seed key")
+	}
+	c, err := hex.DecodeString(st.ChainCode)
+	if err != nil || len(c) != 32 {
+		return n, errors.New("p2mr wallet: bad seed chain code")
+	}
+	copy(n.Key[:], k)
+	copy(n.ChainCode[:], c)
+	return n, nil
 }
 
 // Entries returns a snapshot of all entries.

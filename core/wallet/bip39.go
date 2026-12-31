@@ -6,6 +6,7 @@
 package wallet
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	_ "embed"
@@ -113,4 +114,22 @@ func bip39WordIndex(word string) int {
 		}
 	}
 	return -1
+}
+
+// NewMnemonic returns a fresh 24-word English mnemonic (256 bits of entropy).
+func NewMnemonic() (string, error) {
+	var entropy [32]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		return "", err
+	}
+	defer wipeBytes(entropy[:])
+	h := sha256.Sum256(entropy[:])
+	acc := new(big.Int).SetBytes(append(entropy[:], h[0]))
+	words := make([]string, 24)
+	mask := big.NewInt(2047)
+	for i := 23; i >= 0; i-- {
+		words[i] = bip39Wordlist[new(big.Int).And(acc, mask).Int64()]
+		acc.Rsh(acc, 11)
+	}
+	return strings.Join(words, " "), nil
 }
