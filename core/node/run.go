@@ -1384,7 +1384,9 @@ func Run(ctx context.Context, cfg Config) error {
 			// Defer when bodies lag headers (IBD) OR when headers were rewound below
 			// stored bodies (contig > tip). Loading a multi-GB UTXO snapshot first left
 			// the node at 0 peers while tip sat at the auxpow boundary after a bad rewind.
-			if contig < 0 || contig != tip || tip >= 50_000 {
+			// Regtest can mine as soon as RPC starts. Restore the local UTXO
+			// snapshot first so the reported tip can be extended immediately.
+			if cfg.Network != chain.Regtest && (contig < 0 || contig != tip || tip >= 50_000) {
 				deferUtxoSnapshot = true
 			}
 		}
