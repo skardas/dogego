@@ -185,15 +185,6 @@ type Context struct {
 	Height, CommitHeight, ActivationHeight, Delay int64
 }
 
-func Body(c [32]byte, delay int64) []byte {
-	b := binary.LittleEndian.AppendUint32([]byte(RecordTag), uint32(delay))
-	return append(b, c[:]...)
-}
-
-func RecordScript(c [32]byte, delay int64) []byte {
-	return FundingScript(c, delay, nil)
-}
-
 // IsLeaf recognizes d6 even with an annex. The sweep frame itself forbids annexes.
 func IsLeaf(stack [][]byte) bool {
 	n := len(stack)
@@ -226,8 +217,11 @@ func CheckFrame(tx *wire.Tx) error {
 	w := a.Witness
 	if len(a.Script) != 0 || len(w) != 4 || !IsLeaf(w) || len(w[3]) != 1 || w[3][0] != Control ||
 		len(w[0]) != PQKeySize || len(w[1]) == 0 || len(w[1]) != shrincs.SignatureSize(w[1][0]) ||
-		(len(w[2]) != 40 && len(w[2]) != refundBodySize) || string(w[2][:4]) != RecordTag || a.Sequence == 0 || a.Sequence > 65535 ||
+		len(w[2]) != bodySize || string(w[2][:4]) != RecordTag || a.Sequence == 0 || a.Sequence > 65535 ||
 		binary.LittleEndian.Uint32(w[2][4:8]) != a.Sequence {
+		return ErrWitness
+	}
+	if !keyMatchesBody(w) {
 		return ErrWitness
 	}
 	for i, in := range tx.Vin[:n] {
@@ -243,8 +237,8 @@ func appendCoin(b []byte, s SpentOutput) []byte {
 }
 
 // Plan is M, the only commitment hash. It names the chain, the migration
-// root and every ordered legacy coin with its key. The delay and the
-// refund root sit next to M in the body. The funding value is free.
+// root and every ordered legacy coin with its key. The delay and R sit
+// next to M in the body. The funding value is free.
 func Plan(g, root [32]byte, t *wire.Tx, spent []SpentOutput, keys [][]byte) ([32]byte, error) {
 	var zero [32]byte
 	if len(spent) == 0 || len(t.Vin) != len(spent) || len(keys) != len(spent) {
@@ -328,9 +322,8 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	if err != nil {
 		return zero, err
 	}
-	// The body holds the network delay, M and the optional refund root.
-	// The legacy signatures cover the commitment outpoint, and so this body.
-	body := FundingBody(m, ctx.Delay, refundRoot(w[2]))
+	// The body holds the network delay, M and R.
+	body := FundingBody(m, ctx.Delay, r)
 	root := p2mr.LeafHash(LeafVersion, body)
 	if !bytes.Equal(body, w[2]) || !bytes.Equal(p2mr.ScriptPubKey(root), anchor.PkScript) {
 		return zero, ErrRecord

@@ -5,8 +5,12 @@
 package regtest
 
 import (
-	"dogego/wire"
+	"bytes"
 	"testing"
+
+	"dogego/chain"
+	"dogego/pqcrypto/shrincs"
+	"dogego/wire"
 )
 
 // Two independent commitments reach the same refund height. Exercise
@@ -22,13 +26,12 @@ func TestPSTBRefundRace(t *testing.T) {
 	var pubs []*wire.Tx
 	var refs []map[string]any
 	for i, group := range inputs {
-		addr := newP2MRAddr(t, n, "B", false)
-		rec := signFundedPlan(t, n, group, keys[i], fx.migAddr, map[string]any{fx.destAddr: amounts[i]}, nil, coin/10, addr)
+		rec := signFundedPlan(t, n, group, keys[i], fx.migAddr, map[string]any{fx.destAddr: amounts[i]}, nil, coin/10)
 		// The funding value is not committed. Pay more than planned to the
 		// first record (0.15) and less to the second (0.075).
 		pub := publishFundedPlan(t, n, int64(2+i), rec["scriptPubKey"].(string), []int64{coin/10 + coin/20, coin/10 - coin/40}[i])
 		pubs = append(pubs, pub)
-		refs = append(refs, map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"], "refund_address": addr})
+		refs = append(refs, map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"]})
 	}
 	mineOK(t, n, pubs, BlockOptions{})
 	toHeight(t, n, 429, fx.destAddr)
@@ -64,6 +67,15 @@ func TestPSTBRefundRace(t *testing.T) {
 	}
 	if o := getTxOut(t, n, ids[0], 0, false); o == nil || o.Value != 0.13 {
 		t.Fatal("refund amount", o)
+	}
+	// The migration key signs the refund, and the refund pays only to that
+	// key's own address. The wallet signs it with a stateless signature,
+	// so it uses no one-time signing position.
+	rt := decodeTx(t, refunds[0])
+	mig, err := chain.P2MRScriptFromAddress(chain.Regtest, fx.migAddr)
+	if err != nil || len(rt.Vout) != 1 || !bytes.Equal(rt.Vout[0].PkScript, mig) || len(rt.Vin[0].Witness[2]) != 72 ||
+		rt.Vin[0].Witness[1][0] != shrincs.StatelessIndicator {
+		t.Fatal("refund does not pay the migration address", err)
 	}
 	if getTxOut(t, n, TxIDHex(fx.fund), 0, false) == nil || getTxOut(t, n, TxIDHex(fx.fund), 1, false) != nil {
 		t.Fatal("legacy input isolation")

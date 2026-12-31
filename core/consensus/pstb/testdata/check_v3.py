@@ -100,8 +100,9 @@ def main():
     assert m == f["M"], "M"
     # No output carries M. Payments start at vout 0 and hold no data.
     assert vout and all(not s.startswith(b"\x6a") for _, s in vout), "payments"
-    # The body holds M itself, after the network delay.
-    assert body == b"PSTB" + pack("<I", N) + m and len(body) == 40, "body"
+    # The body holds the network delay, M itself and R, the policy B root
+    # of the witness key. It is always 72 bytes.
+    assert body == b"PSTB" + pack("<I", N) + m + root and len(body) == 72, "body"
     # SIGHASH_NONE preimage: all outpoints, own script and sequence, other
     # sequences zero, no outputs. It covers the commitment outpoint.
     for i in range(n):

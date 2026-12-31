@@ -103,9 +103,9 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 		}
 		tx.Vin[i].Sequence = ^uint32(0)
 	}
-	tx.Vin[698].Witness = [][]byte{make([]byte, 48), sig, pstb.Body([32]byte{}, 10), {pstb.Control}}
+	tx.Vin[698].Witness = [][]byte{make([]byte, 48), sig, pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}
 	tx.Vin[698].Sequence = 10
-	spent[698].PkScript = pstb.RecordScript([32]byte{}, 10)
+	spent[698].PkScript = pstbTestScript(make([]byte, 48), [32]byte{}, 10)
 	target := &TemplateTarget{Net: witnessTestNet, Height: 98}
 	if c, err := templateVerificationCost(tx, spent, target); err != nil || c != 0 {
 		t.Fatalf("reservation: %d %v", c, err)
@@ -146,7 +146,7 @@ func TestPSTBV3BranchValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], pstb.Body([32]byte(v["M"]), 1440), {pstb.Control}}
+	tx.Vin[2].Witness = [][]byte{v["P"], v["S"], pstbTestBody(v["P"], [32]byte(v["M"]), 1440), {pstb.Control}}
 	spent := []PrevOut{{Height: 3, Value: 5000000000, PkScript: v["PK0"]}, {Height: 4, Value: 5000000000, PkScript: v["PK1"]}, {Height: 100, Value: 100000000, PkScript: p2mr.ScriptPubKey([32]byte(v["ROOT"]))}}
 	view := mapView{}
 	coins := make([]pstb.SpentOutput, len(spent))

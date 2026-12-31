@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"dogego/chain"
+	"dogego/consensus/p2mr"
 	"dogego/consensus/pstb"
 	"dogego/wire"
 )
@@ -147,14 +148,27 @@ func (f *fakeHeaderChain) HeightByDisplayHash(string) (int64, error) { return 0,
 
 // Structural fixture for framing and budget tests only. Signed sweeps
 // are covered by TestPSTBV2BranchValidation and the AuxPoW tests.
+// pstbTestBody is the 72-byte body for the witness key: "PSTB" || N || M || R.
+func pstbTestBody(key []byte, m [32]byte, delay int64) []byte {
+	r, err := pstb.MigrationRoot([pstb.PQKeySize]byte(key))
+	if err != nil {
+		panic(err)
+	}
+	return pstb.FundingBody(m, delay, r)
+}
+
+func pstbTestScript(key []byte, m [32]byte, delay int64) []byte {
+	return p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, pstbTestBody(key, m, delay)))
+}
+
 func pstbFramedScript() []byte {
 	return append([]byte{9, 0x30, 6, 2, 1, 1, 2, 1, 1, pstb.LegacyHash, 33, 2}, make([]byte, 32)...)
 }
 
 func TestPSTBD6RequiresLegacyAndNoAnnex(t *testing.T) {
 	flags := ScriptVerifyP2MR | ScriptVerifyPSTB
-	funding := PrevOut{Value: 100, Height: 120, PkScript: pstb.RecordScript([32]byte{}, 10)}
-	in := wire.TxIn{Sequence: 10, Witness: [][]byte{make([]byte, 48), make([]byte, 5777), pstb.Body([32]byte{}, 10), {pstb.Control}}}
+	funding := PrevOut{Value: 100, Height: 120, PkScript: pstbTestScript(make([]byte, 48), [32]byte{}, 10)}
+	in := wire.TxIn{Sequence: 10, Witness: [][]byte{make([]byte, 48), make([]byte, 5777), pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}}
 	in.Witness[1][0] = 255
 	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{in}}
 	if CheckWitnessContainer(tx, []PrevOut{funding}, flags) == nil {
@@ -201,7 +215,7 @@ func TestPSTBSweepDataOutputNotStandard(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: uint32(i), Script: pstbFramedScript(), Sequence: 0xfffffffe})
 	}
-	tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: 9, Sequence: 10, Witness: [][]byte{make([]byte, 48), sig, pstb.Body([32]byte{}, 10), {pstb.Control}}})
+	tx.Vin = append(tx.Vin, wire.TxIn{PrevIdx: 9, Sequence: 10, Witness: [][]byte{make([]byte, 48), sig, pstbTestBody(make([]byte, 48), [32]byte{}, 10), {pstb.Control}}})
 	if err := IsStandardTx(tx, DefaultStandardPolicy(), DefaultMinRelayTxFeePerKB); err == nil {
 		t.Fatal("two data outputs accepted in a sweep")
 	}

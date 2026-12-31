@@ -33,10 +33,10 @@ func TestPSTBRefundVector(t *testing.T) {
 	prev := [32]byte(dec("8cfb38da016fa373ac46e1f1b8daf3ebc7f8f7b26d8ab264c44d405ba1254fae"))
 	sig := make([]byte, shrincs.StatelessSignatureSize)
 	sig[0] = shrincs.StatelessIndicator
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, Sequence: 43200, Witness: [][]byte{pub, sig, pstb.FundingBody(c, 1440, &f), {pstb.Control}}}},
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, Sequence: 43200, Witness: [][]byte{pub, sig, pstb.FundingBody(c, 1440, f), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 99000000, PkScript: p2mr.ScriptPubKey(f)}}}
 	ctx := pstb.Context{Genesis: [32]byte{1}, Height: 43300, CommitHeight: 50, ActivationHeight: 50, Delay: 1440}
-	coin := pstb.SpentOutput{Value: 100000000, Height: 100, PkScript: pstb.FundingScript(c, 1440, &f)}
+	coin := pstb.SpentOutput{Value: 100000000, Height: 100, PkScript: pstb.FundingScript(c, 1440, f)}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
 	if err != nil || hex.EncodeToString(d[:]) != "20f313a4e338b0d660b96a11abdf89ebcdef8796c1b8a2d250785e7bfc2123c1" {
 		t.Fatalf("digest %x: %v", d, err)
@@ -58,10 +58,10 @@ func TestPSTBRefundConsensus(t *testing.T) {
 	prev := [32]byte{9}
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
-	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, PrevIdx: 1, Sequence: 300, Witness: [][]byte{pk[:], frame, pstb.FundingBody(c, 10, &f), {pstb.Control}}}},
+	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: prev, PrevIdx: 1, Sequence: 300, Witness: [][]byte{pk[:], frame, pstb.FundingBody(c, 10, f), {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: 9000000, PkScript: p2mr.ScriptPubKey(f)}}}
 	ctx := pstb.Context{Genesis: GenesisWire(net), Height: 411, CommitHeight: 99, ActivationHeight: 110, Delay: 10}
-	coin := pstb.SpentOutput{Value: 10000000, Height: 111, PkScript: pstb.FundingScript(c, 10, &f)}
+	coin := pstb.SpentOutput{Value: 10000000, Height: 111, PkScript: pstb.FundingScript(c, 10, f)}
 	d, err := pstb.RefundDigest(ctx, tx, coin)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestPSTBRefundConsensus(t *testing.T) {
 			t.Fatal("stale funding height", h)
 		}
 	}
-	view[point] = PrevOut{Height: 111, Value: coin.Value, PkScript: pstb.RecordScript(c, 10)}
+	view[point] = PrevOut{Height: 111, Value: coin.Value, PkScript: p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, pstb.FundingBody(c, 10, f)[:40]))}
 	if check(tx, 411) == nil {
 		t.Fatal("refunded legacy commitment")
 	}

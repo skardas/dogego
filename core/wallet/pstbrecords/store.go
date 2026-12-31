@@ -24,7 +24,6 @@ const FileName = "pstb_v3_records.json"
 
 // Record is one prepared PSTB commitment.
 type Record struct {
-	RefundAddress string   `json:"refund_address,omitempty"`
 	Funding       int64    `json:"funding_koinu"` // planned value only, not committed
 	C             string   `json:"record"`        // hex M, the plan hash in the body
 	Base          string   `json:"signed_base"`

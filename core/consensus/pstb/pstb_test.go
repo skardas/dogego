@@ -41,7 +41,7 @@ type v3Fixture struct {
 	spent  []SpentOutput
 	keys   []*secp256k1.PrivateKey
 	signer *p2mr.SHRINCSSigner
-	m      [32]byte
+	m, r   [32]byte
 	ctx    Context
 }
 
@@ -60,7 +60,7 @@ func signLegacy(t *testing.T, tx *wire.Tx, i int, script []byte, k *secp256k1.Pr
 
 // newV3 builds a two-input sweep paying one P2MR output, as in the DIP.
 // Order of work: plan and record, funding, legacy signatures, release.
-func newV3(t *testing.T, refund *[32]byte) *v3Fixture {
+func newV3(t *testing.T) *v3Fixture {
 	t.Helper()
 	f := &v3Fixture{ctx: Context{Genesis: vecGenesis, Height: 1540, CommitHeight: 50, ActivationHeight: 50, Delay: vecDelay}}
 	seed := sha256.Sum256([]byte("PSTB v3 test key only"))
@@ -95,9 +95,10 @@ func newV3(t *testing.T, refund *[32]byte) *v3Fixture {
 		t.Fatal(err)
 	}
 	// The record needs no legacy signature. Fund it first.
-	body := FundingBody(f.m, vecDelay, refund)
+	f.r = r
+	body := FundingBody(f.m, vecDelay, r)
 	anchor := sha256.Sum256([]byte("test funding transaction"))
-	f.spent = append(f.spent, SpentOutput{Height: 100, Value: vecAmount, PkScript: FundingScript(f.m, vecDelay, refund)})
+	f.spent = append(f.spent, SpentOutput{Height: 100, Value: vecAmount, PkScript: FundingScript(f.m, vecDelay, r)})
 	frame := make([]byte, shrincs.StatelessSignatureSize)
 	frame[0] = shrincs.StatelessIndicator
 	tx.Vin = append(tx.Vin, wire.TxIn{PrevHash: anchor, Sequence: vecDelay, Witness: [][]byte{pq[:], frame, body, {Control}}})
@@ -161,7 +162,7 @@ func cloneTx(tx *wire.Tx) *wire.Tx {
 }
 
 func TestDIPVector(t *testing.T) {
-	f := newV3(t, nil)
+	f := newV3(t)
 	y := SignedID(f.tx)
 	d, err := ReleaseDigest(f.ctx, f.tx, f.spent)
 	if err != nil {
@@ -222,7 +223,7 @@ func TestDIPVector(t *testing.T) {
 }
 
 func TestSweepRules(t *testing.T) {
-	f := newV3(t, nil)
+	f := newV3(t)
 	ctx, tx, spent := f.ctx, f.tx, f.spent
 	reject := func(name string, want error) {
 		t.Helper()
@@ -301,7 +302,7 @@ func TestSweepRules(t *testing.T) {
 // Other hash types cannot approve a v3 sweep, even with a valid signature.
 func TestSweepHashType(t *testing.T) {
 	for _, ht := range []byte{0x82, 0x83, 0x81, 0x01, 0x03} {
-		f := newV3(t, nil)
+		f := newV3(t)
 		f.tx.Vin[0].Script = signLegacy(t, f.tx, 0, f.spent[0].PkScript, f.keys[0], ht)
 		if !legacyOK(f.tx, f.spent) {
 			t.Fatalf("hash type %x: test signature should be valid ECDSA", ht)
@@ -315,7 +316,7 @@ func TestSweepHashType(t *testing.T) {
 // The owner may sign a new sweep with a higher fee for the same
 // commitment. The legacy signatures stay. Only one sweep can confirm.
 func TestSweepNewFeeSameCommitment(t *testing.T) {
-	f := newV3(t, nil)
+	f := newV3(t)
 	first := cloneTx(f.tx)
 	f.tx.Vout[0].Value -= 5000000
 	f.sign(t)
@@ -336,31 +337,43 @@ func TestSweepNewFeeSameCommitment(t *testing.T) {
 	}
 }
 
-func TestSweepRefundPlan(t *testing.T) {
-	root := [32]byte{5}
-	f := newV3(t, &root)
-	if err := VerifySweep(f.ctx, f.tx, f.spent); err != nil {
+// The body is always 72 bytes and its last 32 bytes are the policy B root
+// of the witness key.
+func TestSweepBodyRoot(t *testing.T) {
+	f := newV3(t)
+	if w := f.tx.Vin[2].Witness; len(w[2]) != bodySize || !bytes.Equal(w[2][40:], f.r[:]) {
+		t.Fatal("72-byte body with R expected")
+	}
+	other := [32]byte{6}
+	// The 40-byte body, also when the funded script matches it.
+	short := FundingBody(f.m, vecDelay, f.r)[:40]
+	// Another root in the body, also when the funded script matches it.
+	swapped := FundingBody(f.m, vecDelay, other)
+	for name, body := range map[string][]byte{"40-byte body": short, "other R in body": swapped} {
+		for _, funded := range []bool{false, true} {
+			tx, spent := cloneTx(f.tx), append([]SpentOutput(nil), f.spent...)
+			tx.Vin[2].Witness[2] = body
+			if funded {
+				spent[2].PkScript = p2mr.ScriptPubKey(p2mr.LeafHash(LeafVersion, body))
+			}
+			if err := VerifySweep(f.ctx, tx, spent); !errors.Is(err, ErrWitness) {
+				t.Fatalf("%s (funded=%t): %v", name, funded, err)
+			}
+		}
+	}
+	// A plan made for another R, in a body with the witness key's R: the
+	// frame is fine but M does not match.
+	tx := &wire.Tx{Version: 2, LockTime: f.tx.LockTime, Vin: f.tx.Vin[:2]}
+	m, err := Plan(vecGenesis, other, tx, f.spent[:2], [][]byte{f.keys[0].PubKey().SerializeCompressed(), f.keys[1].PubKey().SerializeCompressed()})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.tx.Vin[2].Witness[2]) != refundBodySize {
-		t.Fatal("refund body expected")
-	}
-	// The refund root is not inside M. It changes only the body and root.
-	plain := newV3(t, nil)
-	if f.m != plain.m || bytes.Equal(f.spent[2].PkScript, plain.spent[2].PkScript) {
-		t.Fatal("same M and another root expected")
-	}
-	// Another refund root, or none, in the witness body: the body no
-	// longer matches the funded script.
-	for name, body := range map[string][]byte{
-		"other F": FundingBody(f.m, vecDelay, &[32]byte{6}),
-		"no F":    FundingBody(f.m, vecDelay, nil),
-	} {
-		tx := cloneTx(f.tx)
-		tx.Vin[2].Witness[2] = body
-		if err := VerifySweep(f.ctx, tx, f.spent); !errors.Is(err, ErrRecord) {
-			t.Fatalf("%s: %v", name, err)
-		}
+	tx = cloneTx(f.tx)
+	spent := append([]SpentOutput(nil), f.spent...)
+	tx.Vin[2].Witness[2] = FundingBody(m, vecDelay, f.r)
+	spent[2].PkScript = FundingScript(m, vecDelay, f.r)
+	if err := VerifySweep(f.ctx, tx, spent); !errors.Is(err, ErrRecord) {
+		t.Fatalf("M for another R: %v", err)
 	}
 }
 
@@ -368,10 +381,10 @@ func TestSweepRefundPlan(t *testing.T) {
 // the funded script matches that body.
 func TestSweepBodyDelay(t *testing.T) {
 	for _, n := range []int64{1, vecDelay - 1, vecDelay + 1, 65535} {
-		f := newV3(t, nil)
-		body := FundingBody(f.m, n, nil)
+		f := newV3(t)
+		body := FundingBody(f.m, n, f.r)
 		f.tx.Vin[2].Witness[2] = body
-		f.spent[2].PkScript = FundingScript(f.m, n, nil)
+		f.spent[2].PkScript = FundingScript(f.m, n, f.r)
 		if err := VerifySweep(f.ctx, f.tx, f.spent); err == nil {
 			t.Fatalf("body N=%d with network sequence accepted", n)
 		}
@@ -386,7 +399,7 @@ func TestSweepBodyDelay(t *testing.T) {
 // sweep, and the value goes to the fee or the payments.
 func TestSweepAnyFundingValue(t *testing.T) {
 	for _, value := range []int64{1, vecAmount / 2, 7 * vecAmount} {
-		f := newV3(t, nil)
+		f := newV3(t)
 		f.spent[2].Value = value
 		f.tx.Vout[0].Value = 100*vecAmount + value - 10000000
 		if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrPaymentSig) {

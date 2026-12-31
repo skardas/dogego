@@ -134,15 +134,12 @@ func createRecord(t *testing.T, n *Node, inputs []map[string]any, wifs []string,
 }
 func signRecordForTest(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey) map[string]any {
 	t.Helper()
-	return signFundedPlan(t, n, inputs, wifs, addr, outputs, external, pstbFunding, "")
+	return signFundedPlan(t, n, inputs, wifs, addr, outputs, external, pstbFunding)
 }
-func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey, funding int64, refund string) map[string]any {
+func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []string, addr string, outputs map[string]any, external *P2MRKey, funding int64) map[string]any {
 	t.Helper()
 	req, _ := signerInputs(t, wifs)
 	req["funding_koinu"] = funding
-	if refund != "" {
-		req["refund_address"] = refund
-	}
 	// PSTB v3: the record approves no payment and needs no legacy
 	// signature. Both come at release, in createpstbsweep.
 	_ = outputs

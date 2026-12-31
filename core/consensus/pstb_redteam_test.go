@@ -69,12 +69,12 @@ type rtWorld struct {
 // the given outpoint and height. Only public data is needed.
 func (w *rtWorld) commit(p *rtParty, coins []rtCoin, at [32]byte, vout uint32, height int64) []byte {
 	w.t.Helper()
-	return w.commitWith(p, coins, at, vout, height, rtFunding, rtDelay, nil)
+	return w.commitWith(p.root, p.root, coins, at, vout, height, rtFunding, rtDelay)
 }
 
-// commitWith also picks the funding value, the delay in the body and the
-// refund root. None of them is inside M.
-func (w *rtWorld) commitWith(p *rtParty, coins []rtCoin, at [32]byte, vout uint32, height, value, delay int64, f *[32]byte) []byte {
+// commitWith also picks the root inside M, the root in the body, the
+// funding value and the delay in the body.
+func (w *rtWorld) commitWith(planRoot, bodyRoot [32]byte, coins []rtCoin, at [32]byte, vout uint32, height, value, delay int64) []byte {
 	w.t.Helper()
 	tx := &wire.Tx{Version: 2, LockTime: rtLock}
 	spent := make([]pstb.SpentOutput, len(coins))
@@ -84,31 +84,41 @@ func (w *rtWorld) commitWith(p *rtParty, coins []rtCoin, at [32]byte, vout uint3
 		spent[i] = pstb.SpentOutput{Height: c.height, Value: c.value, PkScript: c.script()}
 		keys[i] = c.pub()
 	}
-	m, err := pstb.Plan(GenesisWire(w.net), p.root, tx, spent, keys)
+	m, err := pstb.Plan(GenesisWire(w.net), planRoot, tx, spent, keys)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	w.view[outpointKey(at, vout)] = PrevOut{Height: height, Value: value, PkScript: pstb.FundingScript(m, delay, f)}
-	return pstb.FundingBody(m, delay, f)
+	body := pstb.FundingBody(m, delay, bodyRoot)
+	w.fund(body, at, vout, height, value)
+	return body
 }
 
-// refund builds and signs a refund of the commitment to the party's root.
-func (w *rtWorld) refund(p *rtParty, body []byte, at [32]byte, vout uint32, pay, height int64) *wire.Tx {
+// fund puts a commitment with this exact body at the outpoint.
+func (w *rtWorld) fund(body []byte, at [32]byte, vout uint32, height, value int64) {
+	w.view[outpointKey(at, vout)] = PrevOut{Height: height, Value: value, PkScript: p2mr.ScriptPubKey(p2mr.LeafHash(pstb.LeafVersion, body))}
+}
+
+// refund builds a refund of the commitment to the party's own root and
+// signs it when the refund rules allow. The bool says if it was signed.
+func (w *rtWorld) refund(p *rtParty, body []byte, at [32]byte, vout uint32, pay, height int64, change func(*wire.Tx)) (*wire.Tx, bool) {
 	w.t.Helper()
 	sig := make([]byte, shrincs.StatelessSignatureSize)
 	sig[0] = shrincs.StatelessIndicator
 	tx := &wire.Tx{Version: 2, Vin: []wire.TxIn{{PrevHash: at, PrevIdx: vout, Sequence: uint32(pstb.RefundDelay(rtDelay)), Witness: [][]byte{p.pq[:], sig, body, {pstb.Control}}}},
 		Vout: []wire.TxOut{{Value: pay, PkScript: p2mr.ScriptPubKey(p.root)}}}
+	if change != nil {
+		change(tx)
+	}
 	e := w.view[outpointKey(at, vout)]
 	ctx := pstb.Context{Genesis: GenesisWire(w.net), Height: height, CommitHeight: 99, ActivationHeight: 110, Delay: rtDelay}
 	d, err := pstb.RefundDigest(ctx, tx, pstb.SpentOutput{Value: e.Value, Height: e.Height, PkScript: e.PkScript})
-	if err == nil {
-		tx.Vin[0].Witness[1], err = p.signer.Sign(d)
-	}
 	if err != nil {
-		w.t.Logf("refund not signable: %v", err)
+		return tx, false
 	}
-	return tx
+	if tx.Vin[0].Witness[1], err = p.signer.Sign(d); err != nil {
+		w.t.Fatal(err)
+	}
+	return tx, true
 }
 
 // frame builds the sweep without any signature.
@@ -306,16 +316,6 @@ func TestPSTBRedTeam(t *testing.T) {
 	tx = rtClone(honest)
 	tx.Vin[3].Witness[0] = attacker.pq[:]
 	reject("5 owner commitment, attacker key, old release", tx, "")
-	if _, err := pstb.ReleaseDigest(ctx, tx, func() []pstb.SpentOutput {
-		s, _ := resolveSpent(tx, w.view)
-		r := make([]pstb.SpentOutput, len(s))
-		for i := range s {
-			r[i] = pstb.SpentOutput{Height: s[i].Height, Value: s[i].Value, PkScript: s[i].PkScript}
-		}
-		return r
-	}()); !errors.Is(err, pstb.ErrRecord) {
-		t.Fatalf("5: the attacker's key must not match the record: %v", err)
-	}
 	// The attacker's own record body on the owner's outpoint.
 	tx = rtClone(honest)
 	tx.Vin[3].Witness[0] = attacker.pq[:]
@@ -426,68 +426,148 @@ func TestPSTBRedTeam(t *testing.T) {
 	tx = rtClone(honest)
 	tx.Vin = tx.Vin[:3]
 	reject("8 no commitment input", tx, "")
-	// 9. The simple commitment: F, B and N are outside M.
-	// a. The victim's M with the attacker's refund root F, funded by the
-	// attacker at another outpoint. The owner's existing signatures name
-	// outpoint O, so they do not work there.
-	af := attacker.root
-	o3 := [32]byte{0xd1}
-	fbody := w.commitWith(owner, coins, o3, 0, 111, rtFunding, rtDelay, &af)
-	if !bytes.Equal(fbody[:40], body) {
-		t.Fatal("expected the same M under another refund root")
+	// 9. The migration key also signs the refund. The body is always
+	// "PSTB" || N || M || R, with R = the policy B root of the witness key.
+	const refundAt = 111 + 30*rtDelay
+	const back = rtFunding - 1000000
+	refundOK := func(name string, p *rtParty, b []byte, at [32]byte, pay, height int64) *wire.Tx {
+		t.Helper()
+		x, signed := w.refund(p, b, at, 0, pay, height, nil)
+		if !signed {
+			t.Fatalf("%s: refund not signable", name)
+		}
+		if err := w.check(x, height); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return x
 	}
-	tx = w.frame(owner, coins, fbody, o3, 0, total-rtFunding)
+	refundBad := func(name string, x *wire.Tx, height int64) {
+		t.Helper()
+		err := w.check(x, height)
+		if err == nil {
+			t.Fatalf("ATTACK SUCCEEDED: %s", name)
+		}
+		t.Logf("%-58s rejected: %v", name, err)
+	}
+	good := refundOK("owner refund", owner, body, o, back, refundAt)
+
+	// a. A refund with a key other than P.
+	x, signed := w.refund(attacker, body, o, 0, back, refundAt, nil)
+	if signed {
+		t.Fatal("ATTACK SUCCEEDED: refund rules accept another key for the owner's body")
+	}
+	refundBad("9a refund of the owner's commitment, attacker key", x, refundAt)
+	// The attacker signs anyway, over the same digest the owner would sign.
+	x = rtClone(good)
+	x.Vin[0].Witness[0] = attacker.pq[:]
+	refundBad("9a owner refund with the key swapped", x, refundAt)
+	// The owner's outpoint with the attacker's root in the body.
+	abody := append(bytes.Clone(body[:40]), attacker.root[:]...)
+	x, _ = w.refund(attacker, abody, o, 0, back, refundAt, nil)
+	refundBad("9a owner outpoint, body with attacker R", x, refundAt)
+
+	// b. Wrong refund shapes. First change a signed refund, then try to
+	// sign the changed refund: the refund rules refuse to give a digest.
+	for name, change := range map[string]func(*wire.Tx){
+		"other script": func(x *wire.Tx) { x.Vout[0].PkScript = p2mr.ScriptPubKey(attacker.root) },
+		"P2PKH output": func(x *wire.Tx) { x.Vout[0].PkScript = own.script() },
+		"two outputs": func(x *wire.Tx) {
+			x.Vout = append(x.Vout, wire.TxOut{Value: 1, PkScript: p2mr.ScriptPubKey(attacker.root)})
+		},
+		"wrong sequence": func(x *wire.Tx) { x.Vin[0].Sequence-- },
+		"sweep sequence": func(x *wire.Tx) { x.Vin[0].Sequence = rtDelay },
+		"locktime":       func(x *wire.Tx) { x.LockTime = 1 },
+		"zero value":     func(x *wire.Tx) { x.Vout[0].Value = 0 },
+		"above funding":  func(x *wire.Tx) { x.Vout[0].Value = rtFunding + 1 },
+		"added input": func(x *wire.Tx) {
+			x.Vin = append([]wire.TxIn{{PrevHash: coins[0].prev, PrevIdx: coins[0].vout, Sequence: wire.SequenceFinal, Script: bytes.Clone(sigs[0])}}, x.Vin...)
+		},
+	} {
+		x = rtClone(good)
+		change(x)
+		refundBad("9b refund, "+name+" (changed after signing)", x, refundAt)
+		if name == "added input" {
+			continue
+		}
+		x, signed = w.refund(owner, body, o, 0, back, refundAt, change)
+		if signed {
+			t.Fatalf("ATTACK SUCCEEDED: refund rules give a digest for %s", name)
+		}
+		refundBad("9b refund, "+name, x, refundAt)
+	}
+	if err := w.check(good, refundAt-1); !errors.Is(err, pstb.ErrImmature) {
+		t.Fatalf("ATTACK SUCCEEDED or wrong error: early refund: %v", err)
+	}
+	t.Log("9b early refund (one block before 30 N)                     rejected: pstb-immature")
+
+	// c. The 40-byte body, funded as such, for the sweep and the refund.
+	o40 := [32]byte{0xd0}
+	w.fund(body[:40], o40, 0, 111, rtFunding)
+	tx = w.frame(owner, coins, bytes.Clone(body[:40]), o40, 0, total-rtFunding)
+	for i, c := range coins {
+		w.signLegacy(tx, i, c)
+	}
+	reject("9c sweep with a 40-byte body", tx, "pstb-bad-witness")
+	x, signed = w.refund(owner, bytes.Clone(body[:40]), o40, 0, back, refundAt, nil)
+	if signed {
+		t.Fatal("ATTACK SUCCEEDED: refund rules accept a 40-byte body")
+	}
+	refundBad("9c refund with a 40-byte body", x, refundAt)
+
+	// d. The victim's M (made for the owner's R) in a body with the
+	// attacker's R, funded by the attacker. The witness key must match the
+	// body R, and then M no longer matches.
+	o3 := [32]byte{0xd1}
+	mixed := w.commitWith(owner.root, attacker.root, coins, o3, 0, 111, rtFunding, rtDelay)
+	if !bytes.Equal(mixed[8:40], body[8:40]) {
+		t.Fatal("expected the owner's M")
+	}
+	tx = w.frame(attacker, coins, mixed, o3, 0, 1)
+	for i, c := range coins {
+		w.signLegacy(tx, i, c) // even with the victim tricked into signing
+	}
+	reject("9d body R differs from R inside M (attacker key)", tx, "pstb-bad-record")
+	tx = w.frame(owner, coins, mixed, o3, 0, 1)
+	for i, c := range coins {
+		w.signLegacy(tx, i, c)
+	}
+	reject("9d witness key differs from body R (owner key)", tx, "pstb-bad-witness")
+	tx = rtClone(honest)
+	tx.Vin[3].Witness[0] = attacker.pq[:]
+	reject("9d owner sweep with the key swapped", tx, "pstb-bad-witness")
+	// The attacker can only take its own funding back from O3.
+	refundOK("9d attacker refund of its own funding", attacker, mixed, o3, back, refundAt)
+	x, _ = w.refund(owner, mixed, o3, 0, back, refundAt, nil)
+	refundBad("9d owner key on the attacker's commitment", x, refundAt)
+
+	// e. An early attacker commitment that names the victim's coins. The
+	// refund returns only the attacker's own funding. It has one input,
+	// so it cannot touch a victim coin.
+	early := [32]byte{0xd2}
+	eb := w.commit(attacker, coins, early, 0, 100)
+	ref := refundOK("9e attacker refund of an early commitment", attacker, eb, early, back, 100+30*rtDelay)
+	if len(ref.Vin) != 1 || ref.Vout[0].Value != back || !bytes.Equal(ref.Vout[0].PkScript, p2mr.ScriptPubKey(attacker.root)) {
+		t.Fatal("9e: refund shape")
+	}
+	tx = w.frame(attacker, coins, eb, early, 0, 1)
 	for i := range sigs {
 		tx.Vin[i].Script = bytes.Clone(sigs[i])
 	}
-	w.release(owner, tx, h)
-	reject("9a victim M + attacker F, existing signatures", tx, "input 0")
-	// The owner's commitment O with the attacker's F in the witness body.
-	tx = rtClone(honest)
-	tx.Vin[3].Witness[2] = bytes.Clone(fbody)
-	reject("9a owner outpoint, body with attacker F", tx, "")
-	// A tricked victim signs the legacy inputs for O3. The attacker still
-	// has no release signature: its own key does not match R inside M.
-	tricked := w.frame(owner, coins, fbody, o3, 0, 1)
-	for i, c := range coins {
-		w.signLegacy(tricked, i, c)
-	}
-	reject("9a tricked legacy signatures, no release signature", tricked, "")
-	tx = rtClone(tricked)
-	tx.Vin[3].Witness[0] = attacker.pq[:]
-	reject("9a tricked legacy signatures, attacker key", tx, "")
-	// Only the owner's key releases it, to the owner's outputs.
-	tricked.Vout[0].Value = total - rtFunding
-	w.release(owner, tricked, h)
-	if err := w.check(tricked, h); err != nil {
-		t.Fatalf("9a: owner release at the attacker-funded commitment: %v", err)
-	}
-	// The refund of O3 pays only the commitment value to the attacker's F.
-	const refundAt = 111 + 30*rtDelay
-	if err := w.check(w.refund(attacker, fbody, o3, 0, rtFunding-1000000, refundAt), refundAt); err != nil {
-		t.Fatalf("9a: attacker refund of its own funding: %v", err)
-	}
-	if err := w.check(w.refund(attacker, fbody, o3, 0, rtFunding-1000000, refundAt), refundAt-1); !errors.Is(err, pstb.ErrImmature) {
-		t.Fatal("ATTACK SUCCEEDED: early refund")
-	}
-	if err := w.check(w.refund(owner, fbody, o3, 0, rtFunding-1000000, refundAt), refundAt); err == nil {
-		t.Fatal("ATTACK SUCCEEDED: refund to a root that is not F")
-	}
-	// The attacker cannot refund the owner's commitment O (no F there).
-	if err := w.check(w.refund(attacker, body, o, 0, rtFunding-1000000, refundAt), refundAt); err == nil {
-		t.Fatal("ATTACK SUCCEEDED: refund of a commitment without F")
-	}
-	if err := w.check(w.refund(attacker, fbody, o, 0, rtFunding-1000000, refundAt), refundAt); err == nil {
-		t.Fatal("ATTACK SUCCEEDED: refund of the owner's commitment with a swapped body")
-	}
-	t.Log("9a tricked victim: sweep still needs the owner's key; only the refund of the attacker's own funding goes to F")
+	w.release(attacker, tx, h)
+	reject("9e early commitment, no private keys", tx, "input 0")
 
-	// b. Any positive funding value. The sweep is valid, the fee counts the
+	// f. After the refund the commitment is spent. The sweep with the old
+	// legacy signatures has no commitment to spend.
+	saved := w.view[outpointKey(o, 0)]
+	delete(w.view, outpointKey(o, 0))
+	reject("9f sweep after the refund (commitment spent)", honest, "")
+	w.view[outpointKey(o, 0)] = saved
+
+	// h. Any positive funding value. The sweep is valid, the fee counts the
 	// real value, and the refund returns the real value.
-	of := owner.root
 	for i, value := range []int64{1000, rtFunding / 3, 9 * rtFunding} {
 		at := [32]byte{0xe0, byte(i)}
-		vb := w.commitWith(owner, coins, at, 0, 111, value, rtDelay, &of)
+		vb := w.commitWith(owner.root, owner.root, coins, at, 0, 111, value, rtDelay)
 		const fee = 5000000
 		x := w.frame(owner, coins, vb, at, 0, 150*rtFunding+value-fee)
 		for j, c := range coins {
@@ -495,7 +575,7 @@ func TestPSTBRedTeam(t *testing.T) {
 		}
 		w.release(owner, x, h)
 		if err := w.check(x, h); err != nil {
-			t.Fatalf("9b funding %d: %v", value, err)
+			t.Fatalf("9h funding %d: %v", value, err)
 		}
 		sp, _ := resolveSpent(x, w.view)
 		got := -x.Vout[0].Value
@@ -503,7 +583,7 @@ func TestPSTBRedTeam(t *testing.T) {
 			got += p.Value
 		}
 		if got != fee {
-			t.Fatalf("9b funding %d: fee %d", value, got)
+			t.Fatalf("9h funding %d: fee %d", value, got)
 		}
 		// One koinu more than the inputs hold is refused.
 		x.Vout[0].Value += fee + 1
@@ -512,9 +592,7 @@ func TestPSTBRedTeam(t *testing.T) {
 			t.Fatalf("ATTACK SUCCEEDED: funding %d: outputs above inputs", value)
 		}
 		if value > 1000000 {
-			if err := w.check(w.refund(owner, vb, at, 0, value-1000000, refundAt), refundAt); err != nil {
-				t.Fatalf("9b refund of funding %d: %v", value, err)
-			}
+			refundOK("refund of another funding value", owner, vb, at, value-1000000, refundAt)
 		}
 		// The owner's signatures for another value's outpoint do not move.
 		x = w.frame(owner, coins, vb, at, 0, 1)
@@ -522,14 +600,14 @@ func TestPSTBRedTeam(t *testing.T) {
 			x.Vin[j].Script = bytes.Clone(sigs[j])
 		}
 		w.release(owner, x, h)
-		reject("9b other funding value, existing signatures", x, "input 0")
+		reject("9h other funding value, existing signatures", x, "input 0")
 	}
 
-	// c. The same M with another N in the body. A short N would skip the
+	// i. The same M with another N in the body. A short N would skip the
 	// wait, so the body N must be the network N.
 	for i, n := range []int64{1, 5, 9, 11, 1440} {
 		at := [32]byte{0xf0, byte(i)}
-		nb := w.commitWith(owner, coins, at, 0, 111, rtFunding, n, nil)
+		nb := w.commitWith(owner.root, owner.root, coins, at, 0, 111, rtFunding, n)
 		for _, seq := range []uint32{rtDelay, uint32(n)} {
 			x := w.frame(owner, coins, nb, at, 0, total-rtFunding)
 			x.Vin[3].Sequence = seq
@@ -551,7 +629,7 @@ func TestPSTBRedTeam(t *testing.T) {
 			if err := w.check(x, 111+1440); err == nil {
 				t.Fatalf("ATTACK SUCCEEDED: body N=%d with sequence %d", n, seq)
 			} else if seq == rtDelay {
-				t.Logf("9c body N=%-4d rejected: %v", n, err)
+				t.Logf("9i body N=%-4d rejected: %v", n, err)
 			}
 		}
 	}
