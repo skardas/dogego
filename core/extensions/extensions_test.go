@@ -5,10 +5,12 @@
 package extensions
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -118,7 +120,7 @@ func TestManagerCatalogRPCMethods(t *testing.T) {
 func TestInstallWasmZip(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(dir, "testnet", nil)
-	zipPath := filepath.Join("..", "docs", "extensions", "example-wasm", "ping.zip")
+	zipPath := filepath.Join("catalog", "example-wasm", "ping.zip")
 	if _, err := os.Stat(zipPath); err != nil {
 		t.Skip("example wasm zip not built")
 	}
@@ -149,14 +151,47 @@ func TestInstallZipManifest(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(dir, "testnet", nil)
 	zipPath := filepath.Join("catalog", "example-go", "dist", "hello.zip")
-	if _, err := os.Stat(zipPath); err != nil {
-		t.Skip("example zip not built")
+	// Keep the release manifest and all original entries. The archive
+	// only ships a Windows executable, so add the native build elsewhere.
+	if runtime.GOOS != "windows" {
+		original, err := zip.OpenReader(zipPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer original.Close()
+		zipPath = filepath.Join(t.TempDir(), "hello.zip")
+		f, err := os.Create(zipPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		z := zip.NewWriter(f)
+		for _, entry := range original.File {
+			if err := z.Copy(entry); err != nil {
+				t.Fatal(err)
+			}
+		}
+		bin := buildHelloTestBinary(t)
+		data, err := os.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := z.Create(filepath.Base(bin))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	row, err := m.InstallZip(zipPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.ID == "" {
-		t.Fatal("empty id")
+	if row.ID != "example.go" {
+		t.Fatalf("unexpected id %q", row.ID)
 	}
 }

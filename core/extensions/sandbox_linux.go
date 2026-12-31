@@ -10,12 +10,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
 func restrictThenExec(extDir string, argv []string) error {
+	// Both no_new_privs and the Landlock domain are per-thread. Keep exec
+	// on this thread and let the runtime retire it if setup fails.
+	runtime.LockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("landlock no_new_privs: %w", err)
+	}
 	if err := applyLandlock(extDir, argv[0]); err != nil {
 		return err
 	}
@@ -48,7 +55,7 @@ func applyLandlock(extDir, binary string) error {
 	ruleset := int(fd)
 	defer unix.Close(ruleset)
 
-	if err := landlockAllow(ruleset, extDir, access); err != nil {
+	if err := landlockAllow(ruleset, extDir, access&^unix.LANDLOCK_ACCESS_FS_MAKE_SYM); err != nil {
 		return err
 	}
 	if binary != "" {

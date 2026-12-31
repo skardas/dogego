@@ -41,8 +41,10 @@ func TestMaterializePlatformBinary(t *testing.T) {
 		srcName += ".exe"
 	}
 	srcPath := filepath.Join(srcDir, srcName)
-	// Minimal PE/MZ header so hostNativeExecutable accepts the fake binary on Windows.
-	payload := []byte("MZ fake-extension-binary")
+	payload, err := os.ReadFile(buildHelloTestBinary(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(srcPath, payload, 0o755); err != nil {
 		t.Fatal(err)
 	}

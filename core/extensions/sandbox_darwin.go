@@ -50,11 +50,14 @@ func writeSeatbeltProfile(extDir, binary string) (string, error) {
 	body := "(version 1)\n" +
 		"(deny default)\n" +
 		"(allow file-read* file-write* file-ioctl (subpath \"" + extDir + "\"))\n" +
-		"(allow file-read* file-map-executable file-exec\n" +
+		"(deny file-write-create (vnode-type SYMLINK))\n" +
+		"(allow file-read* file-map-executable\n" +
 		"  (subpath \"/usr/lib\")\n" +
 		"  (subpath \"/System/Library\")\n" +
 		"  (literal \"/usr/lib/dyld\"))\n" +
+		"(allow file-read-metadata (literal \"/var\"))\n" +
 		"(allow file-read-data\n" +
+		"  (literal \"/\")\n" +
 		"  (literal \"/dev/urandom\")\n" +
 		"  (literal \"/dev/random\")\n" +
 		"  (literal \"/dev/null\")\n" +
@@ -69,7 +72,7 @@ func writeSeatbeltProfile(extDir, binary string) (string, error) {
 		"(allow signal (target self))\n" +
 		"(allow process-fork)\n" +
 		"(allow process-exec (subpath \"" + extDir + "\") (literal \"" + binary + "\") (literal \"/usr/lib/dyld\"))\n" +
-		"(allow file-read* file-exec (literal \"" + binary + "\"))\n" +
+		"(allow file-read* file-map-executable (literal \"" + binary + "\"))\n" +
 		"(allow sysctl-read)\n" +
 		"(allow mach-lookup)\n" +
 		"(allow system-socket)\n"

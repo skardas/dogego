@@ -320,9 +320,36 @@ func LoadFirst() (f File, path string) {
 		if err != nil {
 			continue
 		}
-		return c, p
+		return c, configPathSpelling(p)
 	}
 	return File{}, ""
+}
+
+// On case-insensitive volumes the preferred path can open a directory
+// that still has the legacy spelling. Preserve explicit paths verbatim.
+func configPathSpelling(path string) string {
+	cd, err := os.UserConfigDir()
+	if err != nil || path == os.Getenv("DOGECOINCONF") || path != filepath.Join(cd, AppConfigDirName, FileName) {
+		return path
+	}
+	legacy := filepath.Join(cd, legacyAppConfigDirName)
+	a, err := os.Lstat(legacy)
+	if err != nil || !a.IsDir() {
+		return path
+	}
+	b, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !os.SameFile(a, b) {
+		return path
+	}
+	entries, err := os.ReadDir(cd)
+	if err == nil {
+		for _, e := range entries {
+			if e.Name() == legacyAppConfigDirName {
+				return filepath.Join(legacy, FileName)
+			}
+		}
+	}
+	return path
 }
 
 // LoadFile reads one dogecoinconf.json path.

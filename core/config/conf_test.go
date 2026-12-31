@@ -114,8 +114,12 @@ func TestLoadFileStripsUTF8BOM(t *testing.T) {
 func testUserConfigHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
 	t.Setenv("APPDATA", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(dir, "Library", "Application Support")
+	}
 	return dir
 }
 
@@ -145,7 +149,7 @@ func TestSearchPathsPrefersDogeGoOverLegacy(t *testing.T) {
 	dir := testUserConfigHome(t)
 	legacyDir := filepath.Join(dir, legacyAppConfigDirName)
 	newDir := filepath.Join(dir, AppConfigDirName)
-	for _, d := range []string{legacyDir, newDir} {
+	for _, d := range []string{newDir, legacyDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}

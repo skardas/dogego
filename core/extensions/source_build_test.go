@@ -74,7 +74,7 @@ type overlayStubExt struct{ id string }
 func (s *overlayStubExt) Manifest() Manifest {
 	return Manifest{
 		ManifestVersion: ManifestVersion,
-		ID: s.id, Name: "overlay stub", Version: "0.0.1",
+		ID:              s.id, Name: "overlay stub", Version: "0.0.1",
 		Permissions: []string{"rpc_register", "ui_panel"},
 		UI:          ManifestUI{StatusMethod: "info"},
 		Entry:       Entry{Type: EntryBuiltin, Module: s.id},
@@ -97,7 +97,16 @@ func TestBuildSubprocessHelloExample(t *testing.T) {
 	if _, err := locateGoMainPackage(src, Manifest{ID: "example.go"}); err != nil {
 		t.Skip(src)
 	}
-	dir := t.TempDir()
+	// Build within the real module so the example can import dogego/extensions/sdk.
+	dir, err := os.MkdirTemp(".", ".hello-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	manRaw, err := os.ReadFile(filepath.Join(src, "dogego.extension.json"))
 	if err != nil {
 		t.Skip(src)
@@ -116,7 +125,7 @@ func TestBuildSubprocessHelloExample(t *testing.T) {
 		t.Fatal("binary should not exist yet")
 	}
 	if err := buildSubprocessIfNeeded(dir, man); err != nil {
-		t.Skip("go build unavailable or failed:", err)
+		t.Fatal("go build failed:", err)
 	}
 	if !subprocessBinaryExists(dir, man.Entry.Binary) {
 		t.Fatal("expected built binary")
