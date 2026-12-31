@@ -55,9 +55,20 @@ func TestCoreScriptTestsJSONCatalog(t *testing.T) {
 }
 
 func coreScriptTestsJSONPath() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return ""
+	return coreVectorPath("script_tests.json")
+}
+
+// coreVectorPath supports Core sources in the same checkout or a sibling
+// dogecoin checkout. DOGEGO_CORE_TESTDATA can point directly to src/test/data.
+func coreVectorPath(name string) string {
+	if dir := os.Getenv("DOGEGO_CORE_TESTDATA"); dir != "" {
+		return filepath.Join(dir, name)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "src", "test", "data", "script_tests.json"))
+	_, file, _, _ := runtime.Caller(0)
+	repo := filepath.Join(filepath.Dir(file), "..", "..")
+	local := filepath.Join(repo, "src", "test", "data", name)
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		return local
+	}
+	return filepath.Join(repo, "..", "dogecoin", "src", "test", "data", name)
 }
