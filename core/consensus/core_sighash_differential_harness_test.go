@@ -10,8 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"dogego/chain"
@@ -94,9 +92,5 @@ func TestCoreSighashDifferentialHarness(t *testing.T) {
 }
 
 func coreSighashJSONPath() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return ""
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "src", "test", "data", "sighash.json"))
+	return coreVectorPath("sighash.json")
 }
