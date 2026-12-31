@@ -221,6 +221,7 @@ func SupportedMethods() []string {
 		"listp2mraddresses",
 		"signp2mrtransaction",
 		"getp2mrinfo",
+		"setp2mrseed",
 		"createpstbrecord",
 		"getpstbanchor",
 		"createpstbrefund",
@@ -566,6 +567,14 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		return out
 	case "signp2mrtransaction":
 		res, code, msg := execSignP2MRTransaction(chainName, paths, params)
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "setp2mrseed":
+		res, code, msg := execSetP2MRSeed(paths, params)
 		if code != 0 {
 			setErr(code, msg)
 			return out
