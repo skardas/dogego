@@ -633,3 +633,66 @@ func journalRangeAsHeaders(t *testing.T, j *store.HeaderJournal, from, to int64)
 	}
 	return out
 }
+
+// A fork batch that loses on chain work but ends at the announced hash must
+// clear that hashStop. Otherwise every later getheaders stops at it and the
+// block after it is never asked for.
+func TestApplyHeadersEqualWorkForkClearsAnnouncedHash(t *testing.T) {
+	dir := t.TempDir()
+	p, err := chain.ParamsFor(chain.RebootTestnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g80, err := pow.Header80FromParams(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.OpenHeaderJournal(filepath.Join(dir, "headers.bin"), g80[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	genHash := pow.BlockHashLE(g80[:])
+	h1 := append([]byte(nil), g80[:]...)
+	copy(h1[4:36], genHash[:])
+	h1[76] ^= 0x11
+	if err := j.AppendHeaders([][]byte{h1}); err != nil {
+		t.Fatal(err)
+	}
+	h1b := append([]byte(nil), h1...)
+	h1b[76] ^= 0x22
+	other := pow.BlockHashLE(h1)
+	other[0] ^= 0xff
+
+	t.Cleanup(clearUnknownAnnouncedHash)
+	for _, tc := range []struct {
+		name      string
+		announced [32]byte
+		cleared   bool
+	}{
+		{"batch ends at announced hash", pow.BlockHashLE(h1b), true},
+		{"other announced hash", other, false},
+	} {
+		noteUnknownAnnouncedHash(tc.announced)
+		err := prepareHeadersForConnect(j, nil, []wire.DecodedHeader{{Header80: h1b}}, nil)
+		if err == nil || !strings.Contains(err.Error(), "insufficient chain work") {
+			t.Fatalf("%s: want insufficient chain work, got %v", tc.name, err)
+		}
+		pl, err := wire.EncodeHeadersPayload([]wire.DecodedHeader{{Header80: h1b}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ApplyHeadersMessage(j, nil, p, pl, time.Now().Unix(), nil); err == nil || !strings.Contains(err.Error(), "insufficient chain work") {
+			t.Fatalf("%s: apply: want insufficient chain work, got %v", tc.name, err)
+		}
+		got := announcedTipHashStop(j)
+		if tc.cleared && got != ([32]byte{}) {
+			t.Fatalf("%s: announced hash still set", tc.name)
+		}
+		if !tc.cleared && got != tc.announced {
+			t.Fatalf("%s: announced hash changed", tc.name)
+		}
+		if tip, _ := j.TipHeight(); tip != 1 {
+			t.Fatalf("%s: tip %d want 1", tc.name, tip)
+		}
+	}
+}

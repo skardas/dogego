@@ -8,6 +8,7 @@ package node
 import (
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"dogego/applog"
 	"dogego/store"
@@ -17,10 +18,18 @@ const utxoSnapshotBlockInterval = 10_000
 
 // utxoIBDSync extends the UTXO cache during forward block download (Core connects blocks incrementally).
 type utxoIBDSync struct {
-	mu              sync.Mutex
-	lastSyncedCont  int64
+	mu sync.Mutex
+	// syncing is set while onContiguousAdvance runs SyncUtxoCache under mu.
+	// That sync can move the contiguous tip (a connect gap realigns the body
+	// download), and the tip callback then calls onContiguousAdvance again
+	// on the same goroutine. mu is not reentrant, so that nested call (and
+	// any other call meanwhile) returns at once: the running sync already
+	// connects what is stored. Without this the node deadlocked when a
+	// header reorg pruned bodies during the startup replay ramp.
+	syncing          atomic.Bool
+	lastSyncedCont   int64
 	lastSnapshotCont int64
-	chainRoot       string
+	chainRoot        string
 }
 
 func newUtxoIBDSync(chainRoot string) *utxoIBDSync {
@@ -39,7 +48,7 @@ func (u *utxoIBDSync) noteContiguous(cont int64) {
 }
 
 func (u *utxoIBDSync) onContiguousAdvance(bs *BlockStoreCtx, utxo *store.UtxoCache) {
-	if u == nil || bs == nil || utxo == nil {
+	if u == nil || bs == nil || utxo == nil || u.syncing.Load() {
 		return
 	}
 	cont := bs.ContiguousRawHeight()
@@ -76,7 +85,10 @@ func (u *utxoIBDSync) onContiguousAdvance(bs *BlockStoreCtx, utxo *store.UtxoCac
 	if u.lastSyncedCont >= 0 && cont-u.lastSyncedCont < interval {
 		return
 	}
-	if err := bs.SyncUtxoCache(); err != nil {
+	u.syncing.Store(true)
+	err := bs.SyncUtxoCache()
+	u.syncing.Store(false)
+	if err != nil {
 		applog.Line("utxo", "IBD sync: "+err.Error())
 		return
 	}

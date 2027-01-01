@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -315,6 +316,9 @@ func applyHeadersMessageLockedRequest(j *store.HeaderJournal, aux *store.HeaderA
 		return consensus.ValidateHeadersOnFork(j, p, decoded, nowUnix, forkAt)
 	}
 	if err := prepareHeadersForConnectValidated(j, aux, decoded, bs, req, validateFork); err != nil {
+		if strings.Contains(err.Error(), "fork rejected (insufficient chain work)") {
+			clearAnnouncedHashIfServed(decoded)
+		}
 		return 0, false, err
 	}
 	if tipNow, terr := j.TipHeight(); terr == nil && tipNow < tipBefore {

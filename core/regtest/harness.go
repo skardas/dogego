@@ -511,41 +511,89 @@ func (f *Framework) WaitFor(what string, timeout time.Duration, cond func() bool
 	}
 }
 
-// ConnectNodes makes a dial b (addnode onetry) and waits until both see a peer.
+// ConnectNodes makes a dial b (addnode onetry) and waits until this one
+// connection is handshaked on both ends. It matches the connection by
+// address, not by a peer count: other short-lived connections (the header
+// fork election probe, the wallet broadcaster's extra dial) can open and
+// close at any time and make a count wrong.
 func (f *Framework) ConnectNodes(a, b *Node) {
 	f.T.Helper()
 	// RPC starts before P2P. Wait for both connection managers before dialing.
-	var before, remote int
+	var na, nb int
 	f.WaitFor("P2P ready on both nodes", DefaultTimeout, func() bool {
-		return a.RPC.Call(&before, "getconnectioncount") == nil && b.RPC.Call(&remote, "getconnectioncount") == nil
+		return a.RPC.Call(&na, "getconnectioncount") == nil && b.RPC.Call(&nb, "getconnectioncount") == nil
 	})
+	before := map[string]bool{}
+	var peers []map[string]any
+	if b.RPC.Call(&peers, "getpeerinfo") == nil {
+		for _, p := range peers {
+			addr, _ := p["addr"].(string)
+			before[addr] = true
+		}
+	}
 
 	if err := a.RPC.Call(nil, "addnode", b.P2PAddr(), "onetry"); err != nil {
 		// Fall back to a persistent addnode when onetry is unavailable.
 		a.Call(nil, "addnode", b.P2PAddr(), "add")
 	}
 	f.WaitFor(fmt.Sprintf("node%d <-> node%d connection", a.Index, b.Index), DefaultTimeout, func() bool {
-		return a.PeerCount() > before && b.PeerCount() > 0 && f.handshaked(a, b)
+		return f.linked(a, b, before)
 	})
 }
 
-// handshaked reports whether a lists b in getpeerinfo with a completed version exchange.
-func (f *Framework) handshaked(a, b *Node) bool {
-	var peers []map[string]any
-	if err := a.RPC.Call(&peers, "getpeerinfo"); err != nil {
+// linked reports whether a has a handshaked outbound peer at b's P2P address
+// and b has the matching handshaked inbound peer. The inbound peer is found
+// by the local address of a's connection (DogeGo addrlocal, addrbind in
+// newer Core). Dogecoin Core 1.14 has no addrbind, leaves addrlocal empty for
+// a 127.0.0.1 peer and otherwise fills it from the peer's version message.
+// So when no peer of b has that address, the inbound peer is a handshaked
+// one that b did not have before the dial (before holds b's peer addresses).
+// a's side is already handshaked then, so the connection exists.
+func (f *Framework) linked(a, b *Node, before map[string]bool) bool {
+	handshaked := func(p map[string]any) bool {
+		v, ok := p["version"].(float64)
+		return ok && v > 0
+	}
+	var outs []map[string]any
+	if err := a.RPC.Call(&outs, "getpeerinfo"); err != nil {
 		return false
 	}
-	for _, p := range peers {
+	out := false
+	var locals []string
+	for _, p := range outs {
+		if addr, _ := p["addr"].(string); addr != b.P2PAddr() || !handshaked(p) {
+			continue
+		}
+		if in, _ := p["inbound"].(bool); in {
+			continue
+		}
+		out = true
+		local, _ := p["addrbind"].(string)
+		if local == "" {
+			local, _ = p["addrlocal"].(string)
+		}
+		if local != "" {
+			locals = append(locals, local)
+		}
+	}
+	if !out {
+		return false
+	}
+	var ins []map[string]any
+	if err := b.RPC.Call(&ins, "getpeerinfo"); err != nil {
+		return false
+	}
+	for _, p := range ins {
 		addr, _ := p["addr"].(string)
-		if addr == b.P2PAddr() {
-			if v, ok := p["version"].(float64); ok && v > 0 {
+		for _, l := range locals {
+			if addr == l && handshaked(p) {
 				return true
 			}
 		}
 	}
-	// Inbound side: the peer address carries an ephemeral port; any handshaked peer counts.
-	for _, p := range peers {
-		if v, ok := p["version"].(float64); ok && v > 0 {
+	for _, p := range ins {
+		addr, _ := p["addr"].(string)
+		if in, _ := p["inbound"].(bool); in && !before[addr] && handshaked(p) {
 			return true
 		}
 	}
