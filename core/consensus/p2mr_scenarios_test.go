@@ -658,10 +658,22 @@ func TestScnAssumeValidKeepsPrecheck(t *testing.T) {
 		}, p2mr.ErrWitnessItemSize},
 		{"unknown leaf version", func(v mapView) []*wire.Tx {
 			body := []byte("x")
+			tx := &wire.Tx{Version: 1, Vin: []wire.TxIn{scnFund(v, 10, p2mr.ScriptPubKey(p2mr.LeafHash(0xc4, body)))}, Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
+			tx.Vin[0].Witness = [][]byte{body, {0xc5}}
+			return []*wire.Tx{tx}
+		}, p2mr.ErrLeafVersion},
+		{"reserved tapscript leaf zero cost", func(v mapView) []*wire.Tx {
+			body := []byte("tapscript")
 			tx := &wire.Tx{Version: 1, Vin: []wire.TxIn{scnFund(v, 10, p2mr.ScriptPubKey(p2mr.LeafHash(0xc0, body)))}, Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
 			tx.Vin[0].Witness = [][]byte{body, {0xc1}}
 			return []*wire.Tx{tx}
-		}, p2mr.ErrLeafVersion},
+		}, nil},
+		{"reserved wayscript leaf zero cost", func(v mapView) []*wire.Tx {
+			body := []byte("wayscript")
+			tx := &wire.Tx{Version: 1, Vin: []wire.TxIn{scnFund(v, 10, p2mr.ScriptPubKey(p2mr.LeafHash(0xc2, body)))}, Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
+			tx.Vin[0].Witness = [][]byte{body, {0xc3}}
+			return []*wire.Tx{tx}
+		}, nil},
 		{"wrong signer key", func(v mapView) []*wire.Tx {
 			tx := scnTxWithSynth(v, synthA, 1)
 			w := append([][]byte(nil), synthA.wit...)

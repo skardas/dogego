@@ -13,8 +13,9 @@
 //	A = [P-521]   B = [SHRINCS]   C = [Falcon-padded-1024]   D = [SHRINCS, Falcon]
 //
 // Leaf versions 0xd4..0xfe (even) are reserved for later soft forks and are
-// accepted without interpretation while inactive. All other versions are
-// invalid.
+// accepted without interpretation while inactive. So are 0xc0 (Bitcoin
+// tapscript) and 0xc2 (Waystone / Wayscript), the leaf versions of the
+// Bitcoin drafts. All other versions are invalid.
 //
 // The package has no dependency on the consensus package so that consensus,
 // mempool, wallet and RPC code can all use it.
@@ -33,6 +34,10 @@ const (
 	// versions reserved for later soft forks.
 	FirstReservedLeafVersion byte = 0xd4
 	LastReservedLeafVersion  byte = 0xfe
+	// TapscriptLeafVersion and WayscriptLeafVersion are reserved too, so a
+	// later soft fork can give them the meaning they have in Bitcoin.
+	TapscriptLeafVersion byte = 0xc0
+	WayscriptLeafVersion byte = 0xc2
 )
 
 // Signature suites.
@@ -142,9 +147,12 @@ func policyForSuites(suites []byte) (Policy, bool) {
 	return 0, false
 }
 
-// IsReservedLeafVersion reports whether v is an even version reserved for a
-// later soft fork (0xd4..0xfe).
+// IsReservedLeafVersion reports whether v is a version reserved for a later
+// soft fork: the even versions 0xd4..0xfe, and 0xc0 and 0xc2.
 func IsReservedLeafVersion(v byte) bool {
+	if v == TapscriptLeafVersion || v == WayscriptLeafVersion {
+		return true
+	}
 	return v >= FirstReservedLeafVersion && v <= LastReservedLeafVersion && v&1 == 0
 }
 
@@ -267,10 +275,7 @@ func SHRINCSSignatureSize(indicator byte) int {
 		return shrincsStatelessLength
 	}
 	depth := 255 - int(indicator)
-	idx := 8
-	if depth < 64 {
-		idx = (depth + 7) / 8
-	}
+	idx := (min(depth, 32) + 7) / 8 // BIP-363 leaf index field
 	return 17 + idx + 514 + 16*depth
 }
 

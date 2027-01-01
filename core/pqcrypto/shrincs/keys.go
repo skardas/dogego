@@ -26,12 +26,14 @@ const (
 	// StatelessSignatureSize is the size of every stateless signature.
 	StatelessSignatureSize = 1 + sphxSigBytes // 5777
 	// MaxBalancedDepth is this implementation's limit on the depth of a balanced
-	// FXMSS tree. The specification allows up to 64, but key generation costs
+	// FXMSS tree. The specification allows up to 32, but key generation costs
 	// 2^depth WOTS+C key generations and this implementation caches the whole tree.
 	MaxBalancedDepth = 20
 
-	fxmssHeight    = 255
-	fxmssIndexBits = 64
+	fxmssHeight = 255
+	// fxmssIndexBits is FXMSS_INDEX_BITS of BIP-363: the leaf index field
+	// holds at most 32 bits.
+	fxmssIndexBits = 32
 )
 
 // Errors.
