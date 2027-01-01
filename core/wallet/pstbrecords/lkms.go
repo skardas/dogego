@@ -112,6 +112,11 @@ type lkmsFile struct {
 	// the same keys and migration address takes them back, so a coin
 	// never gets a second record.
 	PendingPlans []string `json:"pending_plans,omitempty"`
+	// WatchPubKeys keeps the public keys given to importpubkey (by the
+	// hex HASH160 of each address form). The wallet stores only the
+	// script, so without this a watched key would look address-only
+	// (pubkey_unknown) although the user gave its public key.
+	WatchPubKeys map[string]string `json:"watch_pubkeys,omitempty"`
 }
 
 // LKMSStore is the file-backed LKMS state, safe for concurrent use.
@@ -208,6 +213,12 @@ func (s *LKMSStore) saveLocked(next lkmsFile) error {
 func (s *LKMSStore) copyLocked() lkmsFile {
 	n := lkmsFile{Version: 1, Groups: slices.Clone(s.f.Groups), Locks: make(map[string][]string, len(s.f.Locks)), Exposure: make(map[string]Exposure, len(s.f.Exposure)),
 		ScheduleOverrides: slices.Clone(s.f.ScheduleOverrides), PendingPlans: slices.Clone(s.f.PendingPlans)}
+	if len(s.f.WatchPubKeys) > 0 {
+		n.WatchPubKeys = make(map[string]string, len(s.f.WatchPubKeys))
+		for k, v := range s.f.WatchPubKeys {
+			n.WatchPubKeys[k] = v
+		}
+	}
 	for k, v := range s.f.Locks {
 		n.Locks[k] = slices.Clone(v)
 	}
@@ -539,4 +550,36 @@ func (s *LKMSStore) PendingPlans() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.f.PendingPlans)
+}
+
+// AddWatchPubKey remembers the public key of a watched address, under the
+// hex HASH160 of each of its address forms.
+func (s *LKMSStore) AddWatchPubKey(hashes []string, pubHex string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, h := range hashes {
+		if s.f.WatchPubKeys[h] != pubHex {
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	next := s.copyLocked()
+	if next.WatchPubKeys == nil {
+		next.WatchPubKeys = map[string]string{}
+	}
+	for _, h := range hashes {
+		next.WatchPubKeys[h] = pubHex
+	}
+	return s.saveLocked(next)
+}
+
+// WatchPubKey returns the public key remembered for a HASH160 (hex).
+func (s *LKMSStore) WatchPubKey(hash string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.f.WatchPubKeys[hash]
+	return v, ok
 }

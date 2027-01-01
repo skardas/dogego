@@ -425,6 +425,7 @@ func execImportPubKey(chainName string, paths *DataPaths, j HeaderJournal, raw *
 	if err := paths.WalletImportWatch(pkScript); err != nil {
 		return nil, -1, "importpubkey: " + err.Error()
 	}
+	lkmsRememberWatchPubKey(paths, pubHex)
 	walletApplyLabel(chainName, paths, pkScript, importLabel)
 	if rescan {
 		if code, msg := walletRescanAfterImport(paths, j, raw, params, 3, "importpubkey"); code != 0 {

@@ -73,6 +73,7 @@ func lkmsWalletKeys(paths *DataPaths, p chain.Params) []lkmsWalletKey {
 	}
 	var out []lkmsWalletKey
 	seen := map[string]bool{}
+	watchPub, _ := pstbrecords.OpenLKMS(paths.ChainDataDir)
 	add := func(script []byte, watch bool) {
 		h, ok := lkms.P2PKHHash(script)
 		if !ok {
@@ -84,6 +85,16 @@ func lkmsWalletKeys(paths *DataPaths, p chain.Params) []lkmsWalletKey {
 			if pub, ok := paths.WalletCompressedPubKeyForAddress(addr); ok {
 				if kk, err := lkms.KeyFromPubKey(pub); err == nil && (kk.Hashes[0] == h || kk.Hashes[1] == h) {
 					k = kk
+				}
+			}
+		}
+		if k.ID == "" && watch && watchPub != nil {
+			// A key watched with importpubkey: the public key is known.
+			if pubHex, ok := watchPub.WatchPubKey(hex.EncodeToString(h[:])); ok {
+				if pub, err := hex.DecodeString(pubHex); err == nil {
+					if kk, err := lkms.KeyFromPubKey(pub); err == nil && (kk.Hashes[0] == h || kk.Hashes[1] == h) {
+						k = kk
+					}
 				}
 			}
 		}
@@ -772,4 +783,26 @@ func lkmsInvalidateFor(method string) {
 		"removeprunedfunds", "rescanblockchain", "abandontransaction", "lockunspent", "loadwallet", "unloadwallet", "restorewallet":
 		InvalidateLKMS()
 	}
+}
+
+// lkmsRememberWatchPubKey keeps the public key given to importpubkey, so
+// the LKMS view knows the key of a watched address (both address forms).
+func lkmsRememberWatchPubKey(paths *DataPaths, pubHex string) {
+	if paths == nil || paths.ChainDataDir == "" {
+		return
+	}
+	pub, err := hex.DecodeString(strings.TrimSpace(pubHex))
+	if err != nil {
+		return
+	}
+	k, err := lkms.KeyFromPubKey(pub)
+	if err != nil {
+		return
+	}
+	ls, err := pstbrecords.OpenLKMS(paths.ChainDataDir)
+	if err != nil {
+		return
+	}
+	hashes := []string{hex.EncodeToString(k.Hashes[0][:]), hex.EncodeToString(k.Hashes[1][:])}
+	_ = ls.AddWatchPubKey(hashes, hex.EncodeToString(pub))
 }
