@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -471,6 +472,22 @@ func (e *lkmsEnv) groupState(meta pstbrecords.GroupMeta, persist bool) *lkmsGrou
 					bs.LegacyConflicted = true
 				}
 			}
+			// Our sweep may be confirmed under a txid this wallet copy never
+			// saw (another copy of the wallet, or a restored backup). A
+			// confirmed commitment output of this record that is spent
+			// before its refund height can only have been spent by this
+			// record's sweep, which also spends the legacy coins.
+			if !legacyUnspent && !bs.SweepConfirmed && e.paths.Utxo != nil {
+				for _, f := range p.rec.Fundings {
+					if _, live := e.paths.Utxo.Lookup(f.Txid, f.Vout); live || f.Height <= 0 || !txConfirmed(e.ix, f.Txid) {
+						continue
+					}
+					if f.RefundTxid == "" && tip+1 < refundHeight(e.net, store.UtxoEntry{Height: f.Height, Coinbase: f.Coinbase}) {
+						bs.SweepConfirmed = true
+						break
+					}
+				}
+			}
 			// A legacy coin gone from the UTXO set, not by our own
 			// confirmed sweep, was spent by another transaction.
 			if !legacyUnspent && !bs.SweepConfirmed {
@@ -791,6 +808,11 @@ func (e *lkmsEnv) info() map[string]any {
 	groups := []any{}
 	total, funded, mature, ready := 0, 0, 0, 0
 	for _, g := range e.ls.Groups() {
+		if !g.Cancelled && g.GroupStatus != lkms.GroupCompleted {
+			// New commitment outputs count as funded here too, not only
+			// after getpstbgroup.
+			e.scanFundings(g.Plans)
+		}
 		gs := e.groupState(g, true)
 		if !g.Cancelled {
 			total += gs.ready.TotalBatches
@@ -820,7 +842,7 @@ func (e *lkmsEnv) info() map[string]any {
 		"summary": summary, "keys": e.keyRows(cov, exp), "groups": groups, "total_amount": balance, "covered_amount": covered,
 		"synced": f.Synced, "scan_complete": f.ScanComplete, "tip_height": e.tip(),
 		"pstb_height": consensus.PSTBActivationHeight(net), "commit_height": consensus.PSTBCommitHeight(net),
-		"migration_locks": len(e.ls.Locks()), "lock_note": LKMSLockNote, "warning_text": LKMSWarning,
+		"migration_locks": len(e.ls.Locks()), "lock_note": LKMSLockNote, "warning_text": LKMSWarning, "pending_records": nonNil(e.ls.PendingPlans()),
 	}
 }
 
@@ -1128,6 +1150,53 @@ func (e *lkmsEnv) prepare(r lkmsRPC, params []json.RawMessage) (any, int, string
 		}
 		plans = append(plans, p)
 	}
+	// Crash recovery: records this wallet signed for a group that was
+	// never saved come back when they fit this call (same migration
+	// address, every coin owned by the selected keys, still spendable).
+	var recovered []string
+	owned := map[[20]byte]bool{}
+	for _, k := range keys {
+		if !k.Unknown() {
+			for _, h := range k.Hashes {
+				owned[h] = true
+			}
+		}
+	}
+	var spentPending []string
+	for _, id := range e.ls.PendingPlans() {
+		p := e.planByID(id)
+		if p != nil && p.valid && !p.unspent {
+			// Its coins are gone: nothing to take back.
+			spentPending = append(spentPending, id)
+			continue
+		}
+		if p == nil || !p.valid || p.t0 == nil || p.rec.MigrationRoot != rootHex || e.cancelledPlans()[id] {
+			continue
+		}
+		if slices.ContainsFunc(plans, func(q *lkmsPlan) bool { return q.rec.C == p.rec.C }) {
+			continue
+		}
+		fits := true
+		for _, o := range p.outpoints {
+			ent, ok := e.paths.Utxo.Lookup(o.Txid, o.Vout)
+			h, isP2PKH := lkms.P2PKHHash(ent.PkScript)
+			if !ok || !isP2PKH || !owned[h] || seenOp[o.String()] != "" {
+				fits = false
+				break
+			}
+		}
+		if !fits {
+			continue
+		}
+		for _, o := range p.outpoints {
+			seenOp[o.String()] = p.rec.C
+		}
+		plans = append(plans, p)
+		recovered = append(recovered, p.rec.C)
+	}
+	if len(spentPending) > 0 {
+		_ = e.ls.DropPendingPlans(spentPending)
+	}
 	f := e.facts(keys, false, excl)
 	// Only the chosen records count as covering when planning new batches:
 	// coins in other records get their own batch only if the user names
@@ -1169,6 +1238,10 @@ func (e *lkmsEnv) prepare(r lkmsRPC, params []json.RawMessage) (any, int, string
 			if p == nil {
 				return nil, -4, "preparepstbgroup: record not saved"
 			}
+			if err := e.ls.AddPendingPlan(p.rec.C); err != nil {
+				return nil, -4, "preparepstbgroup: " + err.Error()
+			}
+			lkmsCrashAt(e.net, "prepare_record_saved")
 			plans = append(plans, p)
 		}
 	} else {
@@ -1242,6 +1315,9 @@ func (e *lkmsEnv) prepare(r lkmsRPC, params []json.RawMessage) (any, int, string
 	out["complete"] = true
 	if old != nil {
 		out["replaces"] = old.GroupID
+	}
+	if len(recovered) > 0 {
+		out["recovered_records"] = recovered
 	}
 	return out, 0, ""
 }
@@ -1376,9 +1452,19 @@ func (e *lkmsEnv) release(r lkmsRPC, gs *lkmsGroupState, dryRun, allowIncomplete
 			override = len(idx) > 0
 		}
 	}
-	if len(idx) == 0 && gs.ready.GroupStatus == lkms.GroupReorgPending {
-		// A released sweep fell out of the chain: send the same saved
-		// bytes again. Nothing new is shown.
+	resendOK := gs.ready.GroupStatus == lkms.GroupReorgPending
+	for _, reason := range gs.ready.BlockingReasons {
+		switch reason {
+		case lkms.BlockReorgPending, lkms.BlockCoverageIncompl, lkms.BlockCoverageUnknown, lkms.BlockPubKeyUnknown, lkms.BlockSigning:
+			// The keys are already shown, so coverage no longer decides,
+			// and nothing is signed again.
+		default:
+			resendOK = false
+		}
+	}
+	if len(idx) == 0 && resendOK {
+		// A released sweep fell out of the chain and every other check
+		// passes: send the same saved bytes again. Nothing new is shown.
 		for i, b := range gs.ready.Batches {
 			if b.Status == lkms.BatchReorgPending && gs.meta.Batches[i].SweepHex != "" {
 				idx = append(idx, i)
@@ -1477,6 +1563,9 @@ func (e *lkmsEnv) release(r lkmsRPC, gs *lkmsGroupState, dryRun, allowIncomplete
 	// Persist every signed sweep before anything is sent.
 	if err := e.ls.PutGroup(meta); err != nil {
 		return nil, fmt.Errorf("cannot save the signed sweeps: %v", err)
+	}
+	if !dryRun {
+		lkmsCrashAt(e.net, "release_sweeps_saved")
 	}
 	// Preflight with the node's own mempool acceptance test.
 	adm := newMempoolAdmission(r.pool, r.ix, r.blocks, e.j, e.paths, e.net)
@@ -1611,4 +1700,16 @@ func lkmsAutoRelease(net chain.Network, paths *DataPaths, j HeaderJournal, pool 
 func sha256Hex(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+// lkmsCrashAt kills this process at a named point, for the regtest crash
+// tests only (DOGEGO_LKMS_CRASH_AT). It does nothing on other chains.
+func lkmsCrashAt(net chain.Network, point string) {
+	if net != chain.Regtest || os.Getenv("DOGEGO_LKMS_CRASH_AT") != point {
+		return
+	}
+	if p, err := os.FindProcess(os.Getpid()); err == nil {
+		_ = p.Kill()
+	}
+	os.Exit(137)
 }

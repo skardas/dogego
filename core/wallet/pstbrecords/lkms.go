@@ -107,6 +107,11 @@ type lkmsFile struct {
 	// ScheduleOverrides lists schedule ids registered with an explicit
 	// allow_incomplete: the scheduler then does not pause them.
 	ScheduleOverrides []string `json:"schedule_overrides,omitempty"`
+	// PendingPlans are records that preparepstbgroup signed for a group
+	// that is not saved yet. After a crash the next preparepstbgroup with
+	// the same keys and migration address takes them back, so a coin
+	// never gets a second record.
+	PendingPlans []string `json:"pending_plans,omitempty"`
 }
 
 // LKMSStore is the file-backed LKMS state, safe for concurrent use.
@@ -202,7 +207,7 @@ func (s *LKMSStore) saveLocked(next lkmsFile) error {
 
 func (s *LKMSStore) copyLocked() lkmsFile {
 	n := lkmsFile{Version: 1, Groups: slices.Clone(s.f.Groups), Locks: make(map[string][]string, len(s.f.Locks)), Exposure: make(map[string]Exposure, len(s.f.Exposure)),
-		ScheduleOverrides: slices.Clone(s.f.ScheduleOverrides)}
+		ScheduleOverrides: slices.Clone(s.f.ScheduleOverrides), PendingPlans: slices.Clone(s.f.PendingPlans)}
 	for k, v := range s.f.Locks {
 		n.Locks[k] = slices.Clone(v)
 	}
@@ -322,6 +327,11 @@ func putGroupInto(next *lkmsFile, g GroupMeta) error {
 		next.Groups[idx] = &cp
 	} else {
 		next.Groups = append(next.Groups, &cp)
+	}
+	// The group now owns its plans: they are no longer pending.
+	next.PendingPlans = slices.DeleteFunc(next.PendingPlans, func(p string) bool { return slices.Contains(g.Plans, p) })
+	if len(next.PendingPlans) == 0 {
+		next.PendingPlans = nil
 	}
 	return nil
 }
@@ -493,4 +503,40 @@ func (s *LKMSStore) ScheduleOverride(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Contains(s.f.ScheduleOverrides, id)
+}
+
+// AddPendingPlan records a plan signed for a group that is not saved yet.
+func (s *LKMSStore) AddPendingPlan(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.f.PendingPlans, id) {
+		return nil
+	}
+	next := s.copyLocked()
+	next.PendingPlans = append(next.PendingPlans, id)
+	sort.Strings(next.PendingPlans)
+	return s.saveLocked(next)
+}
+
+// DropPendingPlans forgets pending plans (for example spent ones).
+func (s *LKMSStore) DropPendingPlans(ids []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.copyLocked()
+	n := len(next.PendingPlans)
+	next.PendingPlans = slices.DeleteFunc(next.PendingPlans, func(p string) bool { return slices.Contains(ids, p) })
+	if len(next.PendingPlans) == n {
+		return nil
+	}
+	if len(next.PendingPlans) == 0 {
+		next.PendingPlans = nil
+	}
+	return s.saveLocked(next)
+}
+
+// PendingPlans lists plans signed for a group that was never saved.
+func (s *LKMSStore) PendingPlans() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.f.PendingPlans)
 }

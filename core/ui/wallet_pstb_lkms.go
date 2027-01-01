@@ -14,6 +14,8 @@ import (
 // panel: the getlegacymigrationinfo summary and the groups. It never
 // signs, releases or shows signed bytes.
 func registerWalletPSTBMigrationRoute(mux *http.ServeMux, cfg StartConfig, webGate *websecurity.Gate) {
+	// The panel script (index.html loads it before app.js).
+	serveStaticFile(mux, "/pstb-panel.js", "static/pstb-panel.js", "application/javascript; charset=utf-8")
 	mux.HandleFunc("/api/wallet/pstb-migration", func(w http.ResponseWriter, r *http.Request) {
 		if webGate != nil && !webGate.RequireUnlocked(w, r) {
 			return
