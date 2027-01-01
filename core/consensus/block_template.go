@@ -47,7 +47,8 @@ type BlockTemplateSelection struct {
 }
 
 // SelectBlockTemplateTxs chooses mempool transactions for a block template the
-// way Core BlockAssembler::addPackageTxs does. Packages (a transaction plus its
+// way Core BlockAssembler does: addPriorityTxs, then addPackageTxs.
+// maxBlockWeight > 0 acts as -blockmaxweight; 0 uses the configured limits. Packages (a transaction plus its
 // ancestors that are not yet in the block) are taken by feerate, highest
 // first, and a package paying less than BlockMinTxFeePerKB is left out. A
 // low-fee parent is still mined when a child pays enough for both.
@@ -68,6 +69,9 @@ type TemplateTarget struct {
 	Net    chain.Network
 	// Journal is retained for callers building a template.
 	Journal HeaderChain
+	// lockTimeCutoff is Core nLockTimeCutoff: the median time past of the
+	// previous block (STANDARD_LOCKTIME_VERIFY_FLAGS has MTP). 0 = unknown.
+	lockTimeCutoff int64
 }
 
 // SelectBlockTemplateTxsAt is SelectBlockTemplateTxs for a block at t.Height:
@@ -87,7 +91,14 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 	if flags&ScriptVerifyP2MR != 0 && checkDIPLocks(tx, spent, t.Height, t.Net, t.Journal) != nil {
 		return false
 	}
-	if tx.LockTime < wire.LocktimeThreshold && !IsFinalTx(tx, t.Height, 0) {
+	// Core TestPackageTransactions / TestForBlock: IsFinalTx(tx, nHeight,
+	// nLockTimeCutoff). Without the previous block's MTP only height locks
+	// can be checked here.
+	if t.lockTimeCutoff > 0 {
+		if !IsFinalTx(tx, t.Height, t.lockTimeCutoff) {
+			return false
+		}
+	} else if tx.LockTime < wire.LocktimeThreshold && !IsFinalTx(tx, t.Height, 0) {
 		return false
 	}
 	if err := CheckTransactionFlags(tx, true, flags); err != nil {
@@ -165,8 +176,19 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	if pool == nil {
 		return out, nil
 	}
-	if maxBlockWeight <= 0 {
-		maxBlockWeight = MaxBlockWeight
+	// Core BlockAssembler limits (-blockmaxweight, -blockmaxsize,
+	// -blockprioritysize). A weight limit from the caller counts as
+	// -blockmaxweight; 0 uses the configured options or Core's defaults.
+	lim := blockAssemblerLimitsWith(maxBlockWeight)
+	maxBlockWeight = lim.MaxWeight
+	if target != nil {
+		t := *target
+		if t.Journal != nil && t.Height > 0 {
+			if mtp, err := MedianTimePastAt(t.Journal, t.Height-1); err == nil {
+				t.lockTimeCutoff = mtp
+			}
+		}
+		target = &t
 	}
 	if maxBlockWeight <= coinbaseTemplateWeight+prefixTemplateWeight {
 		return out, nil
@@ -231,6 +253,9 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 
 	vtxIndex := make(map[string]int) // coinbase is 0; first selected tx is 1
 	curWeight := coinbaseTemplateWeight + prefixTemplateWeight
+	// Core nBlockSize starts at 1000 for the coinbase; DogeGo also keeps
+	// room for the header and the AuxPoW (see prefixTemplateWeight).
+	curSize := 1000 + prefixTemplateWeight/WitnessScaleFactor
 	curSigOps := coinbaseTemplateSigops
 	var curCost int64
 	intra := &blockUndoView{}
@@ -238,8 +263,156 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 	var selected []string
 	var selectedRaw [][]byte
 
+	// txChecks prices and checks one tx for the target block.
+	txChecks := func(tx *wire.Tx) (int64, bool) {
+		if target == nil && !tx.HasWitness() {
+			return 0, true
+		}
+		spent, err := resolveSpent(tx, chainView)
+		if err != nil {
+			return 0, false
+		}
+		var cost int64
+		// Price before performing signature checks.
+		if tx.HasWitness() {
+			c, err := templateVerificationCost(tx, spent, target)
+			if err != nil {
+				return 0, false
+			}
+			cost = c
+		}
+		return cost, templateTxAllowed(tx, spent, target)
+	}
+	addTx := func(id string, raw []byte, wt int, size int, sigops, cost int64) {
+		vtxIndex[id] = len(selected) + 1
+		selected = append(selected, id)
+		selectedRaw = append(selectedRaw, raw)
+		out.TotalFees += baseFees[id]
+		intra.addTx(txs[id], 0)
+		curWeight += wt
+		curSize += size
+		curSigOps += sigops
+		curCost += cost
+		out.TotalWeight = curWeight
+		out.TotalSigOps = curSigOps
+	}
+
+	// Core addPriorityTxs: the first -blockprioritysize bytes go to the
+	// highest coin-age priority txs, whatever they pay, until a tx is no
+	// longer AllowFree. Size is always counted in this phase.
+	if lim.PrioritySize > 0 {
+		inBlock := make(map[string]bool)
+		pri := make(map[string]float64, len(graph.Sizes))
+		for id := range graph.Sizes {
+			entry := pool.EntryHeight(id)
+			at := int64(0)
+			if target != nil {
+				at = target.Height
+			}
+			if entry < 0 || at <= 0 {
+				continue
+			}
+			pri[id] = TxPriorityAt(txs[id], view, entry, at, int64(graph.Sizes[id]))
+		}
+		queue := make([]string, 0, len(pri))
+		for id := range pri {
+			queue = append(queue, id)
+		}
+		better := func(a, b string) bool {
+			if pri[a] != pri[b] {
+				return pri[a] > pri[b]
+			}
+			ra := float64(graph.Fees[a]) / float64(graph.Sizes[a])
+			rb := float64(graph.Fees[b]) / float64(graph.Sizes[b])
+			if ra != rb {
+				return ra > rb
+			}
+			return a < b
+		}
+		waiting := make(map[string]bool)
+		lastFew := 0
+		for len(queue) > 0 {
+			best := 0
+			for i := range queue {
+				if better(queue[i], queue[best]) {
+					best = i
+				}
+			}
+			id := queue[best]
+			queue = append(queue[:best], queue[best+1:]...)
+			tx := txs[id]
+			dependent := false
+			for _, pid := range graph.Parents[id] {
+				if graph.Sizes[pid] > 0 && !inBlock[pid] {
+					dependent = true
+				}
+			}
+			if dependent {
+				waiting[id] = true
+				continue
+			}
+			raw, err := pool.GetRawByTxID(id)
+			if err != nil {
+				continue
+			}
+			wt, err := TransactionWeight(tx)
+			if err != nil {
+				continue
+			}
+			finished := false
+			if curWeight+wt >= maxBlockWeight {
+				if curWeight > maxBlockWeight-400 || lastFew > 50 {
+					finished = true
+				} else if curWeight > maxBlockWeight-4000 {
+					lastFew++
+				}
+				if finished {
+					break
+				}
+				continue
+			}
+			if curSize+len(raw) >= lim.MaxSize {
+				if curSize > lim.MaxSize-100 || lastFew > 50 {
+					break
+				}
+				if curSize > lim.MaxSize-1000 {
+					lastFew++
+				}
+				continue
+			}
+			sigops := GetTransactionSigOpCost(tx, chainView)
+			if curSigOps+sigops >= MaxBlockSigopsCost {
+				if curSigOps > MaxBlockSigopsCost-8 {
+					break
+				}
+				continue
+			}
+			cost, ok := txChecks(tx)
+			if !ok || curCost+cost > p2mr.MaxBlockCost {
+				continue
+			}
+			addTx(id, raw, wt, len(raw), sigops, cost)
+			inBlock[id] = true
+			if curSize >= lim.PrioritySize || !AllowFree(pri[id]) {
+				break
+			}
+			for cid, pids := range graph.Parents {
+				if waiting[cid] && slices.Contains(pids, id) {
+					delete(waiting, cid)
+					queue = append(queue, cid)
+				}
+			}
+		}
+		// The package phase sees these txs as confirmed.
+		for id := range inBlock {
+			delete(graph.Sizes, id)
+		}
+	}
+
 	SelectMinerPackages(graph, BlockMinTxFeePerKB(), func(pkg []string) bool {
 		pkgWeight := 0
+		pkgVSize := 0
+		potentialSize := curSize
 		var pkgSigOps, pkgCost int64
 		raws := make([][]byte, len(pkg))
 		for i, id := range pkg {
@@ -253,6 +426,14 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 			}
 			raws[i] = raw
 			pkgWeight += wt
+			pkgVSize += graph.Sizes[id]
+			// Core TestPackageTransactions: serialized size with -blockmaxsize.
+			if lim.SizeAccounting {
+				if potentialSize+len(raw) >= lim.MaxSize {
+					return false
+				}
+				potentialSize += len(raw)
+			}
 			pkgSigOps += GetTransactionSigOpCost(txs[id], chainView)
 			tx := txs[id]
 			if target != nil || tx.HasWitness() {
@@ -273,24 +454,24 @@ func selectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 				}
 			}
 		}
-		if curWeight+pkgWeight > maxBlockWeight || curSigOps+pkgSigOps > MaxBlockSigopsCost {
+		// Core TestPackage: weight counted as 4 * package vsize, and both
+		// limits are strict (>= fails).
+		if curWeight+WitnessScaleFactor*pkgVSize >= maxBlockWeight || curWeight+pkgWeight > maxBlockWeight ||
+			curSigOps+pkgSigOps >= MaxBlockSigopsCost {
 			return false
 		}
 		if curCost+pkgCost > p2mr.MaxBlockCost {
 			return false
 		}
 		for i, id := range pkg {
-			vtxIndex[id] = len(selected) + 1
-			selected = append(selected, id)
-			selectedRaw = append(selectedRaw, raws[i])
-			out.TotalFees += baseFees[id]
-			intra.addTx(txs[id], 0)
+			wt, _ := TransactionWeight(txs[id])
+			size := 0
+			if lim.SizeAccounting {
+				size = len(raws[i])
+			}
+			addTx(id, raws[i], wt, size, GetTransactionSigOpCost(txs[id], chainView), 0)
 		}
-		curWeight += pkgWeight
-		curSigOps += pkgSigOps
 		curCost += pkgCost
-		out.TotalWeight = curWeight
-		out.TotalSigOps = curSigOps
 		return true
 	})
 

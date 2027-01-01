@@ -6,7 +6,10 @@
 package mempool
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -16,8 +19,6 @@ import (
 const (
 	DefaultMaxOrphans = 100
 	MaxOrphansCap     = 1000
-	// defaultMaxOrphanBytes matches ~MAX_STANDARD_TX_WEIGHT/4 for legacy txs (Core orphan size cap).
-	defaultMaxOrphanBytes = 100_000
 	// maxOrphanTxWeight matches Core MAX_STANDARD_TX_WEIGHT orphan admission (net_processing.cpp).
 	maxOrphanTxWeight = 400_000
 )
@@ -26,11 +27,13 @@ const (
 type OrphanPool struct {
 	mu        sync.Mutex
 	max       int
-	maxBytes  int
 	byID      map[string][]byte
 	byParent  map[string]map[string]struct{}
 	byPeer    map[string]map[string]struct{} // peer addr -> orphan display txid
 	expiresAt map[string]int64               // display txid -> unix expiry (Core COrphanTx nExpireTime)
+	peerOf    map[string]string              // display txid -> peer that sent it (Core COrphanTx fromPeer)
+	nextSweep int64                          // Core LimitOrphanTxSize nNextSweep
+	now       func() int64                   // clock (tests)
 }
 
 // NewOrphanPool creates an orphan pool with Core-like default limits.
@@ -43,12 +46,24 @@ func NewOrphanPool(maxEntries int) *OrphanPool {
 	}
 	return &OrphanPool{
 		max:       maxEntries,
-		maxBytes:  defaultMaxOrphanBytes,
 		byID:      make(map[string][]byte),
 		byParent:  make(map[string]map[string]struct{}),
 		byPeer:    make(map[string]map[string]struct{}),
 		expiresAt: make(map[string]int64),
+		peerOf:    make(map[string]string),
+		now:       func() int64 { return time.Now().Unix() },
 	}
+}
+
+// PeerOf returns the peer that sent the orphan (Core COrphanTx fromPeer),
+// "" when unknown.
+func (o *OrphanPool) PeerOf(displayTxid string) string {
+	if o == nil {
+		return ""
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.peerOf[displayTxid]
 }
 
 // MaxEntries returns the configured orphan pool capacity.
@@ -145,14 +160,12 @@ func (o *OrphanPool) Add(raw []byte, parentTxIDs []string, fromPeer string) (str
 	if len(raw) == 0 {
 		return "", fmt.Errorf("orphan: empty tx")
 	}
-	if len(raw) > o.maxBytes {
-		return "", fmt.Errorf("orphan: tx too large (%d bytes)", len(raw))
-	}
 	tx, err := wire.DeserializeTx(raw)
 	if err != nil {
 		return "", fmt.Errorf("orphan: decode: %w", err)
 	}
-	if wt, werr := legacyTxWeight(tx); werr == nil && wt >= maxOrphanTxWeight {
+	// Core AddOrphanTx: ignore orphans with GetTransactionWeight >= MAX_STANDARD_TX_WEIGHT.
+	if wt, werr := wire.TransactionWeight(tx); werr != nil || wt >= maxOrphanTxWeight {
 		return "", fmt.Errorf("orphan: tx too large (weight %d)", wt)
 	}
 	id := txidDisplayHex(tx.TxHash())
@@ -161,12 +174,12 @@ func (o *OrphanPool) Add(raw []byte, parentTxIDs []string, fromPeer string) (str
 	if _, dup := o.byID[id]; dup {
 		return id, nil
 	}
-	if len(o.byID) >= o.max && o.byID[id] == nil {
-		o.evictOneLocked()
-	}
 	cp := append([]byte(nil), raw...)
 	o.byID[id] = cp
-	o.expiresAt[id] = time.Now().Unix() + OrphanTxExpireTime
+	o.expiresAt[id] = o.now() + OrphanTxExpireTime
+	if fromPeer != "" {
+		o.peerOf[id] = fromPeer
+	}
 	for _, p := range parentTxIDs {
 		if p == "" {
 			continue
@@ -182,7 +195,48 @@ func (o *OrphanPool) Add(raw []byte, parentTxIDs []string, fromPeer string) (str
 		}
 		o.byPeer[fromPeer][id] = struct{}{}
 	}
+	// Core LimitOrphanTxSize runs after the insert: the expiry sweep, then
+	// random eviction down to the limit (the new orphan may go too).
+	o.limitLocked()
 	return id, nil
+}
+
+// limitLocked is Core LimitOrphanTxSize: every OrphanTxExpireInterval
+// after the next expiry, drop expired orphans; then evict random orphans
+// (the first txid at or after a random hash) while above the limit.
+func (o *OrphanPool) limitLocked() int {
+	now := o.now()
+	if o.nextSweep <= now {
+		minExp := now + OrphanTxExpireTime - OrphanTxExpireInterval
+		for id, exp := range o.expiresAt {
+			if exp <= now {
+				o.removeLocked(id)
+			} else if exp < minExp {
+				minExp = exp
+			}
+		}
+		o.nextSweep = minExp + OrphanTxExpireInterval
+	}
+	evicted := 0
+	for len(o.byID) > o.max {
+		ids := make([]string, 0, len(o.byID))
+		for id := range o.byID {
+			ids = append(ids, id)
+		}
+		// Core orders uint256 keys by their bytes from the last one, which
+		// is the display hex order.
+		sort.Strings(ids)
+		var r [32]byte
+		_, _ = rand.Read(r[:])
+		target := hex.EncodeToString(r[:])
+		i := sort.SearchStrings(ids, target)
+		if i == len(ids) {
+			i = 0
+		}
+		o.removeLocked(ids[i])
+		evicted++
+	}
+	return evicted
 }
 
 // RemoveByPeer drops all orphans announced by a disconnected peer (Core EraseOrphansFor).
@@ -219,6 +273,7 @@ func (o *OrphanPool) Clear() int {
 	o.byParent = make(map[string]map[string]struct{})
 	o.byPeer = make(map[string]map[string]struct{})
 	o.expiresAt = make(map[string]int64)
+	o.peerOf = make(map[string]string)
 	o.mu.Unlock()
 	return n
 }
@@ -230,14 +285,6 @@ func (o *OrphanPool) Remove(displayTxid string) {
 	o.removeLocked(displayTxid)
 }
 
-// evictOneLocked drops one orphan when the pool is at capacity (Core random eviction).
-func (o *OrphanPool) evictOneLocked() {
-	for id := range o.byID {
-		o.removeLocked(id)
-		return
-	}
-}
-
 func (o *OrphanPool) removeLocked(displayTxid string) {
 	raw, ok := o.byID[displayTxid]
 	if !ok {
@@ -245,6 +292,7 @@ func (o *OrphanPool) removeLocked(displayTxid string) {
 	}
 	delete(o.byID, displayTxid)
 	delete(o.expiresAt, displayTxid)
+	delete(o.peerOf, displayTxid)
 	for peer, m := range o.byPeer {
 		delete(m, displayTxid)
 		if len(m) == 0 {

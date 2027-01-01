@@ -47,7 +47,9 @@ func TestProtocolChangesMainnetMatchesConsensus(t *testing.T) {
 		t.Fatal("block before AuxPoW should still allow a legacy header")
 	}
 	dc := LookupConsensus(chain.MainnetDogecoin, aux)
-	if byID["csv"].Height != int64(dc.CSVHeight) || dc.CSVHeight != 419328 {
+	// Core chainparams.cpp:104-106: CSV is a BIP9 deployment that can never
+	// activate on mainnet, so it has no height.
+	if byID["csv"].Height != -1 || dc.CSVHeight != chain.NeverHeight {
 		t.Fatalf("csv height %d", byID["csv"].Height)
 	}
 	if byID["bip34_bip66"].Height != int64(dc.BIP34Height) || dc.BIP34Height != 1034383 || dc.BIP66Height != 1034383 {
@@ -83,7 +85,8 @@ func TestProtocolChangesRebootTestnet(t *testing.T) {
 		t.Fatalf("auxpow %d", byID["auxpow"].Height)
 	}
 	dc := LookupConsensus(chain.RebootTestnet, 158100)
-	if byID["bip34_bip66"].Height != int64(dc.BIP34Height) || byID["csv"].Height != int64(dc.CSVHeight) {
+	// Core chainparams.cpp:260-262: CSV is a BIP9 deployment; it has no height here.
+	if byID["bip34_bip66"].Height != int64(dc.BIP34Height) || byID["csv"].Height != -1 || dc.CSVHeight != chain.NeverHeight {
 		t.Fatalf("buried heights bip34 %d csv %d", byID["bip34_bip66"].Height, byID["csv"].Height)
 	}
 	if _, ok := byID["tail_subsidy"]; ok {

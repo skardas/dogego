@@ -609,7 +609,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		case "createpstbrefund":
 			res, code, msg = execCreatePSTBRefundLKMS(chainName, paths, j, pool, txIndex, params)
 		case "createpstbcpfp":
-			res, code, msg = execCreatePSTBCPFP(chainName, paths, params)
+			res, code, msg = execCreatePSTBCPFP(chainName, paths, pool, txIndex, raw, j, params)
 		case "createpstbsweep":
 			res, code, msg = execCreatePSTBSweepLKMS(chainName, paths, j, pool, txIndex, params)
 		case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule":

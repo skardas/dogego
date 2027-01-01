@@ -56,11 +56,8 @@ func AddCandidateEvictionEntry(tx *wire.Tx, raw []byte, view PrevOutView, fees m
 	id := txidDisplayFromLE(tx.TxHash())
 	if sizes != nil {
 		if _, ok := sizes[id]; !ok {
-			if len(raw) > 0 {
-				sizes[id] = len(raw)
-			} else {
-				sizes[id] = len(tx.SerializeForHash())
-			}
+			// Core GetTxSize: the virtual size with sigops.
+			sizes[id] = int(MempoolTxSize(tx, view))
 		}
 	}
 	if fees != nil && view != nil {

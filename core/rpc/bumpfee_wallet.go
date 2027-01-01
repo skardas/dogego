@@ -8,6 +8,7 @@ package rpc
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"dogego/chain"
@@ -228,7 +229,8 @@ func submitBumpFeeReplacement(
 		if strings.Contains(err.Error(), "not BIP125") {
 			return nil, -8, "bumpfee: transaction is not BIP125 replaceable in mempool"
 		}
-		return nil, -26, "mandatory-script-verify-flag-failed (DogeGo): " + err.Error()
+		// Core sendrawtransaction shape: "<reject code>: <reason>".
+		return nil, -26, fmt.Sprintf("%d: %s", consensus.MempoolRejectCode(err), consensus.MempoolRejectReason(err))
 	}
 	fees, sizes := consensus.MempoolEvictionMaps(pool, view)
 	consensus.AddCandidateEvictionEntry(newTx, newRaw, view, fees, sizes)

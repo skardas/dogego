@@ -38,7 +38,16 @@ func (s mempoolStubPrevOutView) Lookup(prevHash [32]byte, idx uint32) (PrevOut, 
 	return o, ok
 }
 
+// buildMempoolAdmissionCase builds a corpus case. The corpus rows are Core
+// sendrawtransaction results, so the admission is local (fLimitFree = false,
+// maxTxFee applies).
 func buildMempoolAdmissionCase(tmpl string) (*wire.Tx, MempoolAdmission, error) {
+	tx, adm, err := buildMempoolAdmissionCaseInner(tmpl)
+	adm.Source = SourceLocal
+	return tx, adm, err
+}
+
+func buildMempoolAdmissionCaseInner(tmpl string) (*wire.Tx, MempoolAdmission, error) {
 	switch tmpl {
 	case "coinbase":
 		tx, err := minimalCoinbaseTx()

@@ -6,9 +6,11 @@
 package consensus
 
 import (
-	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 
+	"dogego/mempool"
 	"dogego/wire"
 )
 
@@ -72,45 +74,159 @@ func TryResolveMempoolRBFConflicts(tx *wire.Tx, pool MempoolRBFPool, view PrevOu
 	return nil
 }
 
-// planMempoolRBF applies the Core replacement rules (AcceptToMemoryPoolWorker) and returns the
-// directly conflicting txids, or none when nothing conflicts. It never changes the pool, so a
-// replacement that later fails a fee, maturity or signature check cannot push out a valid tx.
-// Unless fullRBF is true, every conflict must signal BIP125 replaceability via nSequence.
-func planMempoolRBF(tx *wire.Tx, pool MempoolRBFPool, view PrevOutView, fullRBF bool) ([]string, error) {
-	if tx == nil || pool == nil {
-		return nil, fmt.Errorf("consensus: nil tx or pool")
+// mempoolReplacement is Core fEnableReplacement (-mempoolreplacement).
+var mempoolReplacement atomic.Bool
+
+func init() { mempoolReplacement.Store(DefaultMempoolReplacement) }
+
+// DefaultMempoolReplacement is Core DEFAULT_ENABLE_REPLACEMENT.
+const DefaultMempoolReplacement = true
+
+// MempoolReplacementEnabled reports -mempoolreplacement.
+func MempoolReplacementEnabled() bool { return mempoolReplacement.Load() }
+
+// SetMempoolReplacement sets -mempoolreplacement.
+func SetMempoolReplacement(on bool) { mempoolReplacement.Store(on) }
+
+// ParseMempoolReplacement is Core's parsing of -mempoolreplacement: a boolean,
+// or a comma-separated mode list that enables replacement when it has "fee".
+func ParseMempoolReplacement(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
 	}
-	conflicts := make(map[string]struct{})
+	for _, m := range strings.Split(v, ",") {
+		if strings.TrimSpace(m) == "fee" {
+			return true
+		}
+	}
+	return false
+}
+
+// directConflicts returns the pooled txs that spend an input of tx.
+func directConflicts(tx *wire.Tx, pool MempoolRBFPool) []string {
+	var out []string
+	seen := make(map[string]struct{})
 	for i := range tx.Vin {
 		in := &tx.Vin[i]
 		if IsNullOutpoint(in) {
 			continue
 		}
 		if spender := pool.SpenderOfOutpoint(txidDisplayFromLE(in.PrevHash), in.PrevIdx); spender != "" {
-			conflicts[spender] = struct{}{}
+			if _, dup := seen[spender]; !dup {
+				seen[spender] = struct{}{}
+				out = append(out, spender)
+			}
 		}
 	}
-	if len(conflicts) == 0 {
+	return out
+}
+
+// checkReplaceable is the conflict check at the start of Core
+// AcceptToMemoryPoolWorker: a conflict that opts out of replacement (or any
+// conflict with -mempoolreplacement=0) gives txn-mempool-conflict.
+func (a MempoolAdmission) checkReplaceable(tx *wire.Tx) error {
+	if a.RBFPool == nil {
+		for i := range tx.Vin {
+			in := &tx.Vin[i]
+			if !IsNullOutpoint(in) && a.Pool != nil && a.Pool.SpendsOutpoint(txidDisplayFromLE(in.PrevHash), in.PrevIdx) {
+				return reject(RejectCodeConflict, 0, "txn-mempool-conflict", "", fmt.Errorf("%w (input %d)", ErrSpendInMempool, i))
+			}
+		}
+		return nil
+	}
+	for _, id := range directConflicts(tx, a.RBFPool) {
+		raw, err := a.RBFPool.GetRawByTxID(id)
+		if err != nil {
+			continue
+		}
+		old, err := wire.DeserializeTx(raw)
+		if err != nil {
+			continue
+		}
+		if !MempoolReplacementEnabled() || (!a.FullRBF && !wire.IsBIP125Replaceable(old)) {
+			return reject(RejectCodeConflict, 0, "txn-mempool-conflict", "", fmt.Errorf("%w (%s)", ErrRBFNotReplaceable, id))
+		}
+	}
+	return nil
+}
+
+// checkReplacementRules applies the rest of Core's replacement checks.
+func (a MempoolAdmission) checkReplacementRules(tx *wire.Tx) error {
+	if a.RBFPool == nil {
+		return nil
+	}
+	_, err := planMempoolRBF(tx, a.RBFPool, a.View, a.FullRBF)
+	return err
+}
+
+// rbfEntry is a pooled tx with Core's modified fee and virtual size.
+func rbfEntry(pool MempoolRBFPool, view PrevOutView, id string) (*wire.Tx, int64, int64, error) {
+	raw, err := pool.GetRawByTxID(id)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	tx, err := wire.DeserializeTx(raw)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	fee, err := TxFee(tx, view)
+	if err != nil {
+		// A pooled tx may spend another pooled tx the caller's view lacks.
+		mp, ok := pool.(*mempool.Pool)
+		if !ok {
+			return nil, 0, 0, err
+		}
+		if fee, err = TxFee(tx, chainedPrevOutView{view, &MempoolPrevOutView{Pool: mp}}); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	if p, ok := pool.(interface{ FeeDeltaKoinu(string) int64 }); ok {
+		fee += p.FeeDeltaKoinu(id)
+	}
+	size := MempoolTxSize(tx, view)
+	if p, ok := pool.(interface{ PolicySize(string) int }); ok {
+		if s := p.PolicySize(id); s > 0 {
+			size = int64(s)
+		}
+	}
+	return tx, fee, size, nil
+}
+
+// planMempoolRBF applies the replacement rules of Core 0.14
+// AcceptToMemoryPoolWorker in Core's order and returns the directly
+// conflicting txids, or none when nothing conflicts. Fees are modified fees
+// (prioritisetransaction deltas included) and sizes are virtual sizes with
+// sigops. It never changes the pool, so a replacement that later fails a
+// signature check cannot push out a valid tx.
+func planMempoolRBF(tx *wire.Tx, pool MempoolRBFPool, view PrevOutView, fullRBF bool) ([]string, error) {
+	if tx == nil || pool == nil {
+		return nil, fmt.Errorf("consensus: nil tx or pool")
+	}
+	direct := directConflicts(tx, pool)
+	if len(direct) == 0 {
 		return nil, nil
 	}
-	pooled := func(id string) (*wire.Tx, error) {
+	conflicts := make(map[string]struct{}, len(direct))
+	for _, id := range direct {
+		conflicts[id] = struct{}{}
+	}
+	for _, id := range direct {
 		raw, err := pool.GetRawByTxID(id)
 		if err != nil {
-			return nil, err
+			continue
 		}
-		return wire.DeserializeTx(raw)
-	}
-	direct := make(map[string]*wire.Tx, len(conflicts))
-	for id := range conflicts {
-		old, err := pooled(id)
+		old, err := wire.DeserializeTx(raw)
 		if err != nil {
-			return nil, ErrRBFNotReplaceable
+			continue
 		}
-		if !fullRBF && !wire.IsBIP125Replaceable(old) {
+		if !MempoolReplacementEnabled() || (!fullRBF && !wire.IsBIP125Replaceable(old)) {
 			return nil, fmt.Errorf("%w (%s)", ErrRBFNotReplaceable, id)
 		}
-		direct[id] = old
 	}
+	// A transaction that spends outputs that it would replace is invalid.
 	if lister, ok := pool.(mempoolAncestorLister); ok {
 		ancestors, err := lister.AdmissionAncestorTxIDs(tx)
 		if err != nil {
@@ -122,41 +238,45 @@ func planMempoolRBF(tx *wire.Tx, pool MempoolRBFPool, view PrevOutView, fullRBF 
 			}
 		}
 	}
-	if graphPool, ok := pool.(MempoolRBFGraphPool); ok {
-		for id := range conflicts {
-			if n, err := graphPool.MempoolDescendantCount(id); err == nil && n > DefaultMaxMempoolDescendants {
-				return nil, fmt.Errorf("%w (conflict %s has %d)", ErrRBFTxTooManyDescendants, id, n)
-			}
-		}
-		// BIP125 rule 5: total original transactions replaced (conflicts + their descendants) <= 100.
-		if err := checkRBFConflictCount(conflicts, graphPool); err != nil {
-			return nil, err
-		}
-	}
-	if err := checkRBFNoNewUnconfirmedInputs(tx, direct, pool); err != nil {
+	newFee, err := txFeeSigned(tx, view)
+	if err != nil {
 		return nil, err
 	}
-
-	newFee, err := TxFee(tx, view)
-	if errors.Is(err, ErrMissingPrevout) {
-		return nil, err
+	txid := txidDisplayFromLE(tx.TxHash())
+	if p, ok := pool.(interface{ FeeDeltaKoinu(string) int64 }); ok {
+		newFee += p.FeeDeltaKoinu(txid)
 	}
-	newSize := int64(len(tx.SerializeForHash()))
-	if err != nil || newFee < 0 || newSize <= 0 {
+	newSize := MempoolTxSize(tx, view)
+	if newSize <= 0 {
 		return nil, ErrRBFInsufficientFee
 	}
-	// The replacement is judged on its own fee. Counting its unconfirmed parents let a
-	// replacement pass without paying more than the tx it evicts.
 	newRate := newFee * 1000 / newSize
+	parents := make(map[[32]byte]struct{})
+	count := 0
+	for _, id := range direct {
+		old, oldFee, oldSize, err := rbfEntry(pool, view, id)
+		if err != nil {
+			continue // left the pool meanwhile
+		}
+		// Do not lower the feerate of the mempool (Core CFeeRate compare).
+		if oldRate := oldFee * 1000 / oldSize; newRate <= oldRate {
+			return nil, fmt.Errorf("%w: rejecting replacement %s; new feerate %d <= old feerate %d", ErrRBFInsufficientFee, txid, newRate, oldRate)
+		}
+		for i := range old.Vin {
+			parents[old.Vin[i].PrevHash] = struct{}{}
+		}
+		count++
+		if g, ok := pool.(MempoolRBFGraphPool); ok {
+			if n, err := g.MempoolDescendantCount(id); err == nil && n > 0 {
+				count += n
+			}
+		}
+	}
+	if count > MaxRBFReplacementCandidates {
+		return nil, fmt.Errorf("%w (%d > %d)", ErrRBFTooManyConflicts, count, MaxRBFReplacementCandidates)
+	}
 	replaced := make(map[string]struct{}, len(direct))
-	for id, old := range direct {
-		oldFee, err := TxFee(old, view)
-		if err != nil || oldFee < 0 {
-			return nil, ErrRBFInsufficientFee
-		}
-		if oldRate := oldFee * 1000 / int64(len(old.SerializeForHash())); newRate <= oldRate {
-			return nil, fmt.Errorf("%w: feerate %d <= conflict %d", ErrRBFInsufficientFee, newRate, oldRate)
-		}
+	for _, id := range direct {
 		replaced[id] = struct{}{}
 		if lister, ok := pool.(mempoolDescendantLister); ok {
 			desc, err := lister.MempoolDescendantTxIDs(id)
@@ -168,27 +288,35 @@ func planMempoolRBF(tx *wire.Tx, pool MempoolRBFPool, view PrevOutView, fullRBF 
 			}
 		}
 	}
-	// A tx that descends from two conflicts is evicted once, so it is charged once.
 	var replacedFees int64
 	for id := range replaced {
-		old, err := pooled(id)
+		_, fee, _, err := rbfEntry(pool, view, id)
 		if err != nil {
 			continue // left the pool meanwhile
 		}
-		fee, err := TxFee(old, view)
-		if err != nil || fee < 0 {
-			return nil, ErrRBFInsufficientFee
-		}
 		replacedFees += fee
 	}
-	if need := replacedFees + FeeForSize(IncrementalRelayFeePerKB(), int(newSize)); newFee < need {
-		return nil, fmt.Errorf("%w: need %d koinu, have %d", ErrRBFInsufficientFee, need, newFee)
+	// BIP125 rule 2: no new unconfirmed input.
+	for i := range tx.Vin {
+		in := &tx.Vin[i]
+		if IsNullOutpoint(in) {
+			continue
+		}
+		if _, ok := parents[in.PrevHash]; ok {
+			continue
+		}
+		parentID := txidDisplayFromLE(in.PrevHash)
+		if raw, err := pool.GetRawByTxID(parentID); err == nil && len(raw) > 0 {
+			return nil, fmt.Errorf("%w (replacement %s adds unconfirmed input, idx %d)", ErrRBFNewUnconfirmedInput, txid, i)
+		}
 	}
-	out := make([]string, 0, len(direct))
-	for id := range direct {
-		out = append(out, id)
+	if newFee < replacedFees {
+		return nil, fmt.Errorf("%w: rejecting replacement %s, less fees than conflicting txs; %d < %d", ErrRBFInsufficientFee, txid, newFee, replacedFees)
 	}
-	return out, nil
+	if delta, need := newFee-replacedFees, FeeForVSize(IncrementalRelayFeePerKB(), newSize); delta < need {
+		return nil, fmt.Errorf("%w: rejecting replacement %s, not enough additional fees to relay; %d < %d", ErrRBFInsufficientFee, txid, delta, need)
+	}
+	return direct, nil
 }
 
 // checkRBFConflictCount enforces BIP125 rule 5: the number of original transactions to be
@@ -231,4 +359,16 @@ func checkRBFNoNewUnconfirmedInputs(tx *wire.Tx, direct map[string]*wire.Tx, poo
 		}
 	}
 	return nil
+}
+
+// chainedPrevOutView looks a prevout up in a, then in b.
+type chainedPrevOutView struct{ a, b PrevOutView }
+
+func (v chainedPrevOutView) Lookup(h [32]byte, i uint32) (PrevOut, bool) {
+	if v.a != nil {
+		if p, ok := v.a.Lookup(h, i); ok {
+			return p, true
+		}
+	}
+	return v.b.Lookup(h, i)
 }

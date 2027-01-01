@@ -340,7 +340,7 @@ func walletProbeP2PKNonStandard(priv *secp256k1.PrivateKey, pubC []byte, fund Wa
 	return StatefulLiveProbe{
 		Template:         "p2pk_non_standard_input",
 		WantAccept:       false,
-		WantRejectReason: "non-standard-input",
+		WantRejectReason: "bad-txns-nonstandard-inputs",
 		PrepTxHex:        []string{anchorHex},
 		ProbeTxHex:       probeHex,
 	}, nil

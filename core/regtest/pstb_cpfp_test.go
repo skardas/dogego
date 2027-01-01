@@ -15,15 +15,17 @@ func TestPSTBCPFP(t *testing.T) {
 	f := New(t)
 	n := pstbNode(f)
 	n.Start()
-	fx := newPSTBFixture(t, n)
+	fx, lowFund := newPSTBFixtureWithLowCoin(t, n)
 	// Leave one koinu for the parent. The one output pays the migration
 	// address, so the migration key also signs the fee-paying child.
 	payments := map[string]any{fx.migAddr: 110.00999999}
 	const paid = 110*coin + 999999
 	rec := createRecord(t, n, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, payments)
+	// A second, low-priority sweep for the RPC rejection check.
+	low := newLowPrioritySweep(t, n, fx, lowFund)
 	toHeight(t, n, 130, fx.miner.Address)
 	pub := publishRecord(t, n, 2, fx.miner, rec["scriptPubKey"].(string))
-	mineOK(t, n, []*wire.Tx{pub}, BlockOptions{})
+	mineOK(t, n, []*wire.Tx{pub, low.pub}, BlockOptions{})
 	anchor := getAnchor(t, n, TxIDHex(pub), rec)["anchor"]
 	toHeight(t, n, 140, fx.destAddr)
 	sweep := mustSweep(t, n, fx.sweepInputs, payments, fx.sweepWIFs, anchor, nil)
@@ -33,11 +35,25 @@ func TestPSTBCPFP(t *testing.T) {
 	if len(parent.Vout) != 1 || parent.Vout[0].Value != paid {
 		t.Fatal("missing the one output", parent.Vout)
 	}
-	sendExpectErr(t, n, raw, "min fee", "parent alone")
+	// The parent alone: refused over P2P (fLimitFree = true); the RPC
+	// refusal is checked with a low-priority sweep, because Core's
+	// sendrawtransaction (fLimitFree = false) admits this high-priority one.
+	expectP2PSweepAloneRejected(t, parent, "parent alone", n)
+	expectRPCInsufficientPriority(t, low.sweep(t, n), "low-priority parent alone", n)
 	invalid := decodeTx(t, raw)
 	invalid.Vin[len(invalid.Vin)-1].Witness[0][10] ^= 1
-	if err := n.RPC.Call(nil, "createpstbcpfp", TxHex(invalid), v, coin/10); err == nil {
-		t.Fatal("accepted invalid parent signature")
+	// Core createpstbcpfp checks the sweep without its signatures
+	// (PrecheckPSTBPackageParent, src/wallet/pstbcpfp.cpp:148-154) and then
+	// dry-runs the package with them (pstbcpfp.cpp:249): a bad SHRINCS
+	// signature gives node_accepts false and node_reason
+	// "parent-invalid:bad-dip-spend" (pstbpackage.cpp ScriptChecks), and
+	// nothing is sent.
+	var bad map[string]any
+	if err := n.RPC.Call(&bad, "createpstbcpfp", TxHex(invalid), v, coin/10); err != nil {
+		t.Fatalf("invalid parent signature: %v", err)
+	}
+	if bad["node_accepts"] != false || bad["node_reason"] != "parent-invalid:bad-dip-spend" || len(n.RawMempool()) != 0 {
+		t.Fatalf("invalid parent signature accepted by the node check: %v", bad)
 	}
 	for _, bad := range []struct {
 		index int
@@ -70,6 +86,8 @@ func TestPSTBCPFP(t *testing.T) {
 	f.ConnectNodes(n, relay)
 	f.ConnectNodes(relay, miner)
 	f.SyncBlocks(n, relay, miner)
+	// The parent alone is refused by every node and relayed by none.
+	expectP2PSweepAloneRejected(t, parent, "parent alone", n, relay, miner)
 	var result map[string]any
 	n.Call(&result, "submitpackage", res.Package)
 	if result["package_msg"] != "success" {

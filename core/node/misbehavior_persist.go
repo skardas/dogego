@@ -7,18 +7,24 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
-	"path/filepath"
+
+	"dogego/applog"
 )
 
-// misbehaviorFile is persisted per-chain misbehavior scores (Core ban scores subset).
+// misbehaviorFile is the old misbehavior_scores.json format. Older DogeGo
+// versions kept per-IP scores across restarts; Core keeps a score only for
+// the life of a connection (CNodeState::nMisbehavior, net_processing.cpp:230),
+// so the file is no longer used.
 type misbehaviorFile struct {
 	Scores map[string]int `json:"scores"`
 }
 
-// LoadMisbehaviorScores merges scores from path into the tracker (expired bans are not stored here).
+// LoadMisbehaviorScores reads an old score file, applies nothing from it and
+// removes it. A missing or broken file is ignored.
 func LoadMisbehaviorScores(m *MisbehaviorTracker, path string) {
-	if m == nil || path == "" {
+	if path == "" {
 		return
 	}
 	b, err := os.ReadFile(path)
@@ -26,48 +32,18 @@ func LoadMisbehaviorScores(m *MisbehaviorTracker, path string) {
 		return
 	}
 	var f misbehaviorFile
-	if err := json.Unmarshal(b, &f); err != nil || len(f.Scores) == 0 {
-		return
+	n := 0
+	if json.Unmarshal(b, &f) == nil {
+		n = len(f.Scores)
 	}
-	m.mu.Lock()
-	for k, v := range f.Scores {
-		if v > 0 {
-			if m.scores == nil {
-				m.scores = make(map[string]int)
-			}
-			m.scores[k] = v
-		}
+	if err := os.Remove(path); err == nil {
+		applog.Line("net", fmt.Sprintf("misbehavior: ignored %d persisted score(s) from %s (scores are per connection, as in Core)", n, path))
 	}
-	m.mu.Unlock()
+	_ = m
 }
 
-// SaveMisbehaviorScores writes current scores to path (best-effort).
+// SaveMisbehaviorScores writes nothing: scores are not persisted.
 func SaveMisbehaviorScores(m *MisbehaviorTracker, path string) error {
-	if m == nil || path == "" {
-		return nil
-	}
-	m.mu.Lock()
-	scores := make(map[string]int, len(m.scores))
-	for k, v := range m.scores {
-		if v > 0 {
-			scores[k] = v
-		}
-	}
-	m.mu.Unlock()
-	if len(scores) == 0 {
-		_ = os.Remove(path)
-		return nil
-	}
-	b, err := json.MarshalIndent(misbehaviorFile{Scores: scores}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	_, _ = m, path
+	return nil
 }

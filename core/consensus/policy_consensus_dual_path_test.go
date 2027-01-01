@@ -7,7 +7,6 @@ package consensus
 
 import (
 	"bytes"
-	"errors"
 	"testing"
 
 	"dogego/secp256k1"
@@ -112,7 +111,9 @@ func TestPolicyVsConsensusMinRelaySeparation(t *testing.T) {
 // TestPolicyVsConsensusCoinbaseSeparation: coinbase is valid in blocks but never in mempool.
 func TestPolicyVsConsensusCoinbaseSeparation(t *testing.T) {
 	cb := minimalCoinbaseWireTx(t)
-	if err := AcceptMempoolTx(cb, &MempoolPrevOutView{Pool: mempool.New(10)}); !errors.Is(err, ErrMempoolCoinbase) {
+	// Core CheckTransaction runs first: this coinbase's 1-byte scriptSig is
+	// bad-cb-length (validation.cpp CheckTransaction).
+	if err := AcceptMempoolTx(cb, &MempoolPrevOutView{Pool: mempool.New(10)}); MempoolRejectReason(err) != "bad-cb-length" {
 		t.Fatalf("mempool: %v", err)
 	}
 	mr := wire.BlockMerkleRoot([]*wire.Tx{cb})

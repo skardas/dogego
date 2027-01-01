@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dogego/applog"
@@ -68,6 +69,9 @@ type PeerMgr struct {
 
 	txKeep          *txBroadcastKeeper
 	outboundDialing bool
+	// txRelayOn: runTxRelayLoop owns tx invs, tx getdata and feefilter of
+	// every session (Core SendMessages, tx_relay.go).
+	txRelayOn atomic.Bool
 
 	addnodeDialMu  sync.Mutex
 	addnodeDialing map[string]struct{}
@@ -112,6 +116,11 @@ type peerLink struct {
 	tipUpdatedUnix    int64         // last time best header tip was updated
 	commonBlockHeight int64         // Core getpeerinfo synced_blocks (-1 unknown)
 	bloom             *bloom.Filter // BIP37 per-peer filter (nil = none)
+	// filterRelay: filterload/filterclear set Core fRelayTxes = true.
+	filterRelay bool
+	// txr is the Core tx relay state of this connection (tx_relay.go).
+	txrOnce sync.Once
+	txr     *peerTxRelay
 }
 
 // NewPeerMgr creates a peer manager; call RegisterPrimary, SetRelayEnv, then Start.
@@ -190,6 +199,7 @@ func (pm *PeerMgr) extensionManager() *extensions.Manager {
 func (pm *PeerMgr) SetRelayEnv(env RelayEnv) {
 	if pm != nil {
 		pm.relayEnv = env
+		setRelayTipSource(env)
 	}
 }
 
@@ -290,6 +300,8 @@ func (pm *PeerMgr) DropPrimary(addr string) {
 	if pm == nil || addr == "" {
 		return
 	}
+	defer forgetPeerTxRelay(addr)
+	defer pm.relayEnv.Misbehavior.Forget(addr)
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	if l, ok := pm.sessions[addr]; ok && l.primary {
@@ -314,6 +326,9 @@ func (pm *PeerMgr) RegisterPrimary(addr string, conn net.Conn, mw *MsgWriter, ct
 	pm.primary = addr
 	if mw != nil {
 		mw.PeerAddr = addr
+		if pm.txRelayOn.Load() {
+			mw.txRelayManaged.Store(true)
+		}
 	}
 	link := &peerLink{
 		id: 1, addr: addr, conn: conn, mw: mw, ctr: ctr, peer: dv,
@@ -339,6 +354,15 @@ func (pm *PeerMgr) Start(ctx context.Context, candidates []string, exclude strin
 	}
 	pm.loadLearnedAddrsFromDisk()
 	pm.seedCandidates(candidates, exclude)
+	pm.txRelayOn.Store(true)
+	pm.mu.RLock()
+	for _, l := range pm.sessions {
+		if l != nil && l.mw != nil {
+			l.mw.txRelayManaged.Store(true)
+		}
+	}
+	pm.mu.RUnlock()
+	go pm.runTxRelayLoop(ctx)
 	if pm.addrStorePath != "" {
 		go pm.addrSaveLoop(ctx)
 	}
@@ -1267,7 +1291,11 @@ func (pm *PeerMgr) attachSession(ctx context.Context, addr string, conn net.Conn
 	pm.order = append(pm.order, addr)
 	env := pm.relayEnv
 	pm.mu.Unlock()
-	if env.Pool != nil {
+	if mw != nil && pm.txRelayOn.Load() {
+		// The tx relay loop sends the first feefilter at once and then on
+		// Core's Poisson timer (net_processing.cpp:3493-3515).
+		mw.txRelayManaged.Store(true)
+	} else if env.Pool != nil {
 		_ = SendFeeFilter(mw, env.Pool)
 	}
 	pm.noteSeenLocal(dv)
@@ -1335,6 +1363,12 @@ func (pm *PeerMgr) cleanupRemovedPeer(addr string, env RelayEnv) {
 		if n := env.Orphans.RemoveByPeer(addr); n > 0 {
 			applog.Line("mempool", fmt.Sprintf("removed %d orphan tx(s) from disconnected peer %s", n, addr))
 		}
+	}
+	forgetPeerTxRelay(addr)
+	// CNodeState (and its misbehaviour score) ends with the connection.
+	env.Misbehavior.Forget(addr)
+	if n := pstbParents.RemovePeer(addr); n > 0 {
+		applog.Line("mempool", fmt.Sprintf("removed %d low-fee PSTB sweep(s) from disconnected peer %s", n, addr))
 	}
 	if k := pm.txBroadcastKeeper(); k != nil {
 		k.Wake()
@@ -1693,6 +1727,23 @@ func (pm *PeerMgr) broadcastTx(raw []byte, excludeAddr string, pool *mempool.Poo
 	if pm == nil || len(raw) == 0 {
 		return
 	}
+	if pm.txRelayOn.Load() {
+		// Core RelayTransaction: queue for every peer, the primary and the
+		// source included; peers that know the tx are skipped by
+		// filterInventoryKnown (net_processing.cpp:1006-1022).
+		if h, ok := decodeTxHash(raw); ok {
+			pm.RelayTransaction(h)
+		}
+		return
+	}
+	pm.broadcastTxNow(raw, excludeAddr, pool, utxo, txIx, rawBlocks, includePrimary)
+}
+
+// broadcastTxNow sends an inv to every session at once (no relay loop).
+func (pm *PeerMgr) broadcastTxNow(raw []byte, excludeAddr string, pool *mempool.Pool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, rawBlocks *store.RawBlockStore, includePrimary bool) {
+	if pm == nil || len(raw) == 0 {
+		return
+	}
 	type target struct {
 		mw        *MsgWriter
 		fee       uint64
@@ -1705,11 +1756,7 @@ func (pm *PeerMgr) broadcastTx(raw []byte, excludeAddr string, pool *mempool.Poo
 		if (l.primary && !includePrimary) || l.mw == nil || addr == excludeAddr {
 			continue
 		}
-		relay := true
-		if l.peer != nil {
-			relay = l.peer.RelayTxes
-		}
-		targets = append(targets, target{mw: l.mw, fee: l.peerFeeFilter, bloom: l.bloom, relayTxes: relay})
+		targets = append(targets, target{mw: l.mw, fee: l.peerFeeFilter, bloom: l.bloom, relayTxes: l.relaysTxs()})
 	}
 	pm.mu.Unlock()
 	for _, t := range targets {

@@ -8,6 +8,7 @@ package node
 import (
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	"dogego/applog"
 	"dogego/bloom"
@@ -57,6 +58,9 @@ func ReplyMempoolRequest(mw *MsgWriter, pool *mempool.Pool, utxo consensus.UtxoO
 			inv = inv[:0]
 		}
 	})
+	// Core: timeLastMempoolReq = GetTime() (net_processing.cpp:3305); txs
+	// in the mempool at this time may now be served by getdata.
+	mw.mempoolReqTime.Store(time.Now().Unix())
 	if sendErr != nil {
 		return sendErr
 	}
@@ -77,6 +81,12 @@ func RequestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans
 }
 
 func requestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans *mempool.OrphanPool, txIx *store.TxIndex, view consensus.PrevOutView, witness bool) {
+	requestOrphanParentsTip(mw, raw, pool, orphans, txIx, view, witness, "")
+}
+
+// requestOrphanParentsTip skips parents in recentRejects at tip (Core
+// AlreadyHave) when tip is set.
+func requestOrphanParentsTip(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans *mempool.OrphanPool, txIx *store.TxIndex, view consensus.PrevOutView, witness bool, tip string) {
 	if mw == nil {
 		return
 	}
@@ -101,6 +111,9 @@ func requestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans
 		if orphans != nil && orphans.Contains(id) {
 			continue
 		}
+		if pstbParents.Contains(id) {
+			continue // not a rejected parent: it waits in the low-fee cache
+		}
 		if txIx != nil {
 			if _, _, err := txIx.Lookup(id); err == nil {
 				continue
@@ -108,6 +121,9 @@ func requestOrphanParents(mw *MsgWriter, raw []byte, pool *mempool.Pool, orphans
 		}
 		hash, ok := displayTxidLE(id)
 		if !ok {
+			continue
+		}
+		if tip != "" && txRelay.RecentlyRejected(hash, tip) {
 			continue
 		}
 		inv = append(inv, wire.InvEntry{Type: kind, Hash: hash})

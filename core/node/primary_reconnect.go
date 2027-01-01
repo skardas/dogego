@@ -199,6 +199,9 @@ func (pm *PeerMgr) ReplacePrimary(oldAddr, newAddr string, conn net.Conn, mw *Ms
 	initPeerSyncFromVersion(link, dv)
 	if mw != nil {
 		mw.PeerAddr = newAddr
+		if pm.txRelayOn.Load() {
+			mw.txRelayManaged.Store(true)
+		}
 	}
 	attachPeerMsgStats(link, mw)
 	link.grantAddrTokens(maxAddrToSend)

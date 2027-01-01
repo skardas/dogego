@@ -33,6 +33,26 @@ func dogeDeploymentsRegtest() []VersionBitsDeployment {
 	}
 }
 
+// CSV on mainnet and testnet.
+//
+// Dogecoin Core (chainparams.cpp, CMainParams and CTestNetParams) has no
+// buried CSV height. CSV is the BIP9 deployment on bit 0 with a timeout of
+// 1493596800 (2017-05-01), so it is active only if miners locked it in.
+//
+// Mainnet: fStrictChainId is true at every height and nAuxpowChainId is 0x62.
+// CheckAuxPowProofOfWork (dogecoin.cpp) rejects every block that is not legacy
+// (nVersion 1, or 2 with chain ID 0) unless nVersion>>16 == 0x62. So no valid
+// block has the version-bits top bits 001 (VERSIONBITS_TOP_MASK 0xE0000000),
+// no block can signal, the deployment can never lock in, and it fails once
+// the median time past reaches the timeout.
+//
+// Testnet (the rebooted chain of this repo): the genesis time 1747000000 is
+// already past the timeout. The median time past of every block is at least
+// the genesis time, so the first BIP9 transition is DEFINED -> FAILED.
+//
+// In both cases CSV never activates, so CSVHeight is NeverHeight. Consensus
+// code still asks the BIP9 state machine when it has a header chain.
+
 func mainnetSpec() Spec {
 	mfp := append([]string(nil), MainnetFixedSeedAddrs...)
 	return Spec{
@@ -69,19 +89,19 @@ func mainnetSpec() Spec {
 			{
 				FromHeight: 0, PowTargetSpacing: 60, PowTargetTimespan: 4 * 60 * 60,
 				AllowLegacyBlocks: true, AuxpowChainID: 0x0062, StrictChainID: true,
-				BIP34Height: 1034383, BIP65Height: 3464751, BIP66Height: 1034383, CSVHeight: 419328,
+				BIP34Height: 1034383, BIP65Height: 3464751, BIP66Height: 1034383, CSVHeight: NeverHeight,
 				CoinbaseMaturity: 30,
 			},
 			{
 				FromHeight: 145000, PowTargetSpacing: 60, PowTargetTimespan: 60,
 				Digishield: true, AllowLegacyBlocks: true, AuxpowChainID: 0x0062, StrictChainID: true,
-				BIP34Height: 1034383, BIP65Height: 3464751, BIP66Height: 1034383, CSVHeight: 419328,
+				BIP34Height: 1034383, BIP65Height: 3464751, BIP66Height: 1034383, CSVHeight: NeverHeight,
 				CoinbaseMaturity: 240,
 			},
 			{
 				FromHeight: 371337, PowTargetSpacing: 60, PowTargetTimespan: 60,
 				Digishield: true, AllowLegacyBlocks: false, AuxpowChainID: 0x0062, StrictChainID: true,
-				BIP34Height: 1034383, BIP65Height: 3464751, BIP66Height: 1034383, CSVHeight: 419328,
+				BIP34Height: 1034383, BIP65Height: 3464751, BIP66Height: 1034383, CSVHeight: NeverHeight,
 				CoinbaseMaturity: 240,
 			},
 		},
@@ -139,21 +159,21 @@ func rebootTestnetSpec() Spec {
 				FromHeight: 0, PowTargetSpacing: 60, PowTargetTimespan: 4 * 60 * 60,
 				PowAllowMinDifficultyBlocks: true, AllowLegacyBlocks: true,
 				AuxpowChainID: 0x0062, StrictChainID: false,
-				BIP34Height: 708658, BIP65Height: 1854705, BIP66Height: 708658, CSVHeight: 708658,
+				BIP34Height: 708658, BIP65Height: 1854705, BIP66Height: 708658, CSVHeight: NeverHeight,
 				CoinbaseMaturity: 30,
 			},
 			{
 				FromHeight: 1, PowTargetSpacing: 60, PowTargetTimespan: 60,
 				Digishield: true, PowAllowDigishieldMinDifficultyBlocks: true, EnforceStrictMinDifficulty: true,
 				AllowLegacyBlocks: true, AuxpowChainID: 0x0062, StrictChainID: false,
-				BIP34Height: 708658, BIP65Height: 1854705, BIP66Height: 708658, CSVHeight: 708658,
+				BIP34Height: 708658, BIP65Height: 1854705, BIP66Height: 708658, CSVHeight: NeverHeight,
 				CoinbaseMaturity: 240,
 			},
 			{
 				FromHeight: 158100, PowTargetSpacing: 60, PowTargetTimespan: 60,
 				Digishield: true, PowAllowDigishieldMinDifficultyBlocks: true, EnforceStrictMinDifficulty: true,
 				AllowLegacyBlocks: false, AuxpowChainID: 0x0062, StrictChainID: false,
-				BIP34Height: 708658, BIP65Height: 1854705, BIP66Height: 708658, CSVHeight: 708658,
+				BIP34Height: 708658, BIP65Height: 1854705, BIP66Height: 708658, CSVHeight: NeverHeight,
 				CoinbaseMaturity: 240,
 			},
 		},

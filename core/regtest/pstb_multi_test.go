@@ -256,13 +256,15 @@ func TestPSTBMultiSameKey(t *testing.T) {
 	for _, pair := range [][2]map[string]any{{sA, sA1}, {sA1, sA}, {sA, sA2}, {sB, sA}, {sA, sB}, {sCD, sDE}} {
 		bad := decodeTx(t, pair[1]["hex"].(string))
 		bad.Vin[len(bad.Vin)-1].Witness[0] = releaseWitness(t, pair[0])
-		sendExpectErr(t, n, TxHex(bad), "pstb-bad-payment-signature", "substituted release signature")
+		// Core: dip::Check with signatures fails first, "bad-dip-spend".
+		sendExpectErr(t, n, TxHex(bad), "bad-dip-spend", "substituted release signature")
 	}
 	// Merge: the signed inputs of A and B (same key, same value) with one
 	// output and A's commitment.
 	ta, tb := decodeTx(t, sA["hex"].(string)), decodeTx(t, sB["hex"].(string))
 	merged := &wire.Tx{Version: 2, LockTime: ta.LockTime, Vin: []wire.TxIn{ta.Vin[0], tb.Vin[0], ta.Vin[1]}, Vout: ta.Vout}
-	sendExpectErr(t, n, TxHex(merged), "pstb-bad-", "merged legacy inputs")
+	// Core: dip::Check with signatures fails first, "bad-dip-spend".
+	sendExpectErr(t, n, TxHex(merged), "bad-dip-spend", "merged legacy inputs")
 
 	// Confirm A, B and CD. B and S spend the same coin with the same fee:
 	// the second one is a conflict.

@@ -6,11 +6,13 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 
 	"dogego/applog"
 	"dogego/chain"
 	"dogego/consensus"
+	"dogego/consensus/pstb"
 	"dogego/mempool"
 	"dogego/store"
 	"dogego/wire"
@@ -33,6 +35,9 @@ func reloadPersistedMempool(
 		return
 	}
 	adm := consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxo, txIx, rb, j, net)
+	// Core LoadMempool: AcceptToMemoryPoolWithTime(fLimitFree = true), no
+	// absurd fee limit.
+	adm.Source = consensus.SourcePeer
 	adm.Standard = standard
 	adm.FullRBF = fullRBF
 	limits.Apply(&adm)
@@ -45,9 +50,23 @@ func reloadPersistedMempool(
 	}
 	// Core LoadMempool: a tx keeps the entry time it had before the restart,
 	// and one that passed mempoolexpiry while the node was down is dropped.
+	// A below-floor PSTB sweep only comes back with its child, through the
+	// same package rule as RPC and P2P (second pass below).
+	var lowFeeSweeps, missingInputs []consensus.PackageTx
 	loaded, skipped, expired := pool.ReloadPersisted(snap, func(rawTx []byte, tx *wire.Tx) error {
-		return consensus.AcceptMempoolTxWithOrphans(rawTx, tx, pool, nil, adm, "persist")
+		err := consensus.AcceptMempoolTxWithOrphans(rawTx, tx, pool, nil, adm, "persist")
+		switch {
+		case isFeeFloorReject(err) && pstb.CheckFrame(tx) == nil:
+			lowFeeSweeps = append(lowFeeSweeps, consensus.PackageTx{Raw: rawTx, Tx: tx})
+		case errors.Is(err, consensus.ErrMissingPrevout):
+			missingInputs = append(missingInputs, consensus.PackageTx{Raw: rawTx, Tx: tx})
+		}
+		return err
 	})
+	if n := reloadPSTBPackages(pool, adm, snap, lowFeeSweeps, missingInputs); n > 0 {
+		loaded += n
+		skipped -= n
+	}
 	if loaded > 0 || skipped > 0 || expired > 0 {
 		applog.Line("mempool", fmt.Sprintf("restored %d transaction(s) from dogego_mempool.json (%d skipped, %d expired)", loaded, skipped, expired))
 	}
@@ -60,4 +79,34 @@ func reloadPersistedMempool(
 			}
 		}
 	}
+}
+
+// reloadPSTBPackages re-admits [sweep, child] pairs from a persisted mempool
+// whose sweep is below the fee floor. It returns the number of txs added.
+func reloadPSTBPackages(pool *mempool.Pool, adm consensus.MempoolAdmission, snap mempool.PersistSnapshot, sweeps, children []consensus.PackageTx) int {
+	if len(sweeps) == 0 || len(children) == 0 || !pstbPackageEnabled(adm) {
+		return 0
+	}
+	n := 0
+	for _, parent := range sweeps {
+		for _, child := range children {
+			if !consensus.IsPSTBPairCandidate(parent.Tx, child.Tx) {
+				continue
+			}
+			res, err := consensus.AcceptPSTBPackage(pool, parent, child, adm, pstbPackageOptions(pool))
+			if err != nil {
+				applog.Line("mempool", "persist: PSTB package not restored: "+consensus.PackageRejectReason(err))
+				continue
+			}
+			for i, m := range []consensus.PackageTx{parent, child} {
+				if res.Txs[i].Added {
+					id := mempool.TxIDDisplayHex(m.Tx.TxHash())
+					pool.RestoreEntryTime(id, snap.EntryTimes[id])
+					n++
+				}
+			}
+			break
+		}
+	}
+	return n
 }

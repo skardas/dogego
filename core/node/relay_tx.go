@@ -47,16 +47,16 @@ func RelayTxToPeerBloom(mw *MsgWriter, raw []byte, peerFeeFilter uint64, f *bloo
 	}
 	view := consensus.AdmissionPrevOutViewWithUtxo(pool, utxo, txIx, rawBlocks)
 	rate, ok := consensus.TxFeeRateKoinuPerKB(tx, raw, view)
-	// The child advertises a PSTB package. Apply the peer filter to the
-	// combined virtual size, including the below-floor sweep.
-	if peerFeeFilter > 0 && pool != nil && len(tx.Vin) == 1 && tx.HasWitness() {
-		if parentRaw, err := pool.GetRawByTxID(mempool.TxIDDisplayHex(tx.Vin[0].PrevHash)); err == nil {
-			if parent, err := wire.DeserializeTx(parentRaw); err == nil && pstb.CheckFrame(parent) == nil {
-				if consensus.CheckMinRelayFeePackageTxs([]*wire.Tx{parent, tx}, view, peerFeeFilter) != nil {
-					return nil
-				}
-				rate, ok = peerFeeFilter, true
+	// PSTB package: apply the peer filter to the package feerate (parent and
+	// child together, Core policy sizes), for the child and for the
+	// below-floor sweep, so that both are announced when the package pays.
+	if peerFeeFilter > 0 && pool != nil {
+		if pkgRate, isPkg := pstbPackageRelayRate(tx, pool, view); isPkg {
+			if !consensus.MeetsPeerFeeFilter(pkgRate, peerFeeFilter) {
+				applog.Line("mempool", fmt.Sprintf("tx relay skipped: package feerate %d < peer feefilter %d koinu/kB", pkgRate, peerFeeFilter))
+				return nil
 			}
+			rate, ok = pkgRate, true
 		}
 	}
 	if !ok {
@@ -77,5 +77,39 @@ func RelayTxToPeerBloom(mw *MsgWriter, raw []byte, peerFeeFilter uint64, f *bloo
 	if err != nil {
 		return err
 	}
+	// A tx announced by inv can be fetched from mapRelay for 15 minutes
+	// (net_processing.cpp:3352-3364).
+	txRelay.relayPut(tx.TxHash(), raw)
 	return mw.Write("inv", body)
+}
+
+// pstbPackageRelayRate returns the package feerate when tx is a member of a
+// pooled PSTB pair: a child whose parent is a pooled sweep, or a pooled sweep
+// whose output is spent by a pooled child.
+func pstbPackageRelayRate(tx *wire.Tx, pool *mempool.Pool, view consensus.PrevOutView) (uint64, bool) {
+	var parent, child *wire.Tx
+	if len(tx.Vin) == 1 {
+		if raw, err := pool.GetRawByTxID(mempool.TxIDDisplayHex(tx.Vin[0].PrevHash)); err == nil {
+			if p, err := wire.DeserializeTx(raw); err == nil && consensus.IsPSTBPairCandidate(p, tx) {
+				parent, child = p, tx
+			}
+		}
+	}
+	if parent == nil && pstb.CheckFrame(tx) == nil && len(tx.Vout) == 1 {
+		if cid := pool.SpenderOfOutpoint(mempool.TxIDDisplayHex(tx.TxHash()), 0); cid != "" {
+			if raw, err := pool.GetRawByTxID(cid); err == nil {
+				if c, err := wire.DeserializeTx(raw); err == nil && consensus.IsPSTBPairCandidate(tx, c) {
+					parent, child = tx, c
+				}
+			}
+		}
+	}
+	if parent == nil {
+		return 0, false
+	}
+	f, err := consensus.ComputePackageFees([]*wire.Tx{parent, child}, view, consensus.NodePackageFeePolicy(0))
+	if err != nil || f.FeeRatePerKB < 0 {
+		return 0, false
+	}
+	return uint64(f.FeeRatePerKB), true
 }

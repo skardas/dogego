@@ -238,7 +238,7 @@ func legacyBlockMempoolTxs(pool *mempool.Pool, ix *store.TxIndex, raw *store.Raw
 		return nil, 0
 	}
 	view := blockTemplatePrevOutView(pool, ix, raw, paths)
-	sel, err := consensus.SelectBlockTemplateTxsAt(pool, view, consensus.MaxBlockWeight, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
+	sel, err := consensus.SelectBlockTemplateTxsAt(pool, view, 0, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
 	if err != nil || len(sel.Txs) == 0 {
 		return nil, sel.TotalFees
 	}

@@ -76,6 +76,12 @@ func InboundHeadersErrorPolicy(err error) (retryTopUp bool, pausePrimary bool, m
 	if IsOrphanHeaderAnnouncement(err) {
 		return false, false, false
 	}
+	if strings.Contains(err.Error(), "is marked invalid") {
+		// Core: a header of a block we marked invalid is state.Invalid(...,
+		// 0, "duplicate"), DoS 0 (validation.cpp:3366). The peer may simply
+		// be on a chain we invalidated locally.
+		return false, false, false
+	}
 	if IsForkFromGenesisHeaderErr(err) {
 		// Peer does not share our tip - pause this link's header push; try others.
 		return false, true, false

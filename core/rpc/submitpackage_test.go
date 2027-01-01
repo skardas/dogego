@@ -48,19 +48,19 @@ func TestExecSubmitPackageParentChild(t *testing.T) {
 		t.Fatalf("%d %s", code, msg)
 	}
 	m := res.(map[string]interface{})
-	if m["package_msg"] != "success" {
+	// Core submitpackage (src/rpc/pstbpackage.cpp) takes only a PSTB sweep
+	// and its child; a plain parent is package-not-pstb-pair.
+	if m["package_msg"] != "package-not-pstb-pair" {
 		t.Fatalf("package_msg %#v results %#v", m["package_msg"], m["tx-results"])
 	}
-	if pool.Count() != 2 {
+	if pool.Count() != 0 {
 		t.Fatalf("pool count %d", pool.Count())
 	}
 	results := m["tx-results"].(map[string]interface{})
 	childW := txidToRPC(child.WTxHash())
 	row := results[childW].(map[string]interface{})
-	fees := row["fees"].(map[string]interface{})
-	inc, ok := fees["effective-includes"].([]string)
-	if !ok || len(inc) < 2 {
-		t.Fatalf("child effective-includes %#v", fees["effective-includes"])
+	if _, ok := row["fees"]; ok || row["error"] != "package-not-pstb-pair" {
+		t.Fatalf("child row %#v", row)
 	}
 }
 
@@ -101,11 +101,12 @@ func TestExecSubmitPackageCPFPBelowMinRelayParent(t *testing.T) {
 		t.Fatalf("%d %s", code, msg)
 	}
 	m := res.(map[string]interface{})
-	if m["package_msg"] != "success" {
+	// Core: only a PSTB sweep may ride on its child's fee.
+	if m["package_msg"] != "package-not-pstb-pair" {
 		t.Fatalf("package_msg %#v results %#v", m["package_msg"], m["tx-results"])
 	}
-	if pool.Count() != 2 {
-		t.Fatalf("pool count %d want 2", pool.Count())
+	if pool.Count() != 0 {
+		t.Fatalf("pool count %d want 0", pool.Count())
 	}
 }
 
@@ -210,14 +211,16 @@ func TestExecSubmitPackageReplacedTransactions(t *testing.T) {
 		t.Fatalf("%d %s", code, msg)
 	}
 	m := res.(map[string]interface{})
-	if m["package_msg"] != "success" {
+	// Core submitpackage never replaces ("replaced-transactions" is always
+	// empty) and takes only a PSTB pair.
+	if m["package_msg"] != "package-not-pstb-pair" {
 		t.Fatalf("package_msg %#v results %#v", m["package_msg"], m["tx-results"])
 	}
 	replaced, ok := m["replaced-transactions"].([]string)
-	if !ok || len(replaced) != 1 || replaced[0] != conflictID {
-		t.Fatalf("replaced-transactions %#v want [%s]", m["replaced-transactions"], conflictID)
+	if !ok || len(replaced) != 0 {
+		t.Fatalf("replaced-transactions %#v want []", m["replaced-transactions"])
 	}
-	if pool.ContainsTxID(conflictID) {
-		t.Fatal("conflict should be removed")
+	if !pool.ContainsTxID(conflictID) {
+		t.Fatal("the pooled transaction must stay")
 	}
 }

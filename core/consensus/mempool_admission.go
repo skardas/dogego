@@ -51,13 +51,16 @@ type chainSpendChecker interface {
 
 // MempoolAdmission groups prevout resolution and spend-conflict checks for AcceptMempoolTx.
 type MempoolAdmission struct {
-	View             PrevOutView
-	Chain            chainSpendChecker
-	Journal          HeaderChain
-	Index            TxIndexer
-	Pool             MempoolConflictPool
-	RBFPool          MempoolRBFPool // optional; enables BIP125 replacement before conflict rejection
-	FullRBF          bool           // when true, allow replacement of non-BIP125-signaling conflicts (mempoolfullrbf)
+	View    PrevOutView
+	Chain   chainSpendChecker
+	Journal HeaderChain
+	Index   TxIndexer
+	Pool    MempoolConflictPool
+	RBFPool MempoolRBFPool // optional; enables BIP125 replacement before conflict rejection
+	// FullRBF allows replacing conflicts that do not signal BIP125
+	// (-mempoolfullrbf). Not in Dogecoin Core 1.14; the default false keeps
+	// Core's opt-in rule.
+	FullRBF          bool
 	MinRelayFeePerKB uint64         // koinu per kB; 0 uses EffectiveMinRelayFeePerKB(0)
 	SkipMinRelayFee  bool           // when true, skip per-tx min relay (caller validated package feerate)
 	Net              chain.Network  // chain for maturity and script flags
@@ -66,7 +69,22 @@ type MempoolAdmission struct {
 	// fRequireStandard = false, the testnet default). The zero value enforces
 	// standardness, so an admission built without a network stays strict.
 	AcceptNonStandard bool
-	MaxAbsurdFeeKoinu int64 // 0 uses DefaultMaxAbsurdTxFeeKoinu; negative disables absurd-fee check
+	// MaxAbsurdFeeKoinu is Core maxTxFee for SourceLocal: 0 uses
+	// DefaultMaxAbsurdTxFeeKoinu, negative disables the check (allowhighfees).
+	// Core checks it only for sendrawtransaction and the wallet.
+	MaxAbsurdFeeKoinu int64
+	// Source selects Core's per-caller flags (fLimitFree, nAbsurdFee,
+	// fOverrideMempoolLimit). The zero value is a peer relay.
+	Source AdmissionSource
+	// LimitFree forces Core fLimitFree=true for any source (the child of a
+	// PSTB package is added like a relayed transaction).
+	LimitFree bool
+	// afterFinal runs right after the finality check (the PSTB package
+	// parent checks of Core ParentCheapChecks).
+	afterFinal func(*wire.Tx) error
+	// pstbPhase marks the PSTB package path: the phase is MANDATORY, so the
+	// witness and P2MR activation gates are open.
+	pstbPhase bool
 	// Package limits (0 = Core defaults).
 	MaxMempoolAncestors        int
 	MaxMempoolDescendants      int
@@ -143,7 +161,7 @@ func (a MempoolAdmission) standardPolicy() StandardPolicy {
 			pol.HardDustLimitKoinu = ConfiguredHardDustLimitKoinu()
 		}
 	}
-	if P2MRActive(a.nextBlockHeight(), a.Net) {
+	if P2MRActive(a.nextBlockHeight(), a.Net) || a.pstbPhase {
 		pol.P2MR = true
 	}
 	pol.PSTBFlags = pstbFlagsAt(a.nextBlockHeight(), a.Net)
@@ -166,8 +184,8 @@ func HasP2MROutput(tx *wire.Tx) bool {
 // separate and always run.
 func (a MempoolAdmission) CheckStandard(tx *wire.Tx) error {
 	// Even a permissive regtest relay must not advertise unprotected payments.
-	if hp := P2MRActivationHeight(a.Net); hp != NoActivationHeight && a.nextBlockHeight() < hp && HasP2MROutput(tx) {
-		return fmt.Errorf("%w: scriptpubkey before P2MR activation", ErrNonStandardTx)
+	if hp := P2MRActivationHeight(a.Net); !a.pstbPhase && hp != NoActivationHeight && a.nextBlockHeight() < hp && HasP2MROutput(tx) {
+		return reject(RejectCodeNonstandard, 0, "premature-p2mr-output", "", fmt.Errorf("%w: scriptpubkey before P2MR activation", ErrNonStandardTx))
 	}
 	if a.AcceptNonStandard {
 		return nil
@@ -177,15 +195,19 @@ func (a MempoolAdmission) CheckStandard(tx *wire.Tx) error {
 	// the rolling mempool minimum and peer feefilters; a busy mempool must not turn a
 	// 0.1 DOGE payment output into dust.
 	if err := IsStandardTx(tx, pol, DustRelayFeePerKB); err != nil {
-		return err
+		return reject(RejectCodeNonstandard, 0, nonStandardRejectReason(err.Error()), "", err)
 	}
 	if a.View == nil {
 		return nil
 	}
+	// Core reject reasons: AreInputsStandard and IsWitnessStandard.
 	if err := AreInputsStandard(tx, a.View); err != nil {
-		return err
+		return reject(RejectCodeNonstandard, 0, "bad-txns-nonstandard-inputs", "", err)
 	}
-	return IsWitnessStandard(tx, a.View, pol)
+	if err := IsWitnessStandard(tx, a.View, pol); err != nil {
+		return reject(RejectCodeNonstandard, 0, "bad-witness-nonstandard", "", err)
+	}
+	return nil
 }
 
 // nextBlockHeight is the height of the block the mempool builds on (tip+1).

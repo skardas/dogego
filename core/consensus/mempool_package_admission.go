@@ -93,3 +93,45 @@ func CheckMempoolPackageSizeLimits(tx *wire.Tx, pool MempoolAncestorPackagePool,
 	}
 	return nil
 }
+
+// checkMempoolPackageSizeLimitsVSize is CheckMempoolPackageSizeLimits with the
+// candidate's Core size (virtual size with sigops) and pooled sizes from
+// BuildMempoolSizes (Core CalculateMemPoolAncestors size limits).
+func checkMempoolPackageSizeLimitsVSize(tx *wire.Tx, pool MempoolAncestorPackagePool, vsize int64, maxAncestorKB, maxDescendantKB int) error {
+	if tx == nil || pool == nil {
+		return nil
+	}
+	if maxAncestorKB <= 0 {
+		maxAncestorKB = DefaultMaxMempoolAncestorSizeKB
+	}
+	if maxDescendantKB <= 0 {
+		maxDescendantKB = DefaultMaxMempoolDescendantSizeKB
+	}
+	maxAncBytes := maxAncestorKB * 1000
+	maxDescBytes := maxDescendantKB * 1000
+	id := txidDisplayFromLE(tx.TxHash())
+	ancSize, descSize := int(vsize), int(vsize)
+	_, notPooled := pool.GetRawByTxID(id)
+	if notPooled == nil || mayHavePooledParent(pool, tx) {
+		sizes, _ := pool.BuildMempoolSizes()
+		if sizes == nil {
+			sizes = map[string]int{}
+		}
+		sizes[id] = int(vsize)
+		if err := pool.CheckAdmissionDescendantLimits(tx, sizes, 0, maxDescendantKB); err != nil {
+			return err
+		}
+		if a, d, err := pool.AncestorPackageSizes(id, nil, sizes); err == nil {
+			ancSize, descSize = a, d
+		} else if a, d, err := pool.AdmissionPackageSizes(tx, nil, sizes); err == nil {
+			ancSize, descSize = a, d
+		}
+	}
+	if ancSize > maxAncBytes {
+		return fmt.Errorf("too-long-mempool-chain: exceeds ancestor size limit [limit: %d]", maxAncBytes)
+	}
+	if descSize > maxDescBytes {
+		return fmt.Errorf("too-long-mempool-chain: exceeds descendant size limit [limit: %d]", maxDescBytes)
+	}
+	return nil
+}

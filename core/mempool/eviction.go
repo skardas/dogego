@@ -6,12 +6,8 @@
 package mempool
 
 import (
-	"errors"
-	"fmt"
 	"math"
 	"slices"
-
-	"dogego/wire"
 )
 
 // FeeRateKoinuPerKB maps RPC display txid to fee rate in koinu per kilobyte.
@@ -101,52 +97,4 @@ func (p *Pool) lowestAncestorFeeRateLeaf(feesKoinu map[string]int64, sizes map[s
 		}
 	}
 	return id, pkg, rate, nil
-}
-
-// AddWithEviction stores rawTx, evicting lowest ancestor-package-fee leaves until there is room.
-// The candidate must pay a higher feerate than every leaf it pushes out (Core
-// TrimToSize drops the new tx itself otherwise), and each eviction raises the
-// rolling minimum fee. Parents of the candidate are never evicted for it.
-func (p *Pool) AddWithEviction(rawTx []byte, feesKoinu map[string]int64, sizes map[string]int) error {
-	if len(rawTx) == 0 {
-		return fmt.Errorf("empty tx")
-	}
-	tx, err := wire.DeserializeTx(rawTx)
-	if err != nil {
-		return err
-	}
-	candID := txidDisplayHex(tx.TxHash())
-	candPkgFee := feesKoinu[candID]
-	candSize := sizes[candID]
-	if candSize <= 0 {
-		candSize = len(rawTx)
-	}
-	// One 100 kB tx can need the room of several hundred small ones.
-	const maxEvictions = 1024
-	for attempt := 0; attempt <= maxEvictions; attempt++ {
-		p.PruneExpired()
-		err := p.add(rawTx, true)
-		if err == nil {
-			return nil
-		}
-		// Compare with the candidate size. A pool a few bytes under the cap is
-		// not full by itself, and used to reject new txs without evicting.
-		if errors.Is(err, ErrSpendConflict) || !p.NeedsEvictionFor(len(rawTx)) {
-			return err
-		}
-		parents, _ := p.AdmissionAncestorTxIDs(tx)
-		worst, pkg, rate, lerr := p.lowestAncestorFeeRateLeaf(feesKoinu, sizes, parents)
-		if lerr != nil || worst == "" {
-			return err
-		}
-		// Compare before removing: the package stats of a removed tx are gone.
-		if candRate := candPkgFee * 1000 / int64(candSize); candPkgFee > 0 && candRate <= rate {
-			return fmt.Errorf("mempool full: feerate %d <= lowest pooled %d", candRate, rate)
-		}
-		if !p.RemoveByTxID(worst) {
-			continue // left the pool meanwhile, so there may be room now
-		}
-		p.trackPackageRemoved(pkg.AncestorFeesKoinu, pkg.AncestorSize)
-	}
-	return fmt.Errorf("mempool full (%d): eviction limit reached", p.max)
 }

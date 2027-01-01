@@ -11,6 +11,7 @@ import (
 
 	"dogego/applog"
 	"dogego/bloom"
+	"dogego/consensus"
 	"dogego/mempool"
 	"dogego/store"
 	"dogego/wire"
@@ -33,6 +34,9 @@ type GetDataServeEnv struct {
 	OnTxServed func(txid string)
 	// PeerWitness is set when the peer advertised NODE_WITNESS.
 	PeerWitness bool
+	// Known reports whether this peer knows a tx (filterInventoryKnown). It
+	// is used for the PSTB package exception; nil means unknown.
+	Known func([32]byte) bool
 }
 
 // HandleInboundGetData serves block/tx inventory from local store and mempool; sends notfound for the rest.
@@ -144,7 +148,7 @@ func HandleInboundGetData(ctx context.Context, mw *MsgWriter, env GetDataServeEn
 				notfound = append(notfound, e)
 				continue
 			}
-			raw, ok := serveTx(env, e.Hash)
+			raw, ok := serveTx(env, e.Hash, mw.mempoolReqTime.Load())
 			if !ok {
 				notfound = append(notfound, e)
 				continue
@@ -251,40 +255,66 @@ func serveBlock(raw *store.RawBlockStore, hashLE [32]byte) ([]byte, bool) {
 	return b, true
 }
 
-func serveTx(env GetDataServeEnv, hashLE [32]byte) ([]byte, bool) {
+// serveTx is Core ProcessGetData for MSG_TX (net_processing.cpp:1183-1203):
+// a tx is served from mapRelay, or from the mempool when it entered the
+// mempool no later than the peer's last BIP35 mempool request
+// (timeLastMempoolReq). Confirmed txs are never served. DIP-PSTB adds one
+// case: the pooled parent of a PSTB child that was announced is served too.
+func serveTx(env GetDataServeEnv, hashLE [32]byte, lastMempoolReq int64) ([]byte, bool) {
+	if raw, ok := txRelay.relayGet(hashLE); ok {
+		return raw, true
+	}
+	if env.Pool == nil {
+		return nil, false
+	}
 	txid := mempool.TxIDDisplayHex(hashLE)
-	if env.Pool != nil {
-		if raw, err := env.Pool.GetRawByTxID(txid); err == nil {
+	raw, err := env.Pool.GetRawByTxID(txid)
+	if err != nil {
+		return nil, false
+	}
+	if lastMempoolReq > 0 {
+		if t := env.Pool.EntryTime(txid); t > 0 && t <= lastMempoolReq {
 			return raw, true
 		}
 	}
-	if env.TxIx != nil && env.Raw != nil {
-		if raw, ok := confirmedTxRaw(env.TxIx, env.Raw, txid); ok {
-			return raw, true
-		}
+	if pstbAnnouncedChildOf(env, txid, raw) {
+		return raw, true
 	}
 	return nil, false
 }
 
-func confirmedTxRaw(ix *store.TxIndex, raw *store.RawBlockStore, txidHex string) ([]byte, bool) {
-	hit, err := ix.LookupHit(txidHex)
+// pstbAnnouncedChildOf reports whether the pooled tx parentRaw is the parent
+// of a pooled PSTB pair whose child this peer already knows (it sent us the
+// child, or we announced it): the peer needs the parent to take the package,
+// and serving it tells the peer nothing it cannot read from the child.
+// Without a known-filter (legacy path) the child must be in mapRelay.
+func pstbAnnouncedChildOf(env GetDataServeEnv, parentTxid string, parentRaw []byte) bool {
+	parent, err := wire.DeserializeTx(parentRaw)
+	if err != nil || len(parent.Vout) != 1 {
+		return false
+	}
+	cid := env.Pool.SpenderOfOutpoint(parentTxid, 0)
+	if cid == "" {
+		return false
+	}
+	ch, ok := displayTxidLE(cid)
+	if !ok {
+		return false
+	}
+	if env.Known != nil {
+		if !env.Known(ch) {
+			return false
+		}
+	} else if _, ok := txRelay.relayGet(ch); !ok {
+		return false
+	}
+	childRaw, err := env.Pool.GetRawByTxID(cid)
 	if err != nil {
-		return nil, false
+		return false
 	}
-	if len(hit.TxRaw) > 0 {
-		return hit.TxRaw, true
-	}
-	payload, err := raw.Get(hit.BlockHashLE)
+	child, err := wire.DeserializeTx(childRaw)
 	if err != nil {
-		return nil, false
+		return false
 	}
-	tx, _, err := wire.ReadTxAtIndex(payload, hit.TxIndex)
-	if err != nil {
-		return nil, false
-	}
-	ser, err := tx.Serialize()
-	if err != nil {
-		return nil, false
-	}
-	return ser, true
+	return consensus.IsPSTBPairCandidate(parent, child)
 }

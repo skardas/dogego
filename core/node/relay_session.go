@@ -7,7 +7,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -212,6 +211,14 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 		}
 		pm.NoteAddrsFromPeer(link.addr, nets)
 	case "mempool":
+		if pm.txRelayOwns(link.addr) {
+			// Core: reply on the next trickle; without NODE_BLOOM disconnect
+			// (net_processing.cpp:2608-2626).
+			if !pm.handleMempoolRequest(link.addr) {
+				_ = pm.DisconnectPeer(link.addr)
+			}
+			break
+		}
 		if env.FullNode && env.Pool != nil {
 			fee := uint64(0)
 			if env.PeerFeeFilter != nil {
@@ -226,10 +233,7 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 			}
 		}
 	case "feefilter":
-		fee, err := wire.DecodeFeeFilterPayload(pl)
-		if err == nil {
-			pm.NotePeerFeeFilter(link.addr, fee)
-		}
+		pm.handleFeeFilter(link.addr, pl)
 	case "sendcmpct":
 		if announce, _, err := NegotiateSendCmpct(pm, link, mw, pl, nil); err != nil {
 			applog.Line("net", fmt.Sprintf("relay %s sendcmpct: %v", link.addr, err))
@@ -273,19 +277,14 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 		if ShouldDropUnsolicitedTxDuringIBD(env.BlockStore) {
 			break
 		}
-		var utxo consensus.UtxoOutpointSource
-		if env.BlockStore != nil {
-			utxo = env.BlockStore.Utxo
-		}
-		if err := admitPeerTx(pl, link.addr, mw, env.Misbehavior, env.Pool, env.Orphans, utxo, env.TxIndex, env.RawBlocks, env.Journal, env.Network, pm, env.FullRBF, env.Standard, env.MempoolLimits); err == nil {
+		// Core TX handler: relay, orphans, recentRejects, reject and nDoS
+		// (net_processing.cpp:1985-2127).
+		peerWitness := link.peer != nil && chain.HasWitness(link.peer.Services)
+		if r := pm.onPeerTxMessage(link.addr, mw, pl, pm.coreTxEnv(), peerWitness); r.err == nil {
 			pm.NotePeerTx(link.addr)
-			pm.BroadcastTx(pl, link.addr, env.Pool, utxo, env.TxIndex, env.RawBlocks)
-			fanInDGR(env, "tx", pl)
-		} else if errors.Is(err, consensus.ErrOrphanTx) {
-			view := consensus.AdmissionPrevOutViewWithUtxo(env.Pool, utxo, env.TxIndex, env.RawBlocks)
-			requestOrphanParents(mw, pl, env.Pool, env.Orphans, env.TxIndex, view, witnessFetchEnabled.Load() && link.peer != nil && chain.HasWitness(link.peer.Services))
-		} else if !errors.Is(err, ErrWitnessTxRejected) && !errors.Is(err, consensus.ErrOrphanTx) {
-			HandleInboundTxAdmissionFailure(pl, link.addr, mw, env.Misbehavior, err)
+			for _, raw := range r.accepted {
+				fanInDGR(env, "tx", raw)
+			}
 		}
 	case "getdata":
 		serve := GetDataServeEnv{Raw: env.RawBlocks, Pool: env.Pool, TxIx: env.TxIndex, Bloom: pm.PeerBloom(link.addr)}
@@ -293,6 +292,9 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 			serve.PeerWitness = chain.HasWitness(link.peer.Services)
 		}
 		serve.OnTxServed = func(txid string) { pm.NoteLocalTxServed(txid) }
+		if !pm.onPeerGetData(link.addr, env.Misbehavior, &serve, pl) {
+			break
+		}
 		if serve.Raw != nil || serve.Pool != nil || serve.TxIx != nil {
 			_ = HandleInboundGetData(ctx, mw, serve, pl)
 		}
@@ -311,6 +313,7 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 			_ = HandleInboundGetHeaders(ctx, mw, GetHeadersServeEnv{Journal: env.Journal, Aux: env.Aux, BlockStore: env.BlockStore}, pl)
 		}
 	case "notfound":
+		pm.onPeerNotFound(link.addr, pl)
 		if env.RawFill != nil {
 			env.RawFill.releaseNotFoundBlocks(pl)
 			if env.BlockStore != nil && nearTipBodies(env.BlockStore) {
@@ -321,6 +324,9 @@ func handleRelayP2PMessage(ctx context.Context, env RelayEnv, pm *PeerMgr, link 
 			}
 		}
 	case "inv":
+		if !onPeerInv(link.addr, env.Misbehavior, pl) {
+			break
+		}
 		followInvTip(pm, mw, env.Journal, p, env.BlockStore, env.RawFill, pl)
 		if env.BlockStore != nil {
 			HandleInvBlockFetch(ctx, mw, p, env.BlockStore, pl)

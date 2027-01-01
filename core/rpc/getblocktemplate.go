@@ -105,7 +105,11 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	}
 	lpID := fmt.Sprintf("%s/%d/%d", prevHash, next, mempoolSeq)
 	view := blockTemplatePrevOutView(pool, txIndex, rawBlocks, paths)
-	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, blockMaxWeight, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
+	assemblerWeight := 0 // Core BlockAssembler defaults unless -blockmaxweight
+	if paths != nil && paths.BlockMaxWeight > 0 {
+		assemblerWeight = paths.BlockMaxWeight
+	}
+	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, assemblerWeight, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
 	txEntries := make([]interface{}, 0, len(sel.Txs))
 	for _, tx := range sel.Txs {
 		deps := make([]interface{}, len(tx.Depends))

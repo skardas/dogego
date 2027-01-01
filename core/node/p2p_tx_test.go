@@ -31,11 +31,18 @@ func TestRejectWitnessTxMisbehaviorScore(t *testing.T) {
 	tx.Vin = []wire.TxIn{{Witness: [][]byte{{0x00}}}}
 	tx.Vout = []wire.TxOut{{Value: 0}}
 	mb := NewMisbehaviorTracker(rpc.NewMemoryBanManager())
-	_ = RejectWitnessTxIfPresent(nil, "203.0.113.2:22556", mb, tx)
+	if !RejectWitnessTxIfPresent(nil, "203.0.113.2:22556", mb, tx) {
+		t.Fatal("expected witness rejection")
+	}
+	// Core: a witness tx before activation is "no-witness-yet" with DoS 0
+	// (validation.cpp:635), so the peer is not scored.
+	if score := mb.Score("203.0.113.2:22556"); score != 0 {
+		t.Fatalf("score %d want 0", score)
+	}
 	mb.mu.Lock()
-	score := mb.scores["203.0.113.2"]
+	n := len(mb.scores)
 	mb.mu.Unlock()
-	if score != misbehaviorWitnessTx {
-		t.Fatalf("score %d want %d", score, misbehaviorWitnessTx)
+	if n != 0 {
+		t.Fatalf("%d scores recorded, want none", n)
 	}
 }

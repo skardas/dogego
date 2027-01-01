@@ -3,7 +3,7 @@
     "name": "coinbase",
     "template": "coinbase",
     "want_accept": false,
-    "want_reject_reason": "coinbase"
+    "want_reject_reason": "bad-cb-length"
   },
   {
     "name": "duplicate_vin",
@@ -21,7 +21,7 @@
     "name": "min_relay_fee",
     "template": "min_relay_fee",
     "want_accept": false,
-    "want_reject_reason": "mempool min fee not met"
+    "want_reject_reason": "insufficient priority"
   },
   {
     "name": "p2pkh_roundtrip",
@@ -63,7 +63,7 @@
     "name": "p2pk_non_standard_input",
     "template": "p2pk_non_standard_input",
     "want_accept": false,
-    "want_reject_reason": "non-standard-input"
+    "want_reject_reason": "bad-txns-nonstandard-inputs"
   },
   {
     "name": "dust_output_reject",
@@ -75,7 +75,7 @@
     "name": "witness_reject",
     "template": "witness_reject",
     "want_accept": false,
-    "want_reject_reason": "bad-txns-witness-not-supported"
+    "want_reject_reason": "no-witness-yet"
   },
   {
     "name": "bare_multisig_output_disabled",
@@ -99,7 +99,7 @@
     "name": "package_descendant_limit",
     "template": "package_descendant_limit",
     "want_accept": false,
-    "want_reject_reason": "too-many-descendants"
+    "want_reject_reason": "too-long-mempool-chain"
   },
   {
     "name": "package_ancestor_size",
@@ -273,7 +273,7 @@
     "name": "discourage_nop_reject",
     "template": "discourage_nop_reject",
     "want_accept": false,
-    "want_reject_reason": "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"
+    "want_reject_reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
   },
   {
     "name": "op_return_oversize_reject",
@@ -285,7 +285,7 @@
     "name": "p2sh_sigops_reject",
     "template": "p2sh_sigops_reject",
     "want_accept": false,
-    "want_reject_reason": "p2sh-sigops"
+    "want_reject_reason": "bad-txns-nonstandard-inputs"
   },
   {
     "name": "non_standard_output_reject",
@@ -303,19 +303,19 @@
     "name": "p2sh_redeem_missing_reject",
     "template": "p2sh_redeem_missing_reject",
     "want_accept": false,
-    "want_reject_reason": "p2sh-redeem"
+    "want_reject_reason": "bad-txns-nonstandard-inputs"
   },
   {
     "name": "discourage_nop1_reject",
     "template": "discourage_nop1_reject",
     "want_accept": false,
-    "want_reject_reason": "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"
+    "want_reject_reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
   },
   {
     "name": "rbf_too_many_descendants",
     "template": "rbf_too_many_descendants",
     "want_accept": false,
-    "want_reject_reason": "too many potential replacements"
+    "want_reject_reason": "insufficient fee"
   },
   {
     "name": "rbf_too_many_conflicts",
@@ -339,7 +339,7 @@
     "name": "discourage_nop6_reject",
     "template": "discourage_nop6_reject",
     "want_accept": false,
-    "want_reject_reason": "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"
+    "want_reject_reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
   },
   {
     "name": "non_bip68_final",

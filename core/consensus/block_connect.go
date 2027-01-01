@@ -198,7 +198,7 @@ func connectBlockInternal(hdr primitives.BlockHeader, walk blockTxWalker, sigOpC
 	ltCtx := LockTimeContext{BlockHeight: height}
 	if journal != nil {
 		var err error
-		ltCtx, err = LockTimeContextAtBlock(journal, height, CSVActiveAt(height, net))
+		ltCtx, err = LockTimeContextAtBlock(journal, height, CSVActiveForBlock(height, net, journal))
 		if err != nil {
 			return err
 		}

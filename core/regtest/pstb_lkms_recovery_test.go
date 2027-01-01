@@ -658,7 +658,13 @@ func TestPSTBLKMSReorgAndBatchSafety(t *testing.T) {
 	}
 	sort.Strings(names)
 	for _, what := range names {
-		sendExpectErr(t, n, bad[what], "verify", what)
+		// Core: a bad legacy signature is "mandatory-script-verify-flag-failed
+		// (...)"; a bad release signature fails dip::Check, "bad-dip-spend".
+		want := "verify"
+		if strings.HasPrefix(what, "release ") {
+			want = "bad-dip-spend"
+		}
+		sendExpectErr(t, n, bad[what], want, what)
 	}
 	if len(n.RawMempool()) != 0 {
 		t.Fatalf("a changed sweep entered the mempool: %v", n.RawMempool())

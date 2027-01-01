@@ -360,6 +360,11 @@ func thresholdStateNext(j HeaderChain, prev int64, state ThresholdState, dep BIP
 			if deploymentSignaled(headerVersion(h80), mask) {
 				count++
 			}
+			// Stop once the rest of the period cannot reach the threshold.
+			// The result is the same as counting every block.
+			if count+(period-1-i) < threshold {
+				break
+			}
 		}
 		if count >= threshold {
 			return ThresholdLockedIn

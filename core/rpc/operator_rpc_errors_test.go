@@ -464,7 +464,8 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 	t.Run("submitpackage_empty_package", func(t *testing.T) {
 		p := mempool.New(10)
 		_, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(`[]`)}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "empty package") {
+		// Core src/rpc/pstbpackage.cpp: "package is empty".
+		if code != -8 || msg != "package is empty" {
 			t.Fatalf("code=%d msg=%q", code, msg)
 		}
 	})
@@ -2423,7 +2424,8 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 	t.Run("submitpackage_not_array", func(t *testing.T) {
 		p := mempool.New(10)
 		_, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(`"not-an-array"`)}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "JSON array") {
+		// Core src/rpc/pstbpackage.cpp: RPC_INVALID_PARAMETER.
+		if code != -8 || msg != "package must be an array of hex strings" {
 			t.Fatalf("code=%d msg=%q", code, msg)
 		}
 	})
@@ -3166,7 +3168,8 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 		p := mempool.New(10)
 		pkg, _ := json.Marshal([]string{"zz"})
 		_, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "invalid hex at index 0") {
+		// Core DecodeHexTx failure: RPC_DESERIALIZATION_ERROR (-22).
+		if code != -22 || msg != "TX decode failed at index 0" {
 			t.Fatalf("code=%d msg=%q", code, msg)
 		}
 	})
@@ -3193,9 +3196,10 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 		childRaw, _ := child.Serialize()
 		parentRaw, _ := parent.Serialize()
 		pkg, _ := json.Marshal([]string{hex.EncodeToString(childRaw), hex.EncodeToString(parentRaw)})
-		_, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "not topologically sorted") {
-			t.Fatalf("code=%d msg=%q", code, msg)
+		res, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
+		// Core CheckPSTBPackageTopology: the first tx spends the second.
+		if code != 0 || res.(map[string]interface{})["package_msg"] != "package-topology" || res.(map[string]interface{})["accepted"] != false {
+			t.Fatalf("code=%d msg=%q res=%v", code, msg, res)
 		}
 	})
 	t.Run("submitpackage_bad_maxfeerate", func(t *testing.T) {
@@ -3211,7 +3215,8 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 			json.RawMessage(pkg),
 			json.RawMessage(`"bad"`),
 		}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "invalid maxfeerate") {
+		// Core AmountFromValue: RPC_TYPE_ERROR "Invalid amount".
+		if code != -3 || msg != "Invalid amount" {
 			t.Fatalf("code=%d msg=%q", code, msg)
 		}
 	})
@@ -3229,7 +3234,8 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 			json.RawMessage(`null`),
 			json.RawMessage(`-1`),
 		}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "invalid maxburnamount") {
+		// Core AmountFromValue: RPC_TYPE_ERROR "Amount out of range".
+		if code != -3 || msg != "Amount out of range" {
 			t.Fatalf("code=%d msg=%q", code, msg)
 		}
 	})
@@ -3520,9 +3526,10 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		pkg, _ := json.Marshal([]string{hex.EncodeToString(raw)})
-		_, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "witness transactions are not supported") {
-			t.Fatalf("code=%d msg=%q", code, msg)
+		res, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
+		// Core decodes a witness tx; one tx is not a PSTB pair.
+		if code != 0 || res.(map[string]interface{})["package_msg"] != "package-not-pstb-pair" {
+			t.Fatalf("code=%d msg=%q res=%v", code, msg, res)
 		}
 	})
 	t.Run("submitpackage_dependent_parents", func(t *testing.T) {
@@ -3550,9 +3557,11 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 			hex.EncodeToString(p2raw),
 			hex.EncodeToString(childRaw),
 		})
-		_, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
-		if code != -8 || !strings.Contains(msg, "dependent parents") {
-			t.Fatalf("code=%d msg=%q", code, msg)
+		res, code, msg := execSubmitPackage(p, nil, nil, nil, nil, []json.RawMessage{json.RawMessage(pkg)}, nil, false, chain.RebootTestnet)
+		// Core: three transactions are not a PSTB pair; no "package" key.
+		m, _ := res.(map[string]interface{})
+		if _, hasPkg := m["package"]; code != 0 || m["package_msg"] != "package-not-pstb-pair" || m["accepted"] != false || hasPkg {
+			t.Fatalf("code=%d msg=%q res=%v", code, msg, res)
 		}
 	})
 	t.Run("getrawtransaction_bad_verbose_flag", func(t *testing.T) {

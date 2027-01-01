@@ -51,9 +51,10 @@ func trimRejectReason(err error) string {
 	if err == nil {
 		return "invalid"
 	}
+	// Core: reason.substr(0, MAX_REJECT_MESSAGE_LENGTH) (validation.h:116).
 	s := err.Error()
-	if len(s) > 80 {
-		return s[:80]
+	if len(s) > maxRejectMessageLength {
+		return s[:maxRejectMessageLength]
 	}
 	return s
 }

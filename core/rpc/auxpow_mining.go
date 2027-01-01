@@ -194,7 +194,7 @@ func buildAuxBlockTemplate(
 	var prevLE [32]byte
 	copy(prevLE[:], h80[4:36])
 	subsidy := consensus.BlockSubsidy(next, prevLE, net)
-	weightLimit := consensus.MaxBlockWeight
+	weightLimit := 0 // Core BlockAssembler defaults unless -blockmaxweight
 	if paths != nil && paths.BlockMaxWeight > 0 {
 		weightLimit = paths.BlockMaxWeight
 	}

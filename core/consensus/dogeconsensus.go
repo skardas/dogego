@@ -31,7 +31,8 @@ type DogeConsensus struct {
 	BIP34Height                           int
 	BIP65Height                           int
 	BIP66Height                           int
-	// CSVHeight is when BIP68/112/113 activate (version bits CSV; mainnet block 419328).
+	// CSVHeight is the buried BIP68/112/113 height used without a header chain.
+	// Core decides CSV by BIP9; chain.NeverHeight means it can never activate.
 	CSVHeight int
 	// CoinbaseMaturity is blocks before coinbase outputs may be spent (Core nCoinbaseMaturity).
 	CoinbaseMaturity int

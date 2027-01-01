@@ -26,6 +26,20 @@ func (p *Pool) PruneExpired() int {
 			expired = append(expired, rpcID)
 		}
 	}
+	// Core CTxMemPool::Expire removes every descendant of an expired tx
+	// too. A child left behind would spend an output no longer in the pool.
+	seen := make(map[string]struct{}, len(expired))
+	for _, rpcID := range expired {
+		seen[rpcID] = struct{}{}
+	}
+	for _, rpcID := range append([]string(nil), expired...) {
+		for _, d := range p.descendantsLocked(rpcID) {
+			if _, dup := seen[d]; !dup {
+				seen[d] = struct{}{}
+				expired = append(expired, d)
+			}
+		}
+	}
 	n := 0
 	removed := make([]string, 0, len(expired))
 	for _, rpcID := range expired {
@@ -54,6 +68,9 @@ func (p *Pool) removeByDisplayTxidLocked(displayTxid string) bool {
 	}
 	p.rawBytes -= len(raw)
 	p.clearFeeDeltaLocked(displayTxid)
+	delete(p.dependentParent, displayTxid)
+	delete(p.policySize, displayTxid)
+	p.noteRemoveUsageLocked(displayTxid)
 	delete(p.raw, id)
 	delete(p.addedAt, displayTxid)
 	if p.addedAtHeight != nil {

@@ -6,7 +6,6 @@
 package consensus
 
 import (
-	"errors"
 	"testing"
 
 	"dogego/chain"
@@ -50,10 +49,16 @@ func TestCheckTxSequenceLocks_rejects(t *testing.T) {
 		Vin:      []wire.TxIn{{Sequence: 10}},
 		Vout:     []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}
-	// Post-CSV mainnet height; coin at 499995 needs block > 500004 for 10-block relative lock.
+	// Coin at 499995 needs block > 500004 for a 10-block relative lock.
+	// Core chainparams.cpp:104-106: mainnet CSV never activated, so blocks do
+	// not enforce BIP68 (validation.cpp ConnectBlock nLockTimeFlags).
 	err := CheckTxSequenceLocks(tx, SequenceEvalBlock{Height: 500_000}, []int{499_995}, j, chain.MainnetDogecoin)
-	if !errors.Is(err, ErrSequenceLock) {
-		t.Fatalf("got %v", err)
+	if err != nil {
+		t.Fatalf("mainnet block check enforced BIP68: %v", err)
+	}
+	// The lock itself is unmet: enforcing BIP68 (mempool policy) rejects it.
+	if SequenceLocks(tx, SequenceEvalBlock{Height: 500_000}, []int{499_995}, j, true) {
+		t.Fatal("10-block relative lock must fail at 500000 when enforced")
 	}
 }
 

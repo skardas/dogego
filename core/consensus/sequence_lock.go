@@ -106,9 +106,15 @@ func BIP68ActiveAt(height int64, net chain.Network) bool {
 	return CSVActiveAt(height, net) || (net == chain.Regtest && P2MRActive(height, net))
 }
 
+// bip68ActiveForBlock is BIP68ActiveAt plus Core's BIP9 CSV state when a
+// header chain is known (see CSVActiveForBlock; regtest is unchanged).
+func bip68ActiveForBlock(height int64, net chain.Network, journal HeaderChain) bool {
+	return BIP68ActiveAt(height, net) || CSVActiveForBlock(height, net, journal)
+}
+
 // SequenceLocksAt evaluates the candidate block, including a reorg branch.
 func SequenceLocksAt(tx *wire.Tx, block SequenceEvalBlock, prevHeights []int, journal HeaderChain, net chain.Network) bool {
-	return SequenceLocks(tx, block, prevHeights, journal, BIP68ActiveAt(block.Height, net))
+	return SequenceLocks(tx, block, prevHeights, journal, bip68ActiveForBlock(block.Height, net, journal))
 }
 
 // The active DIP paths all use the actual spent outputs. A mempool or

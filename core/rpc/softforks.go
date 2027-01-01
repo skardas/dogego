@@ -6,6 +6,9 @@
 package rpc
 
 import (
+	"reflect"
+	"sync"
+
 	"dogego/chain"
 	"dogego/consensus"
 )
@@ -65,9 +68,15 @@ func bip9DeploymentDesc(j consensus.HeaderChain, net chain.Network, dep consensu
 	if dep.Name == "csv" && csvHeight > 0 && tip >= int64(csvHeight) {
 		return bip9CSVHeightFallback(csvHeight, tip, dep)
 	}
+	if out, ok := bip9TerminalCached(j, net, dep, tip); ok {
+		return out
+	}
 	if j != nil {
 		r, err := consensus.EvaluateBIP9AtHeight(j, tip, net, dep, p.Period, p.Threshold)
 		if err == nil {
+			if r.Status == consensus.ThresholdActive || r.Status == consensus.ThresholdFailed {
+				bip9TerminalStore(j, net, dep, tip, r)
+			}
 			since := r.Since
 			if dep.Name == "csv" && r.Status == consensus.ThresholdActive && int64(csvHeight) > since {
 				since = int64(csvHeight)
@@ -111,4 +120,66 @@ func bip9CSVHeightFallback(csvHeight int, tip int64, dep consensus.BIP9Deploymen
 		"timeout":   dep.Timeout,
 		"since":     since,
 	}
+}
+
+// bip9Terminal remembers a final BIP9 state (active or failed) per header
+// chain, like Core's versionbits cache: once the state is known it is not
+// computed again, so getblockchaininfo reads no header for it. A final state
+// holds for every later tip of the same chain.
+type bip9TerminalKey struct {
+	j    uintptr
+	net  chain.Network
+	name string
+}
+
+type bip9TerminalEntry struct {
+	knownAt int64
+	out     map[string]interface{}
+}
+
+var bip9Terminal sync.Map
+
+func bip9TerminalKeyFor(j consensus.HeaderChain, net chain.Network, dep consensus.BIP9Deployment) (bip9TerminalKey, bool) {
+	if j == nil {
+		return bip9TerminalKey{}, false
+	}
+	v := reflect.ValueOf(j)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return bip9TerminalKey{}, false
+	}
+	return bip9TerminalKey{j: v.Pointer(), net: net, name: dep.Name}, true
+}
+
+func bip9TerminalStore(j consensus.HeaderChain, net chain.Network, dep consensus.BIP9Deployment, tip int64, r consensus.BIP9Result) {
+	k, ok := bip9TerminalKeyFor(j, net, dep)
+	if !ok {
+		return
+	}
+	bip9Terminal.Store(k, bip9TerminalEntry{knownAt: tip, out: map[string]interface{}{
+		"status":    r.Status.String(),
+		"bit":       r.Bit,
+		"startTime": r.StartTime,
+		"timeout":   r.Timeout,
+		"since":     r.Since,
+	}})
+}
+
+func bip9TerminalCached(j consensus.HeaderChain, net chain.Network, dep consensus.BIP9Deployment, tip int64) (map[string]interface{}, bool) {
+	k, ok := bip9TerminalKeyFor(j, net, dep)
+	if !ok {
+		return nil, false
+	}
+	v, ok := bip9Terminal.Load(k)
+	if !ok {
+		return nil, false
+	}
+	e := v.(bip9TerminalEntry)
+	if tip < e.knownAt {
+		return nil, false
+	}
+	out := make(map[string]interface{}, len(e.out))
+	for key, val := range e.out {
+		out[key] = val
+	}
+	return out, true
 }

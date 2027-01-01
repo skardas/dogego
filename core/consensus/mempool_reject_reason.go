@@ -16,7 +16,15 @@ func MempoolRejectReason(err error) string {
 	if err == nil {
 		return "unknown"
 	}
+	var r *MempoolReject
+	if errors.As(err, &r) {
+		return r.Reason
+	}
 	switch {
+	case errors.Is(err, ErrInsufficientPriority):
+		return "insufficient priority"
+	case errors.Is(err, ErrRateLimitedFree):
+		return "rate limited free transaction"
 	case errors.Is(err, ErrMempoolCoinbase):
 		return "coinbase"
 	case errors.Is(err, ErrSoftDustFee):
@@ -43,6 +51,8 @@ func MempoolRejectReason(err error) string {
 		return "txn-mempool-conflict"
 	case errors.Is(err, ErrRBFTxTooManyDescendants):
 		return "too many potential replacements"
+	case errors.Is(err, ErrNonStandardWitness):
+		return "bad-witness-nonstandard"
 	case errors.Is(err, ErrRBFTooManyConflicts):
 		return "too many potential replacements"
 	case errors.Is(err, ErrRBFNewUnconfirmedInput):
@@ -73,15 +83,19 @@ func MempoolRejectReason(err error) string {
 	if errors.Is(err, ErrNonStandardTx) || strings.Contains(msg, "non-standard") {
 		return nonStandardRejectReason(msg)
 	}
-	return "mandatory-script-verify-flag-failed (DogeGo): " + strings.TrimPrefix(msg, "consensus: ")
+	// Anything left is a script or signature failure: Core CheckInputs words
+	// it "mandatory-script-verify-flag-failed (<ScriptErrorString>)".
+	return "mandatory-script-verify-flag-failed (" + coreScriptErrorString(err) + ")"
 }
 
 func coreShapedRejectFromMessage(msg string) string {
 	msg = strings.TrimPrefix(msg, "consensus: ")
 	if i := strings.Index(msg, " ("); i > 0 {
 		head := msg[:i]
-		if strings.HasPrefix(head, "bad-txns") || strings.HasPrefix(head, "bad-cb") ||
-			strings.HasPrefix(head, "too-long-mempool-chain") || strings.HasPrefix(head, "too-many-descendants") {
+		if strings.HasPrefix(head, "too-long-mempool-chain") || strings.HasPrefix(head, "too-many-descendants") {
+			return "too-long-mempool-chain"
+		}
+		if strings.HasPrefix(head, "bad-txns") || strings.HasPrefix(head, "bad-cb") {
 			return head
 		}
 	}
@@ -89,10 +103,8 @@ func coreShapedRejectFromMessage(msg string) string {
 		return msg
 	}
 	if strings.HasPrefix(msg, "too-long-mempool-chain") || strings.HasPrefix(msg, "too-many-descendants") {
-		if k := strings.Index(msg, ": "); k > 0 {
-			return msg[:k]
-		}
-		return msg
+		// Core CalculateMemPoolAncestors failures all give too-long-mempool-chain.
+		return "too-long-mempool-chain"
 	}
 	if strings.Contains(msg, "DISCOURAGE_UPGRADABLE_NOPS") {
 		return "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"

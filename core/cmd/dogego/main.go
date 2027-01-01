@@ -180,6 +180,8 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	allowUV := fs.Bool("allowunverifiedmempool", false, "accept mempool/P2P txs without script verification (NOT production; breaks full-node guarantees)")
 	mempoolFullRBF := fs.Bool("mempoolfullrbf", false, "accept replacements of non-BIP125-signaling mempool txs (Core -mempoolfullrbf)")
 	maxOrphanTx := fs.Int("maxorphantx", 0, "max orphan transactions in memory (0 = default 100; dogecoinconf.json maxorphantx)")
+	banScore := fs.Int("banscore", config.DefaultBanScore, "misbehavior score that bans a peer (Core -banscore)")
+	banTime := fs.Int64("bantime", config.DefaultBanTime, "seconds a misbehaving peer stays banned (Core -bantime)")
 	p2pConn := fs.String("p2p", "", "P2P connectivity: classic (inbound listen + outbound), cgnat (outbound-only multi-peer), both (default when omitted; dogecoinconf.json p2p_connectivity)")
 	maxOutbound := fs.Int("maxoutbound", 0, "max P2P sessions including primary sync peer (0 = default 16)")
 	maxInbound := fs.Int("maxinbound", 0, "max inbound P2P connections when listening (0 = default 16)")
@@ -260,6 +262,12 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	}
 	if visited["maxorphantx"] {
 		merged.MaxOrphanTx = *maxOrphanTx
+	}
+	if visited["banscore"] {
+		merged.BanScore = banScore
+	}
+	if visited["bantime"] {
+		merged.BanTime = banTime
 	}
 	if visited["firewall"] {
 		merged.Firewall = strings.ToLower(strings.TrimSpace(*firewall))
@@ -523,6 +531,16 @@ func runNodeMode(args []string, defaultNodeMode string) {
 		merged.MinRelayTxFeeKoinuPerKB > 0,
 	)
 	consensus.ApplyNodeDustLimits(merged.DustLimitKoinu, merged.HardDustLimitKoinu, merged.DiscardThresholdKoinu)
+	consensus.ApplyCorePolicyOptions(consensus.CorePolicyOptions{
+		BlockMaxWeight:     merged.BlockMaxWeight,
+		BlockMaxSize:       merged.BlockMaxSize,
+		BlockPrioritySize:  merged.BlockPrioritySize,
+		BlockMinTxFee:      merged.BlockMinTxFeeKoinuPerKB,
+		MempoolReplacement: merged.MempoolReplacement,
+		BytesPerSigOp:      merged.BytesPerSigOp,
+		LimitFreeRelay:     merged.LimitFreeRelay,
+		RelayPriority:      merged.RelayPriority,
+	})
 	webAddr := merged.WebUI
 	if merged.NoWebUI {
 		webAddr = ""
@@ -750,6 +768,8 @@ func runNodeMode(args []string, defaultNodeMode string) {
 		MaxInbound:                  merged.MaxInbound,
 		BlockSyncWorkers:            merged.BlockSyncWorkers,
 		MaxOrphanTx:                 merged.EffectiveMaxOrphanTx(),
+		BanScore:                    merged.EffectiveBanScore(),
+		BanTime:                     merged.EffectiveBanTime(),
 		MaxMempoolMB:                merged.MaxMempoolMB,
 		MempoolExpiryHours:          merged.MempoolExpiryHours,
 		PersistMempool:              merged.PersistMempool,

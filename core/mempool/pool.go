@@ -37,6 +37,10 @@ type Pool struct {
 	onRemove      func(displayTxid string)
 	onAdd         func(raw []byte) // after a new tx is stored (not on duplicate id)
 	paused        bool             // when true, Add rejects new transactions (relay paused)
+	// limitOverride > 0 while Core's fOverrideMempoolLimit applies (reorg
+	// re-add): AddWithEviction stores without trimming; the caller runs
+	// LimitMempoolSize once at the end.
+	limitOverride int
 	// Rolling minimum relay feerate after eviction (Core rollingMinimumFeeRate).
 	rollingMinFeePerKB           float64
 	lastRollingFeeUpdate         int64
@@ -47,6 +51,21 @@ type Pool struct {
 	feeDeltaProp                 map[string]feeDeltaPropagation
 	changeSeq                    uint64 // bumps on pool mutations (Core GetTransactionsUpdated analogue)
 	incrementalRelayFeePerKB     uint64 // Core incrementalRelayFee (BIP125 / rolling min after eviction)
+	// dependentParent holds below-floor PSTB sweeps admitted only with their
+	// paying child (see AddPackage); such a parent leaves with its child.
+	dependentParent map[string]struct{}
+	// policySize is Core GetTxSize per display txid (see SetPolicySize).
+	policySize map[string]int
+	// usage estimates Core DynamicMemoryUsage (see trim.go entryUsage);
+	// entryUsage holds each entry's share.
+	usage      int
+	entryUsage map[string]int
+}
+
+// rawKey is the internal key of a stored raw tx.
+func rawKey(rawTx []byte) string {
+	h := sha256.Sum256(rawTx)
+	return fmt.Sprintf("%x", h[:16])
 }
 
 // defaultIncrementalRelayFeePerKB matches Core DEFAULT_INCREMENTAL_RELAY_FEE
@@ -152,6 +171,7 @@ func (p *Pool) SetRollingMinFeePerKBForTest(koinuPerKB uint64) {
 	p.mu.Lock()
 	p.rollingMinFeePerKB = float64(koinuPerKB)
 	p.blockSinceLastRollingFeeBump = true
+	p.lastRollingFeeUpdate = time.Now().Unix()
 	p.mu.Unlock()
 }
 
@@ -220,6 +240,9 @@ func (p *Pool) Clear() int {
 	p.rawBytes = 0
 	p.addedAt = nil
 	p.addedAtHeight = nil
+	p.policySize = nil
+	p.usage = 0
+	p.entryUsage = nil
 	p.clearAllFeeDeltasLocked()
 	p.bumpChangeSeqLocked()
 	p.mu.Unlock()
@@ -298,6 +321,7 @@ func (p *Pool) insertLocked(id string, stored []byte, tx *wire.Tx) func() {
 	tipFn := p.tipHeightFn
 	if tx != nil {
 		rpcID = txidDisplayHex(tx.TxHash())
+		p.noteInsertUsageLocked(rpcID, tx, stored)
 		p.indexTxLocked(rpcID, tx)
 		if p.byTxid == nil {
 			p.byTxid = make(map[string]string)
@@ -554,7 +578,7 @@ func (p *Pool) needsEvictionLocked(extraBytes int) bool {
 	if p.max > 0 && len(p.raw) >= p.max {
 		return true
 	}
-	if p.maxBytes > 0 && p.totalBytesLocked()+extraBytes > p.maxBytes {
+	if p.maxBytes > 0 && p.usageLocked()+extraBytes > p.maxBytes {
 		return true
 	}
 	return false

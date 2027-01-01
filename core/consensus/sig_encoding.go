@@ -30,12 +30,27 @@ var secp256k1HalfOrder = []byte{
 	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d,
 }
 
-// ScriptFlagsForMempool returns height-dependent consensus flags plus standard relay policy.
+// coreStandardScriptFlags is Core STANDARD_SCRIPT_VERIFY_FLAGS (policy.h) for
+// the flags the DogeGo script engine implements. Core also sets MINIMALIF,
+// DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM and WITNESS_PUBKEYTYPE; the engine
+// has no code for them (they only touch witness v0 and OP_IF in witness
+// scripts, which Dogecoin does not validate).
+const coreStandardScriptFlags = ScriptVerifyP2SH | ScriptVerifyDERSig | ScriptVerifyStrictEnc |
+	ScriptVerifyMinimalData | ScriptVerifyNullDummy | ScriptVerifyDiscourageUpgradableNops |
+	ScriptVerifyCleanStack | ScriptVerifyNullFail | ScriptVerifyCheckLockTimeVerify |
+	ScriptVerifyCheckSequenceVerify | ScriptVerifyLowS | ScriptVerifyWitness
+
+// standardNotMandatoryFlags is Core STANDARD_NOT_MANDATORY_VERIFY_FLAGS:
+// everything standard except MANDATORY_SCRIPT_VERIFY_FLAGS (P2SH).
+const standardNotMandatoryFlags = coreStandardScriptFlags &^ ScriptVerifyP2SH
+
+// ScriptFlagsForMempool returns the mempool script flags: Core
+// STANDARD_SCRIPT_VERIFY_FLAGS at every height, plus the DIP-P2MR and
+// DIP-PSTB flags of the next block (Core adds WITNESS | P2MR | P2SH when
+// witness is enabled; dip::Check applies the PSTB rules).
 func ScriptFlagsForMempool(spendHeight int64, net chain.Network, journal HeaderChain) ScriptVerifyFlags {
-	return ScriptFlagsForChain(spendHeight, net, journal) |
-		ScriptVerifyLowS | ScriptVerifyNullFail | ScriptVerifyStrictEnc | ScriptVerifyMinimalData |
-		ScriptVerifyNullDummy | ScriptVerifyDiscourageUpgradableNops |
-		ScriptVerifySigPushOnly | ScriptVerifyCleanStack
+	_ = journal
+	return coreStandardScriptFlags | consensusWitnessFlags(spendHeight, net)
 }
 
 func checkSignatureEncoding(sig []byte, flags ScriptVerifyFlags) error {

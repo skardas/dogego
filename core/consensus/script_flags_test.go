@@ -46,8 +46,9 @@ func TestScriptFlagsCSVWithoutJournalUsesBuriedHeight(t *testing.T) {
 	if f&ScriptVerifyCheckSequenceVerify != 0 {
 		t.Fatal("CSV flag should be off before buried height without journal")
 	}
+	// Core chainparams.cpp:104-106: no buried CSV height on mainnet.
 	f2 := ScriptFlagsForChain(419328, chain.MainnetDogecoin, nil)
-	if f2&ScriptVerifyCheckSequenceVerify == 0 {
-		t.Fatal("CSV flag should be on at buried height")
+	if f2&ScriptVerifyCheckSequenceVerify != 0 {
+		t.Fatal("CSV flag must stay off at 419328 without a header chain")
 	}
 }

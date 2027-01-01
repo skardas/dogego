@@ -97,3 +97,67 @@ func TestOrphanRemoveByPeer(t *testing.T) {
 		t.Fatalf("count %d", o.Count())
 	}
 }
+
+// Core AddOrphanTx / LimitOrphanTxSize: the orphan is stored first, then
+// random orphans go until the limit holds; the sender is kept per orphan;
+// expired orphans leave in the batched sweep.
+func TestOrphanPoolCoreLimitAndExpiry(t *testing.T) {
+	o := NewOrphanPool(3)
+	clock := int64(1_000_000)
+	o.now = func() int64 { return clock }
+	var ids []string
+	for i := byte(0); i < 10; i++ {
+		tx := &wire.Tx{Version: 1, Vin: []wire.TxIn{{PrevHash: [32]byte{0x90, i}, Sequence: 0xffffffff}},
+			Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
+		raw, _ := tx.Serialize()
+		id, err := o.Add(raw, []string{txidDisplayHex([32]byte{0x90, i})}, "peer-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		if o.Count() > 3 {
+			t.Fatalf("count %d above the limit", o.Count())
+		}
+	}
+	kept := 0
+	for _, id := range ids {
+		if o.Contains(id) {
+			kept++
+			if o.PeerOf(id) != "peer-a" {
+				t.Fatalf("PeerOf %q", o.PeerOf(id))
+			}
+		}
+	}
+	if kept != 3 {
+		t.Fatalf("kept %d", kept)
+	}
+	// After ORPHAN_TX_EXPIRE_TIME the next insert sweeps the old ones.
+	clock += OrphanTxExpireTime + OrphanTxExpireInterval
+	tx := &wire.Tx{Version: 1, Vin: []wire.TxIn{{PrevHash: [32]byte{0x91}, Sequence: 0xffffffff}},
+		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
+	raw, _ := tx.Serialize()
+	id, err := o.Add(raw, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Count() != 1 || !o.Contains(id) || o.PeerOf(id) != "" {
+		t.Fatalf("after expiry: count %d", o.Count())
+	}
+}
+
+// Core ignores an orphan with weight >= MAX_STANDARD_TX_WEIGHT, witness
+// counted at one weight unit per byte.
+func TestOrphanPoolWeightLimitCountsWitness(t *testing.T) {
+	o := NewOrphanPool(10)
+	tx := &wire.Tx{Version: 1, Vin: []wire.TxIn{{PrevHash: [32]byte{0x92}, Sequence: 0xffffffff, Witness: [][]byte{make([]byte, 150_000)}}},
+		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
+	raw, _ := tx.Serialize()
+	if _, err := o.Add(raw, nil, ""); err != nil {
+		t.Fatalf("witness orphan below the weight limit: %v", err)
+	}
+	tx.Vin[0].Witness = [][]byte{make([]byte, 400_000)}
+	raw, _ = tx.Serialize()
+	if _, err := o.Add(raw, nil, ""); err == nil {
+		t.Fatal("orphan at the weight limit stored")
+	}
+}

@@ -104,6 +104,13 @@ func (pm *PeerMgr) pstbWalletPeerReady(link *peerLink, env RelayEnv) {
 		utxo = env.BlockStore.Utxo
 	}
 	sent := localSweeps.PeerReady(pm.params.Net, link.peer.Services, link.peer.RelayTxes, env.Pool, func(raw []byte) error {
+		if pm.txRelayOn.Load() {
+			// Queue for this peer's trickle (Core PushInventory).
+			if h, ok := decodeTxHash(raw); ok {
+				pm.pushTxInventory(link.addr, h)
+			}
+			return nil
+		}
 		return RelayTxToPeerBloom(mw, raw, 0, nil, true, env.Pool, utxo, env.TxIndex, env.RawBlocks)
 	}, time.Now())
 	if len(sent) > 0 {

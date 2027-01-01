@@ -26,7 +26,8 @@ func TestProtocolChangesForTipAuxPoW(t *testing.T) {
 			csv = row
 		}
 	}
-	if csv == nil || csv["status"] != "ahead" {
+	// Core: CSV never activates on mainnet, so the row has no height.
+	if csv == nil || csv["status"] != "not_activated" || csv["height"] != int64(-1) {
 		t.Fatalf("csv at tip 400000: %+v", csv)
 	}
 }

@@ -4,7 +4,7 @@
     "template": "coinbase",
     "hex": "01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0100ffffffff010058850c0200000002515100000000",
     "want_accept": false,
-    "want_reject_reason": "coinbase"
+    "want_reject_reason": "bad-cb-length"
   },
   {
     "name": "duplicate_vin",
@@ -25,7 +25,7 @@
     "template": "witness_reject",
     "hex": "0100000000010101000000000000000000000000000000000000000000000000000000000000000000000000ffffffff01a0860100000000001976a914000000000000000000000000000000000000000088ac01010100000000",
     "want_accept": false,
-    "want_reject_reason": "bad-txns-witness-not-supported"
+    "want_reject_reason": "no-witness-yet"
   },
   {
     "name": "bare_multisig_output_disabled",
@@ -154,7 +154,7 @@
     "template": "discourage_nop_reject",
     "hex": "010000000199030b9085f33bd9a34b6b0791ffd4f1599ad77c339710a345d554f77ba2308200000000040002b451ffffffff0100e9a435000000001976a914000000000000000000000000000000000000000088ac00000000",
     "want_accept": false,
-    "want_reject_reason": "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"
+    "want_reject_reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
   },
   {
     "name": "op_return_oversize_reject",
@@ -168,7 +168,7 @@
     "template": "p2sh_sigops_reject",
     "hex": "010000000183ad4e18fb39e56f013dfa61b407b4527188ed32d2f183b7a518250eb0c4955c00000000120010acacacacacacacacacacacacacacacacffffffff0100e9a435000000001976a914000000000000000000000000000000000000000088ac00000000",
     "want_accept": false,
-    "want_reject_reason": "p2sh-sigops"
+    "want_reject_reason": "bad-txns-nonstandard-inputs"
   },
   {
     "name": "non_standard_output_reject",
@@ -189,14 +189,14 @@
     "template": "p2sh_redeem_missing_reject",
     "hex": "0100000001103b254bc87967efc08841d39cc36f55715ef276d12053266ee6aa9f8654988a000000000100ffffffff0100e9a435000000001976a914000000000000000000000000000000000000000088ac00000000",
     "want_accept": false,
-    "want_reject_reason": "p2sh-redeem"
+    "want_reject_reason": "bad-txns-nonstandard-inputs"
   },
   {
     "name": "discourage_nop1_reject",
     "template": "discourage_nop1_reject",
     "hex": "01000000010fa6b7bb0a92e5c63db3a6aea12b93e25076eb3aa255358c376cbf82869fb55800000000040002b051ffffffff0100e9a435000000001976a914000000000000000000000000000000000000000088ac00000000",
     "want_accept": false,
-    "want_reject_reason": "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"
+    "want_reject_reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
   },
   {
     "name": "tx_version_zero_reject",
@@ -210,7 +210,7 @@
     "template": "discourage_nop6_reject",
     "hex": "01000000011a1a9feff06235843429a7fd0931831309d6510e1645f6d97ceb569d1a492d4c00000000040002b651ffffffff0100e9a435000000001976a914000000000000000000000000000000000000000088ac00000000",
     "want_accept": false,
-    "want_reject_reason": "mandatory-script-verify-flag-failed (OP_SUCCESSx reserved)"
+    "want_reject_reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
   },
   {
     "name": "non_bip68_final",

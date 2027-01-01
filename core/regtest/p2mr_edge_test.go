@@ -710,8 +710,16 @@ func TestP2MREdgeRPC(t *testing.T) {
 	if err := n.RPC.Call(&pres, "submitpackage", []string{TxHex(p4), TxHex(c4)}); err != nil {
 		t.Fatalf("submitpackage after activation: %v", err)
 	}
-	if !inMempool(t, n, TxIDHex(p4)) || !inMempool(t, n, TxIDHex(c4)) {
-		t.Fatalf("witness package not admitted at H: %v", pres)
+	// Core submitpackage (src/rpc/pstbpackage.cpp) takes only a PSTB sweep
+	// and its child: a plain witness parent is package-not-pstb-pair. The
+	// two transactions then enter one by one.
+	if pres["package_msg"] != "package-not-pstb-pair" || pres["accepted"] != false || inMempool(t, n, TxIDHex(p4)) {
+		t.Fatalf("witness package at H: %v", pres)
+	}
+	for _, tx := range []*wire.Tx{p4, c4} {
+		if _, err := n.SendRawTransaction(TxHex(tx)); err != nil {
+			t.Fatalf("witness tx at H: %v", err)
+		}
 	}
 	rows := pres["tx-results"].(map[string]any)
 	w, err := wire.TransactionWeight(p4)
@@ -723,7 +731,8 @@ func TestP2MREdgeRPC(t *testing.T) {
 		r := row.(map[string]any)
 		if r["txid"] == TxIDHex(p4) {
 			found = true
-			if r["weight"] != float64(w) || r["vsize"] != float64((w+3)/4) {
+			// Core: with no size known, vsize is GetVirtualTransactionSize.
+			if r["vsize"] != float64((w+3)/4) || r["error"] != "package-not-pstb-pair" {
 				t.Fatalf("wrong witness package size: %v", r)
 			}
 		}

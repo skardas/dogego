@@ -24,7 +24,7 @@ func LocalMinRelayFeePerKB(pool *mempool.Pool) uint64 {
 
 // SendFeeFilter advertises our min relay feerate to one peer (always sent on new relay connect).
 func SendFeeFilter(mw *MsgWriter, pool *mempool.Pool) error {
-	if mw == nil {
+	if mw == nil || mw.txRelayManaged.Load() {
 		return nil
 	}
 	rate := LocalMinRelayFeePerKB(pool)
@@ -32,8 +32,11 @@ func SendFeeFilter(mw *MsgWriter, pool *mempool.Pool) error {
 }
 
 // MaybeBroadcastFeeFilter sends feefilter when the local rate changed (Core BIP133).
+//
+// A connection owned by the PeerMgr tx relay loop is skipped: the loop sends
+// feefilter with Core's rounding and timer.
 func MaybeBroadcastFeeFilter(mw *MsgWriter, pool *mempool.Pool, lastSent *uint64) error {
-	if mw == nil {
+	if mw == nil || mw.txRelayManaged.Load() {
 		return nil
 	}
 	rate := LocalMinRelayFeePerKB(pool)

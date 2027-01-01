@@ -88,12 +88,16 @@ func TestHeadersAfterForkHashStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(headers) != 1 {
-		t.Fatalf("hashStop at height 2: got %d headers want 1 (height 1 only)", len(headers))
+	// Core includes the hashStop header (net_processing.cpp:1962-1966).
+	if len(headers) != 2 {
+		t.Fatalf("hashStop at height 2: got %d headers want 2 (heights 1 and 2)", len(headers))
 	}
 	want1, _ := j.ReadHeaderAt(1)
 	if string(headers[0].Header80) != string(want1) {
-		t.Fatal("header should be height 1")
+		t.Fatal("first header should be height 1")
+	}
+	if string(headers[1].Header80) != string(h2) {
+		t.Fatal("second header should be height 2 (the hashStop block)")
 	}
 }
 
