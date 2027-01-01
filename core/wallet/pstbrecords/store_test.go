@@ -76,7 +76,7 @@ func TestStaleWriteDoesNotReplaceRecord(t *testing.T) {
 	}
 }
 
-func TestPSTBV2StoreIsolation(t *testing.T) {
+func TestOldStoreIgnored(t *testing.T) {
 	dir := t.TempDir()
 	for _, file := range []string{"pstb_records.json", "pstb_sweeps.json"} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte("old format"), 0600); err != nil {

@@ -22,13 +22,13 @@ import (
 	"dogego/wire"
 )
 
-// Published DIP-PSTB v3 serialization vector, not a live transaction.
-// testdata/check_v3.py rebuilds every hash with the Python standard library.
+// Published DIP-PSTB serialization vector, not a live transaction.
+// testdata/check.py rebuilds every hash with the Python standard library.
 //
-//go:embed testdata/dip3.txt
+//go:embed testdata/dip.txt
 var vector string
 
-var update = flag.Bool("update", false, "rewrite testdata/dip3.txt")
+var update = flag.Bool("update", false, "rewrite testdata/dip.txt")
 
 const (
 	vecDelay  = 1440
@@ -37,7 +37,7 @@ const (
 
 var vecGenesis = [32]byte{1}
 
-type v3Fixture struct {
+type fixture struct {
 	tx     *wire.Tx
 	spent  []SpentOutput
 	keys   []*secp256k1.PrivateKey
@@ -60,13 +60,13 @@ func signLegacy(t *testing.T, tx *wire.Tx, i int, script []byte, k *secp256k1.Pr
 	return append(push(append(der, ht)), push(k.PubKey().SerializeCompressed())...)
 }
 
-// newV3 builds a two-input sweep, as in the DIP. Order of work: the
+// newFixture builds a two-input sweep, as in the DIP. Order of work: the
 // legacy keys sign T0 (which pays the migration address), then the record,
 // the funding and the release.
-func newV3(t *testing.T) *v3Fixture {
+func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &v3Fixture{ctx: Context{Genesis: vecGenesis, Height: 1540, CommitHeight: 50, ActivationHeight: 50, Delay: vecDelay}}
-	seed := sha256.Sum256([]byte("PSTB v3 test key only"))
+	f := &fixture{ctx: Context{Genesis: vecGenesis, Height: 1540, CommitHeight: 50, ActivationHeight: 50, Delay: vecDelay}}
+	seed := sha256.Sum256([]byte("PSTB test key only"))
 	_, sk, err := shrincs.GenerateKey(append(seed[:], seed[:16]...))
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func newV3(t *testing.T) *v3Fixture {
 
 // commit makes the record for the current T0 and funds exactly it. A test
 // uses it to model somebody who makes a new commitment for a changed T0.
-func (f *v3Fixture) commit() {
+func (f *fixture) commit() {
 	n := len(f.tx.Vin) - 1
 	f.c = Record(f.ctx.Genesis, SignedID(Template(f.tx)))
 	f.tx.Vin[n].Witness[1] = FundingBody(f.c, f.pq)
@@ -139,7 +139,7 @@ func legacyOK(tx *wire.Tx, spent []SpentOutput) bool {
 	return true
 }
 
-func (f *v3Fixture) sign(t *testing.T) {
+func (f *fixture) sign(t *testing.T) {
 	t.Helper()
 	d, err := ReleaseDigest(f.ctx, f.tx, f.spent)
 	if err != nil {
@@ -163,7 +163,7 @@ func cloneTx(tx *wire.Tx) *wire.Tx {
 }
 
 func TestDIPVector(t *testing.T) {
-	f := newV3(t)
+	f := newFixture(t)
 	base := Template(f.tx)
 	x, y := SignedID(base), SignedID(f.tx)
 	d, err := ReleaseDigest(f.ctx, f.tx, f.spent)
@@ -198,11 +198,11 @@ func TestDIPVector(t *testing.T) {
 		fmt.Fprintf(&out, "%s=%x\n", x.name, x.b)
 	}
 	if *update {
-		if err := os.WriteFile("testdata/dip3.txt", []byte(out.String()), 0o644); err != nil {
+		if err := os.WriteFile("testdata/dip.txt", []byte(out.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	} else if out.String() != vector {
-		t.Fatalf("vector changed; run with -update and testdata/check_v3.py\n%s", out.String())
+		t.Fatalf("vector changed; run with -update and testdata/check.py\n%s", out.String())
 	}
 	if !legacyOK(f.tx, f.spent) || !legacyOK2(base, f.spent[:2]) {
 		t.Fatal("legacy signatures")
@@ -238,7 +238,7 @@ func legacyOK2(tx *wire.Tx, spent []SpentOutput) bool {
 }
 
 func TestSweepRules(t *testing.T) {
-	f := newV3(t)
+	f := newFixture(t)
 	ctx, tx, spent := f.ctx, f.tx, f.spent
 	reject := func(name string, want error) {
 		t.Helper()
@@ -323,11 +323,11 @@ func TestSweepRules(t *testing.T) {
 	}
 }
 
-// Other hash types cannot approve a v3 sweep, even with a valid signature
+// Other hash types cannot approve a sweep, even with a valid signature
 // and a record made for exactly that signature.
 func TestSweepHashType(t *testing.T) {
 	for _, ht := range []byte{0x02, 0x82, 0x83, 0x01, 0x03} {
-		f := newV3(t)
+		f := newFixture(t)
 		f.tx.Vin[0].Script = signLegacy(t, f.tx, 0, f.spent[0].PkScript, f.keys[0], ht)
 		if !legacyOK(f.tx, f.spent) {
 			t.Fatalf("hash type %x: test signature should be valid ECDSA", ht)
@@ -342,7 +342,7 @@ func TestSweepHashType(t *testing.T) {
 // Nobody can change the fee or the recipient after the legacy keys
 // signed: not the migration key, and not with a new commitment.
 func TestSweepOutputIsFixed(t *testing.T) {
-	f := newV3(t)
+	f := newFixture(t)
 	f.tx.Vout[0].Value -= 5000000
 	if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrRecord) {
 		t.Fatalf("new fee, old commitment: %v", err)
@@ -359,7 +359,7 @@ func TestSweepOutputIsFixed(t *testing.T) {
 // The body is C || P (80 bytes) and the witness is [sig, body, d7]. R is
 // derived from P, and the output pays that root.
 func TestSweepBody(t *testing.T) {
-	f := newV3(t)
+	f := newFixture(t)
 	w := f.tx.Vin[2].Witness
 	if len(w) != 3 || len(w[1]) != 80 || !bytes.Equal(w[1][:32], f.c[:]) || !bytes.Equal(w[1][32:], f.pq[:]) {
 		t.Fatal("80-byte body C || P expected")
@@ -398,7 +398,7 @@ func TestSweepBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	thief := &p2mr.SHRINCSSigner{Key: sk}
-	g := newV3(t)
+	g := newFixture(t)
 	g.pq = [PQKeySize]byte(thief.PublicKey())
 	g.commit()
 	if err := VerifySweep(g.ctx, g.tx, g.spent); !errors.Is(err, ErrRecord) {
@@ -406,7 +406,7 @@ func TestSweepBody(t *testing.T) {
 	}
 	// A T0 that pays PolicyB(P') with body C' || P', but signed by P: the
 	// rules pass and the signature fails, because P' must sign.
-	h := newV3(t)
+	h := newFixture(t)
 	r2, _ := MigrationRoot([PQKeySize]byte(thief.PublicKey()))
 	h.tx.Vout[0].PkScript = p2mr.ScriptPubKey(r2)
 	for i := range h.keys {
@@ -423,7 +423,7 @@ func TestSweepBody(t *testing.T) {
 // The body holds no N. The sequence must be exactly the network delay.
 func TestSweepNetworkDelay(t *testing.T) {
 	for _, n := range []int64{1, vecDelay - 1, vecDelay + 1, 65535} {
-		f := newV3(t)
+		f := newFixture(t)
 		f.tx.Vin[2].Sequence = uint32(n)
 		if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrAnchor) {
 			t.Fatalf("sequence %d accepted: %v", n, err)
@@ -435,7 +435,7 @@ func TestSweepNetworkDelay(t *testing.T) {
 // sweep for the same T0, and the difference is the fee.
 func TestSweepAnyFundingValue(t *testing.T) {
 	for _, value := range []int64{90000001, vecAmount / 2 * 3, 7 * vecAmount} {
-		f := newV3(t)
+		f := newFixture(t)
 		f.spent[2].Value = value
 		if err := VerifySweep(f.ctx, f.tx, f.spent); !errors.Is(err, ErrPaymentSig) {
 			t.Fatalf("old release signature for value %d: %v", value, err)
@@ -484,7 +484,7 @@ func TestLegacyKeyFraming(t *testing.T) {
 	}
 }
 
-func TestSweepCostV3(t *testing.T) {
+func TestSweepCost(t *testing.T) {
 	for _, n := range []int{1, 2, 11, 1467, 6000, 39250} {
 		tx := &wire.Tx{Vin: make([]wire.TxIn, n+1)}
 		q, r, err := SweepCost(tx, []byte{shrincs.StatelessIndicator})

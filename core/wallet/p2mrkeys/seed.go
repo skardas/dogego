@@ -6,7 +6,7 @@ package p2mrkeys
 //
 //	anchor = BIP32(seed) at m/44'/3'/account'/5'/policy'/purpose'/index'/clause'
 //	         policy A..D = 0..3; purpose receive 0, change 1, pmkb 2,
-//	         pstb-migration 3, pstb-refund 4; clause = position in the policy
+//	         pstb-migration 3 (4 is reserved); clause = position in the policy
 //	stream = HMAC-SHA512(anchor, "DogePQ/CoreWallet/v1" || suite || be32(block)) ...
 //	P-521  = first 66-byte draw from stream(0x05) with bit 520 and above
 //	         cleared that lies in [1, n)
@@ -35,7 +35,9 @@ const (
 
 var (
 	seedPolicies = []string{"A", "B", "C", "D"}
-	seedPurposes = []string{"receive", "change", "pmkb", "pstb-migration", "pstb-refund"}
+	// 4 was used by an older PSTB draft; do not reuse. The empty name
+	// keeps the slot, so the other indexes do not move.
+	seedPurposes = []string{"receive", "change", "pmkb", "pstb-migration", ""}
 )
 
 // SeedNode is a hardened-only BIP32 private node.
@@ -116,7 +118,7 @@ func policyCode(policy string) int {
 
 func purposeCode(purpose string) int {
 	for i, p := range seedPurposes {
-		if p == purpose {
+		if p != "" && p == purpose {
 			return i
 		}
 	}

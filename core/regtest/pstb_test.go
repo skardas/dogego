@@ -142,7 +142,7 @@ func signFundedPlan(t *testing.T, n *Node, inputs []map[string]any, wifs []strin
 	t.Helper()
 	req, keys := signerInputs(t, wifs)
 	_ = funding // not a record field: the commitment may hold any value
-	// PSTB v3, handover form: the one output pays the migration address.
+	// PSTB, handover form: the one output pays the migration address.
 	// The test picks only its value: the sum of `outputs`. With nil the
 	// output takes every legacy koinu and the commitment value is the fee.
 	if outputs != nil {
@@ -842,7 +842,7 @@ func fundOutputsP2MR(t *testing.T, a *Node, fx *pstbFixture, recHex string) stri
 	return id
 }
 
-// TestPSTBBudget checks v3 pricing: each 0x81 preimage is one chunk, so
+// TestPSTBBudget checks the pricing: each 0x81 preimage is one chunk, so
 // a sweep costs 750 + n. The 40,000 budget would allow 39,250 legacy
 // inputs, but the 1 MB block size binds first: 6,700 inputs fit in one
 // block and a padded copy with 6,900 does not.

@@ -19,7 +19,7 @@ import (
 	"dogego/wire"
 )
 
-// Red-team tests for PSTB v3, the handover form (ALL|ANYONECANPAY, one
+// Red-team tests for PSTB, the handover form (ALL|ANYONECANPAY, one
 // output to the migration key's own address). Each case runs the full
 // input check: the script engine (ECDSA), the sweep rules and the value
 // rule. The commitment body is C || P and the d6 witness is [sig, body, d7].

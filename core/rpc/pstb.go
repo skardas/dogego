@@ -20,7 +20,7 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// DIP-PSTB v3 wallet RPCs, handover form. The old keys sign T0 first: the
+// DIP-PSTB wallet RPCs, handover form. The old keys sign T0 first: the
 // legacy inputs and one output to the migration address. The record
 // commits to the signed T0. The sweep adds the commitment input and the
 // migration key signs. Nothing is picked at release:
@@ -526,11 +526,13 @@ func execGetPSTBInfo(chainName string, j HeaderJournal) (interface{}, int, strin
 		}
 	}
 	res := map[string]interface{}{
-		"version": 3, "commit_active_next_block": consensus.PSTBCommitActive(tip+1, net),
-		"refund_delay": pstb.RefundDelay(consensus.PSTBDelay(net)), "leaf_version": "d6", "active_next_block": consensus.PSTBActive(tip+1, net),
-		"delay":       consensus.PSTBDelay(net),
-		"node_pstb":   chain.PSTBRelayEnabled(net),
-		"service_bit": 25,
+		"commit_active_next_block": consensus.PSTBCommitActive(tip+1, net),
+		"active_next_block":        consensus.PSTBActive(tip+1, net),
+		"refund_delay":             pstb.RefundDelay(consensus.PSTBDelay(net)),
+		"leaf_version":             "d6",
+		"delay":                    consensus.PSTBDelay(net),
+		"node_pstb":                chain.PSTBRelayEnabled(net),
+		"service_bit":              25,
 		"costs": map[string]interface{}{
 			"shrincs_stateful":  p2mr.CostSHRINCSStateful,
 			"shrincs_stateless": p2mr.CostSHRINCSStateless,

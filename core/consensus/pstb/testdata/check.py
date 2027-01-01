@@ -1,5 +1,5 @@
-"""Rebuild the PSTB v3 vector hashes in dip3.txt with the standard library only.
-Run: python3 -B check_v3.py   (from this directory)
+"""Rebuild the PSTB vector hashes in dip.txt with the standard library only.
+Run: python3 -B check.py   (from this directory)
 This is an independent check of the Go code. It does not verify ECDSA or SHRINCS.
 """
 import hashlib
@@ -76,7 +76,7 @@ def stripped(version, vin, vout, lock):
 
 def main():
     f = {}
-    for line in (pathlib.Path(__file__).parent / "dip3.txt").read_text().split():
+    for line in (pathlib.Path(__file__).parent / "dip.txt").read_text().split():
         k, h = line.split("=")
         f[k] = bytes.fromhex(h)
     version, vin, vout, lock = parse(f["TX"])
@@ -103,7 +103,7 @@ def main():
     t0 = stripped(version, vin[:n], vout, lock)
     assert t0 == f["T0"] and double(t0) == f["X"], "X"
     # One record hash. It holds the exact legacy signatures through X.
-    c = tag("DogePQ/PSTB/v3/Record", f["G"] + f["X"])
+    c = tag("DogePQ/PSTB/Record", f["G"] + f["X"])
     assert c == f["C"], "C"
     # The body is C || P. R is derived from P, never stored.
     assert body == c + p, "body"
@@ -121,9 +121,9 @@ def main():
     anchor = pack("<q", B) + v(b"\x52\x20" + r)
     coins = b"".join(pack("<q", values[i]) + v(scripts[i]) for i in range(n)) + anchor
     # The last coin already holds 52 20 root, so root is not repeated.
-    d = tag("DogePQ/PSTB/v3/Release", f["G"] + y + cs(n + 1) + coins)
+    d = tag("DogePQ/PSTB/Release", f["G"] + y + cs(n + 1) + coins)
     assert d == f["D"], "D"
-    print("PSTB v3 vector OK", d.hex())
+    print("PSTB vector OK", d.hex())
 
 
 if __name__ == "__main__":

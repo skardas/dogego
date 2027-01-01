@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// Package pstb verifies PSTB v3, the handover form. The legacy keys sign
+// Package pstb verifies PSTB, the handover form. The legacy keys sign
 // first (ALL|ANYONECANPAY) and hand every coin to the migration key: the
 // sweep has one output, and it pays the migration key's own address. The
 // commitment holds the hash of those exact signatures.
@@ -28,8 +28,8 @@ const (
 	LeafVersion = 0xd6
 	Control     = LeafVersion | 1
 	LegacyHash  = 0x81 // ALL | ANYONECANPAY
-	TagRecord   = "DogePQ/PSTB/v3/Record"
-	TagPayment  = "DogePQ/PSTB/v3/Release"
+	TagRecord   = "DogePQ/PSTB/Record"
+	TagPayment  = "DogePQ/PSTB/Release"
 )
 const (
 	DelayMainnet int64 = 1440
@@ -147,7 +147,7 @@ func IsLeaf(stack [][]byte) bool {
 }
 
 // LegacySequence keeps the signed absolute height lock (H_S - 1)
-// effective on each legacy input. v3 has no locktime-zero form.
+// effective on each legacy input. There is no locktime-zero form.
 const LegacySequence uint32 = wire.SequenceFinal - 1
 
 func CheckFrame(tx *wire.Tx) error {
@@ -227,7 +227,7 @@ func ReleaseDigest(ctx Context, t *wire.Tx, spent []SpentOutput) ([32]byte, erro
 	}
 	// Equivalent to a fixed block-based CSV condition. Independently enforce
 	// the age on the candidate branch even in simulations without versionbits.
-	// v3 has only the protected form: locktime is exactly H_S - 1.
+	// There is only the protected form: locktime is exactly H_S - 1.
 	if ctx.ActivationHeight < ctx.CommitHeight || ctx.ActivationHeight > wire.LocktimeThreshold ||
 		int64(t.LockTime) != ctx.ActivationHeight-1 {
 		return zero, ErrAnchor

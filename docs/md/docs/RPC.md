@@ -28,9 +28,9 @@ With `-p2mrheight=120`, use `getp2mrinfo` for next-block status (`unscheduled`, 
 
 **Regtest only.** [DIP-0360](../DIPs/dip-0360.md) keys in `p2mr_wallet.json` are plaintext even when the main wallet is encrypted or locked. Protect backups separately.
 
-### Pre-signed Transaction Binding (PSTB v3)
+### Pre-signed Transaction Binding (PSTB)
 
-This branch implements PSTB v3 (`DIP-PSTBv3.md`) on regtest, in the handover form. The old keys first sign a template T0: the legacy inputs and exactly one output, which pays the migration address. They sign with ALL|ANYONECANPAY (0x81), so each signature covers its own input and that one output. The record commits to the signed T0. This proves the old keys agreed before the commitment was made. The sweep is T0 plus the commitment input, signed by the migration key. Nothing is picked at release. Use a fresh data directory and matching two-phase peers. Mainnet and testnet are unscheduled. Never reuse old records, schedules or signing positions. For example, run `-network=regtest -p2mrheight=117 -pstbcommitheight=118 -pstbheight=130`. Set both PSTB heights together. Preparation must start after P2MR and last at least ten regtest blocks. Allow extra time for confirmation. The node saves all three heights in `pstb-heights` under the regtest chain directory. On restart it rejects changed or missing heights. This local check cannot enforce the schedule on other peers.
+This branch implements PSTB (`DIP-PSTB.md`) on regtest, in the handover form. The old keys first sign a template T0: the legacy inputs and exactly one output, which pays the migration address. They sign with ALL|ANYONECANPAY (0x81), so each signature covers its own input and that one output. The record commits to the signed T0. This proves the old keys agreed before the commitment was made. The sweep is T0 plus the commitment input, signed by the migration key. Nothing is picked at release. Use a fresh data directory and matching two-phase peers. Mainnet and testnet are unscheduled. Never reuse old records, schedules or signing positions. For example, run `-network=regtest -p2mrheight=117 -pstbcommitheight=118 -pstbheight=130`. Set both PSTB heights together. Preparation must start after P2MR and last at least ten regtest blocks. Allow extra time for confirmation. The node saves all three heights in `pstb-heights` under the regtest chain directory. On restart it rejects changed or missing heights. This local check cannot enforce the schedule on other peers.
 
 This regtest profile enforces BIP68 relative locks and BIP147 NULLDUMMY from the first P2MR block (117 in this example). Both PSTB phases inherit those rules. Every sweep requires strict DER and hash type `0x81` (ALL|ANYONECANPAY) on every legacy input, even before ordinary BIP66 activation.
 
@@ -46,13 +46,13 @@ This regtest profile enforces BIP68 relative locks and BIP147 NULLDUMMY from the
 
 Before funding, inspect `recovery` in the record. It reports the fallback `stateless_weight`, `stateless_vsize` and `stateless_template_fee_koinu`. If `stateless_standard_weight` is false, split the batch or arrange a compatible relay path. The size is exact, because T0 is already signed. Fund the commitment so the fee is at least `stateless_template_fee_koinu`, or account for package fees. These checks cover size and the current template floor only. Each 0x81 preimage is one chunk, so a sweep costs 750 + n (stateless) or 200 + n (stateful). The 40,000 budget would allow 39,250 legacy inputs, but the 1 MB block size binds first (about 6,700 legacy inputs). Relay weight policy binds earlier.
 
-Protect the plaintext regtest files `pstb_v3_records.json`, `pstb_v3_sweeps.json` and `p2mr_wallet.json`. The metadata RPC `listpstbrecords` omits signed bytes.
+Protect the plaintext regtest files `pstb_wallet_records.json`, `pstb_wallet_sweeps.json` and `p2mr_wallet.json`. The metadata RPC `listpstbrecords` omits signed bytes.
 
 #### Delayed refunds
 
 Check `getpstbinfo.refund_delay` on every regtest peer. A refund can mature during a long preparation window. Its delay runs from confirmation independently of the mandatory height. Every commitment has the 80-byte body `C || P`: the record hash C and the 48-byte migration key P. The root R of the migration address is PolicyB(P); it is not stored. The witness of the commitment input is `[signature, body, d7]`. Older bodies (40 and 72 bytes) and the old 4-item witness are invalid. The refund locktime is free: the refund signature covers it.
 
-1. There is no separate refund key. The migration key signs the refund, and the refund pays only to the migration address (`52 20 R`). Nothing must be chosen at `createpstbrecord`.
+1. The migration key signs the refund, and the refund pays only to the migration address (`52 20 R`). Nothing must be chosen at `createpstbrecord`.
 2. Back up the migration key and the exact anchor object below. Never give the publisher your private signing keys.
 3. Query `getpstbanchor` with that object. `matures_at` is the sweep height. `refund_at` is the first possible refund block. Regtest delays are 10 and 300 blocks respectively. Coinbase maturity also applies.
 4. If abandoning the migration, cancel automatic sweep submission before refunding. A broadcast sweep can still confirm. When the next block qualifies, call `createpstbrefund anchor fee_koinu`. This only signs. Inspect the returned hex, fee and destination before using `sendrawtransaction`. The local signer uses stateless SHRINCS. No other wallet coins are selected.

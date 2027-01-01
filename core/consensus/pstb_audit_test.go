@@ -130,10 +130,10 @@ func TestPSTBTemplateBudgetAtActivation(t *testing.T) {
 	}
 }
 
-// Use the v3 vector (checked by pstb/testdata/check_v3.py) to exercise
+// Use the vector (checked by pstb/testdata/check.py) to exercise
 // 0x81 legacy script execution, the reserved-leaf rules and the age check.
-func TestPSTBV3BranchValidation(t *testing.T) {
-	data, err := os.ReadFile("pstb/testdata/dip3.txt")
+func TestPSTBBranchValidation(t *testing.T) {
+	data, err := os.ReadFile("pstb/testdata/dip.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

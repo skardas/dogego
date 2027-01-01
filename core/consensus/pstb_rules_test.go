@@ -147,7 +147,7 @@ func (f *fakeHeaderChain) ReadHeaderAt(h int64) ([]byte, error) {
 func (f *fakeHeaderChain) HeightByDisplayHash(string) (int64, error) { return 0, errors.New("n/a") }
 
 // Structural fixture for framing and budget tests only. Signed sweeps
-// are covered by TestPSTBV2BranchValidation and the AuxPoW tests.
+// are covered by TestPSTBBranchValidation and the AuxPoW tests.
 // pstbTestBody is the 80-byte body C || P.
 func pstbTestBody(key []byte, c [32]byte) []byte {
 	return pstb.FundingBody(c, [pstb.PQKeySize]byte(key))
@@ -226,6 +226,6 @@ func TestPSTBSweepDataOutputNotStandard(t *testing.T) {
 	}
 	tx.Vout = []wire.TxOut{pay}
 	if err := IsStandardTx(tx, DefaultStandardPolicy(), DefaultMinRelayTxFeePerKB); err != nil {
-		t.Fatalf("plain v3 sweep: %v", err)
+		t.Fatalf("plain sweep: %v", err)
 	}
 }

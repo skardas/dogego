@@ -13,7 +13,7 @@ import (
 
 const (
 	bodySize  = 32 + PQKeySize // C || P
-	tagRefund = "DogePQ/PSTB/v3/Refund"
+	tagRefund = "DogePQ/PSTB/Refund"
 )
 
 var ErrRefund = errors.New("pstb-bad-refund")
