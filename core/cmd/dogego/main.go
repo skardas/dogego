@@ -92,9 +92,9 @@ func usage() {
 	const text = "usage:\n" +
 		"  %s version   (build info; -check queries GitHub; -json for scripts)\n" +
 		"  %s genesis\n" +
-		"  %s address [-network testnet|mainnet] [-n N]  (random sample P2PKH strings; not real wallets)\n" +
-		"  %s ping [-network testnet|mainnet] [-host H] [-port P] [-uacomment TEXT] (port 0 = chain default)\n" +
-		"  %s node [-datadir DIR] [-peer HOST:PORT] [-network testnet|mainnet] [-mode full|spv] [-rpc ADDR] [-webui ADDR] [-nowebui] [-nobrowser] [-notls] [-tray]\n" +
+		"  %s address [-network testnet|mainnet|regtest] [-n N]  (random sample P2PKH strings; not real wallets)\n" +
+		"  %s ping [-network testnet|mainnet|regtest] [-host H] [-port P] [-uacomment TEXT] (port 0 = chain default)\n" +
+		"  %s node [-datadir DIR] [-peer HOST:PORT] [-network testnet|mainnet|regtest] [-mode full|spv] [-rpc ADDR] [-webui ADDR] [-nowebui] [-nobrowser] [-notls] [-tray]\n" +
 		"        [-nowallet] [-mine] [-uacomment TEXT] [-rawblock_backfill N] [-no_tx_index] [-allowunverifiedmempool] [-mempoolfullrbf]\n" +
 		"        [-p2p classic|cgnat|both] [-maxoutbound N] [-maxinbound N]  (CGNAT/Starlink: use cgnat or both for multi-peer relay without inbound)\n" +
 		"        [-firewall auto|always|never]  (OS firewall rules for P2P; default auto)\n" +
@@ -166,7 +166,7 @@ func runNodeMode(args []string, defaultNodeMode string) {
 	acceptNonStd := fs.Bool("acceptnonstdtxn", false, "relay and mine non-standard transactions (Core -acceptnonstdtxn; default true on testnet/regtest, not supported on mainnet)")
 	peer := fs.String("peer", "", "peer host:port (optional: Core-style DNS seeds then fixed seeds from chainparamsseeds.h)")
 	mode := fs.String("mode", "", "full|spv (default: full with `node`, spv with `spvnode`; dogecoinconf.json node_mode overrides when flag omitted)")
-	rpcAddr := fs.String("rpc", "", "optional JSON-RPC listen address, e.g. 127.0.0.1:22555 (mainnet) or 127.0.0.1:44555 (testnet)")
+	rpcAddr := fs.String("rpc", "", "optional JSON-RPC listen address, e.g. 127.0.0.1:22555 (mainnet), 127.0.0.1:44555 (testnet), or 127.0.0.1:18332 (regtest)")
 	webui := fs.String("webui", config.DefaultWebUIListen, "local web dashboard listen address (default localhost:2013 for WebAuthn; 127.0.0.1:2013 also works)")
 	nowebui := fs.Bool("nowebui", false, "disable the local web dashboard")
 	nobrowser := fs.Bool("nobrowser", false, "do not open the dashboard in a browser automatically")

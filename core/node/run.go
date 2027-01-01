@@ -221,6 +221,15 @@ func Run(ctx context.Context, cfg Config) error {
 	if !cfg.EffectiveFile.FixedSeedsEnabled() {
 		p = chain.WithoutFixedPeers(p)
 	}
+	if chain.LocalOnly(cfg.Network) {
+		p = chain.WithoutDNSSeeds(p)
+		p = chain.WithoutFixedPeers(p)
+		SetLocalOnlyP2P(true)
+		defer SetLocalOnlyP2P(false)
+		if cfg.Peer != "" && !chain.HostIsLoopback(cfg.Peer) {
+			return fmt.Errorf("node: local-only chain refuses non-loopback peer %q", cfg.Peer)
+		}
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -296,7 +305,10 @@ func Run(ctx context.Context, cfg Config) error {
 	updateChecker.PrintNotice(os.Stderr)
 	learnedAddrsPath := filepath.Join(chainRoot, "learned_addrs.json")
 	bootstrapAddrBook, _ := LoadAddrBook(learnedAddrsPath)
-	netSlug := cfg.Network.Slug()
+	netSlug := chain.NetworkID(cfg.Network)
+	if netSlug == "" {
+		netSlug = "testnet"
+	}
 	jpath := filepath.Join(chainRoot, "headers.bin")
 	needsUncleanRepair := HasUncleanShutdown(chainRoot)
 	clearUncleanOnExit := false
@@ -634,7 +646,7 @@ func Run(ctx context.Context, cfg Config) error {
 	chainWorkCache := NewChainWorkCache()
 	// Warm after headers open (deferred below with lateUI).
 	var primaryCmpctHBFrom, primaryCmpctHBTo bool
-	chainRPC := cfg.Network.RPCChainName()
+	chainRPC := runningRPCChainName(cfg.Network, true)
 	var chainRPCPaths *rpc.DataPaths
 	var extMgr *extensions.Manager
 	medianPeerOffset := func() int32 {
@@ -702,7 +714,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.WebUIAddr != "" {
 		walletSendBridge = &ui.WalletSendBridge{}
 		walletTxsBridge = &ui.WalletTxsBridge{}
-		chainDisplay := cfg.Network.Slug()
+		chainDisplay := chain.NetworkID(cfg.Network)
+		if chainDisplay == "" {
+			chainDisplay = "testnet"
+		}
 		p2pSnap := func() map[string]any {
 			if j == nil {
 				return map[string]any{
@@ -1819,13 +1834,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}(contigSeed, needFullVerify)
 		rbStore.PreloadLocatorsAsync()
 	}
-	earlyChainName := "testnet"
-	switch cfg.Network {
-	case chain.MainnetDogecoin:
-		earlyChainName = "main"
-	case chain.Regtest:
-		earlyChainName = "regtest"
-	}
+	earlyChainName := runningRPCChainName(cfg.Network, false)
 	ensureExtensionManager(cfg, &extMgr, chainDataAbs, j, rbStore, txIx, utxoCache)
 	activateEarlyChainRPC(earlyChainRPCEnv{
 		Ctx: ctx, Cfg: cfg, RuntimeSvc: runtimeSvc, EarlyRPC: earlyRPC, ChainRPCPaths: &chainRPCPaths,
@@ -2062,7 +2071,10 @@ func Run(ctx context.Context, cfg Config) error {
 	blockStore.FeeHistory = feeHistory
 	blockStore.FeeHistoryPath = feeHistoryPath
 	blockStore.FeeEstimatesDatPath = feeEstimatesDatPath
-	assumeNet := cfg.Network.Slug()
+	assumeNet := chain.NetworkID(cfg.Network)
+	if assumeNet == "" {
+		assumeNet = "mainnet"
+	}
 	consensus.SetHeaderCheckpointsEnabled(cfg.CheckpointsEnabled)
 	assumeValid := consensus.NewAssumeValid(assumeNet, cfg.AssumeValid)
 	if th, _ := j.TipHeight(); th >= 0 {
@@ -2982,8 +2994,8 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		peerMgr.DiscoverLocalInterfaces()
 		upnpMode := cfg.Upnp
-		if cfg.Network == chain.Regtest {
-			upnpMode = "disable" // no router port mapping for a local test chain
+		if chain.LocalOnly(cfg.Network) {
+			upnpMode = "disable"
 		}
 		stopPortMap := StartPortMapping(ctx, upnpMode, p2pSettings.Listen, listenPort, peerMgr)
 		defer stopPortMap()
@@ -3207,13 +3219,7 @@ func Run(ctx context.Context, cfg Config) error {
 		applog.Line("headers", fmt.Sprintf("header sync finished; tip height %d", tipH))
 	}
 	p2pStableSince := time.Now()
-	chainName := "testnet"
-	switch cfg.Network {
-	case chain.MainnetDogecoin:
-		chainName = "main"
-	case chain.Regtest:
-		chainName = "regtest"
-	}
+	chainName := chain.RPCChainName(cfg.Network)
 	if dgrMgr != nil {
 		dgrMgr.SetP2PBridge(NewDGRBridge(&DGRBridgeEnv{
 			Ctx:                    ctx,
@@ -5287,4 +5293,25 @@ func Run(ctx context.Context, cfg Config) error {
 			return primaryFatal
 		}
 	}
+}
+
+// runningRPCChainName keeps the existing mainnet "main" and reboot-testnet names.
+// rebootAsTest is true for the long-running RPC path that historically used "test".
+func runningRPCChainName(net chain.Network, rebootAsTest bool) string {
+	if net == chain.MainnetDogecoin {
+		return "main"
+	}
+	if net == chain.RebootTestnet {
+		if rebootAsTest {
+			return "test"
+		}
+		return "testnet"
+	}
+	if name := chain.RPCChainName(net); name != "" {
+		return name
+	}
+	if id := chain.NetworkID(net); id != "" {
+		return id
+	}
+	return "testnet"
 }

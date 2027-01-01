@@ -5,45 +5,49 @@
 
 package chain
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
-// ParseNetwork maps CLI strings to a Network id.
+// ParseNetwork maps CLI, config, and RPC strings to a Network id.
 func ParseNetwork(s string) (Network, error) {
-	switch s {
-	case "testnet":
-		return RebootTestnet, nil
-	case "reboottestnet":
-		return RebootTestnet, nil
-	case "mainnet", "main":
-		return MainnetDogecoin, nil
-	case "regtest":
-		return Regtest, nil
-	default:
-		return 0, fmt.Errorf("unknown network %q (use testnet|mainnet|regtest)", s)
+	spec, ok := SpecByName(s)
+	if !ok {
+		return 0, fmt.Errorf("unknown network %q (use %s)", s, strings.Join(knownNetworkNames(), "|"))
 	}
+	return spec.Net, nil
 }
 
-// Slug is the CLI / datadir name for n: "mainnet", "testnet" or "regtest".
+func knownNetworkNames() []string {
+	specs := ListSpecs()
+	out := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		out = append(out, spec.ID)
+	}
+	return out
+}
+
+// Slug is the CLI / datadir name for n ("mainnet", "testnet", "regtest" or a
+// registered id). Unknown networks report "testnet".
 func (n Network) Slug() string {
-	switch n {
-	case MainnetDogecoin:
-		return "mainnet"
-	case Regtest:
-		return "regtest"
-	default:
-		return "testnet"
+	if id := NetworkID(n); id != "" {
+		return id
 	}
+	return "testnet"
 }
 
-// RPCChainName is the BIP70-style chain name reported by getblockchaininfo
-// and getmininginfo (Core strNetworkID: "main", "test", "regtest").
+// RPCChainName is the BIP70-style chain name (Core strNetworkID): "main",
+// "test" for reboot testnet, otherwise the registered RPC chain name.
 func (n Network) RPCChainName() string {
 	switch n {
 	case MainnetDogecoin:
 		return "main"
-	case Regtest:
-		return "regtest"
-	default:
+	case RebootTestnet:
 		return "test"
 	}
+	if name := RPCChainName(n); name != "" {
+		return name
+	}
+	return "test"
 }

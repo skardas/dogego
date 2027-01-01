@@ -193,7 +193,7 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 	binary.LittleEndian.PutUint32(h80[68:72], blockTime)
 	binary.LittleEndian.PutUint32(h80[72:76], bits)
 	if !p.RelaxedPoW {
-		if err := mineLegacyHeader(&h80, next, 0, effectiveGenerateMaxTries(p, maxTries)); err != nil {
+		if err := mineLegacyHeader(&h80, next, 0, effectiveGenerateMaxTries(p, maxTries), consensus.PowLimitHexForParams(p)); err != nil {
 			return "", nil, err
 		}
 	}
@@ -206,7 +206,7 @@ func mineLegacyBlockToAddress(j *store.HeaderJournal, raw *store.RawBlockStore, 
 }
 
 // mineLegacyHeader searches at most maxTries nonces without wrapping.
-func mineLegacyHeader(header *[80]byte, height int64, firstNonce uint32, maxTries uint64) error {
+func mineLegacyHeader(header *[80]byte, height int64, firstNonce uint32, maxTries uint64, limitHex string) error {
 	bits := binary.LittleEndian.Uint32(header[72:76])
 	deadline := time.Now().Add(2 * time.Minute)
 	for attempt := uint64(0); attempt < maxTries && uint64(firstNonce)+attempt < 1<<32; attempt++ {
@@ -215,7 +215,7 @@ func mineLegacyHeader(header *[80]byte, height int64, firstNonce uint32, maxTrie
 		}
 		binary.LittleEndian.PutUint32(header[76:80], firstNonce+uint32(attempt))
 		ph := pow.ScryptHashLE(header[:])
-		if pow.CheckProofOfWorkLE(ph, bits, consensus.PowLimitHex) == nil {
+		if pow.CheckProofOfWorkLE(ph, bits, limitHex) == nil {
 			return nil
 		}
 	}
