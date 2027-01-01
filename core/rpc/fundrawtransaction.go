@@ -156,6 +156,13 @@ func execFundRawTransaction(chainName string, paths *DataPaths, j HeaderJournal,
 		inSum += e.Value
 	}
 
+	if !fundOpts.allowKeyReveal {
+		if code, msg := lkmsCheckPresetInputs(paths, tx); code != 0 {
+			return nil, code, msg
+		}
+	}
+	protection := lkmsProtected(paths)
+
 	used := make(map[string]struct{})
 	for _, in := range tx.Vin {
 		if consensus.IsNullOutpoint(&in) {
@@ -183,6 +190,10 @@ func execFundRawTransaction(chainName string, paths *DataPaths, j HeaderJournal,
 			continue
 		}
 		if fundOpts.lockUnspents && utxoOutpointLocked(paths, row) {
+			continue
+		}
+		// The PSTB migration lock is separate from user locks: it always applies.
+		if protection.excluded(row.TxID, row.Vout, row.PkScript) != "" {
 			continue
 		}
 		if !utxoRowSpendableForFund(paths, j, rbStore, ix, row, chainName) {
@@ -264,6 +275,9 @@ func execFundRawTransaction(chainName string, paths *DataPaths, j HeaderJournal,
 			if err != nil {
 				return nil, -8, "fundrawtransaction: invalid changeAddress"
 			}
+			if code, msg := lkmsCheckChange(paths, pk); code != 0 {
+				return nil, code, msg
+			}
 			if change < discard {
 				// Core CreateTransaction: with subtract-fee, raise change to the discard
 				// threshold from the first subtracting recipient instead of paying it as fee.
@@ -316,6 +330,9 @@ func execFundRawTransaction(chainName string, paths *DataPaths, j HeaderJournal,
 		pk, err := changeScriptPubKey(changeAddr, p)
 		if err != nil {
 			return nil, -8, "fundrawtransaction: invalid changeAddress"
+		}
+		if code, msg := lkmsCheckChange(paths, pk); code != 0 {
+			return nil, code, msg
 		}
 		if change < discard {
 			fee += change

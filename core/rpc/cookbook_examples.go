@@ -28,6 +28,11 @@ var cookbookExampleParams = map[string][]any{
 	"createpstbrefund":    {map[string]any{"txid": "FUNDING_TXID", "vout": 0, "record": "RECORD_HEX"}, 1000000},
 	"createpstbcpfp":      {"SWEEP_HEX", 0, 10000000},
 	"createpstbsweep":     {[]any{map[string]any{"txid": "TXID", "vout": 0}}, map[string]any{"pubkeys": []string{"PUBKEY_HEX"}}, map[string]any{"txid": "FUNDING_TXID", "vout": 0, "record": "RECORD_HEX"}},
+	"inspectpstbcoverage": {map[string]any{"inputs": []any{map[string]any{"txid": "TXID", "vout": 0}}, "plan": true, "migration_address": "MIGRATION_ADDRESS"}},
+	"preparepstbgroup":    {"MIGRATION_ADDRESS", map[string]any{"inputs": []any{map[string]any{"txid": "TXID", "vout": 0}}}},
+	"getpstbgroup":        {"GROUP_ID"},
+	"releasepstbgroup":    {"GROUP_ID", map[string]any{"dry_run": true}},
+	"cancelpstbgroup":     {"GROUP_ID"},
 
 	"addmultisigaddress":     {2, []any{"ADDRESS1", "ADDRESS2"}, "multisig"},
 	"addnode":                {"HOST:44556", "add"},

@@ -232,6 +232,13 @@ func SupportedMethods() []string {
 		"listpstbschedules",
 		"cancelpstbschedule",
 		"getpstbinfo",
+		"getlegacymigrationinfo",
+		"inspectpstbcoverage",
+		"preparepstbgroup",
+		"listpstbgroups",
+		"getpstbgroup",
+		"releasepstbgroup",
+		"cancelpstbgroup",
 		"verifychain",
 		"verifymessage",
 		"descriptorprocesspsbt",
@@ -274,6 +281,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		return out
 	}
 
+	lkmsInvalidateFor(method)
 	switch method {
 	case "":
 		setErr(-32600, "invalid request: missing method")
@@ -599,11 +607,11 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		case "getpstbanchor":
 			res, code, msg = execGetPSTBAnchor(chainName, paths, params)
 		case "createpstbrefund":
-			res, code, msg = execCreatePSTBRefund(chainName, paths, params)
+			res, code, msg = execCreatePSTBRefundLKMS(chainName, paths, j, pool, txIndex, params)
 		case "createpstbcpfp":
 			res, code, msg = execCreatePSTBCPFP(chainName, paths, params)
 		case "createpstbsweep":
-			res, code, msg = execCreatePSTBSweep(chainName, paths, j, params)
+			res, code, msg = execCreatePSTBSweepLKMS(chainName, paths, j, pool, txIndex, params)
 		case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule":
 			res, code, msg = execPSTBSchedule(paths, j, method, params)
 		case "listpstbrecords":
@@ -611,6 +619,14 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		default:
 			res, code, msg = execGetPSTBInfo(chainName, j)
 		}
+		if code != 0 {
+			setErr(code, msg)
+			return out
+		}
+		setResult(res)
+		return out
+	case "getlegacymigrationinfo", "inspectpstbcoverage", "preparepstbgroup", "listpstbgroups", "getpstbgroup", "releasepstbgroup", "cancelpstbgroup":
+		res, code, msg := execLKMS(lkmsRPC{chainName: chainName, paths: paths, j: j, pool: pool, ix: txIndex, blocks: raw, relay: relayTx}, method, params)
 		if code != 0 {
 			setErr(code, msg)
 			return out

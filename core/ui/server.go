@@ -1736,6 +1736,7 @@ func Start(ctx context.Context, cfg StartConfig) (baseURL string, err error) {
 	registerWalletImportRoutes(mux, cfg, webGate)
 	registerWalletKeypoolRoute(mux, cfg, webGate)
 	registerWalletUtxosRoute(mux, cfg, webGate)
+	registerWalletPSTBMigrationRoute(mux, cfg, webGate)
 	registerWalletUtxoPageRoute(mux, cfg, webGate)
 	registerWalletContactRoutes(mux, cfg, webGate)
 	registerWalletToolRoutes(mux, cfg, webGate)

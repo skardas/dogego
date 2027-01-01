@@ -638,6 +638,15 @@
           </div>
         </div>
 
+        <div class="card wallet-card wallet-card-full" id="pstb-migration-card" hidden aria-live="polite">
+          <h2><span class="material-icons-round" aria-hidden="true">shield</span> PSTB migration</h2>
+          <p class="field-hint">Read only. Legacy key coverage and migration groups of this wallet.</p>
+          <p id="pstb-migration-warning" class="field-hint" role="alert" hidden></p>
+          <dl id="pstb-migration-summary" class="mono"></dl>
+          <ul id="pstb-migration-groups" class="mono"></ul>
+          <p id="pstb-migration-note" class="field-hint"></p>
+        </div>
+
         <div class="wallet-sync-progress" id="send-wallet-sync" hidden role="status" aria-live="polite">
           <div class="wallet-sync-progress-head">
             <span class="material-icons-round" aria-hidden="true">sync</span>
@@ -3777,4 +3786,5 @@
   <script defer src="/wallet_tools.js?v=report2"></script>
   <script defer src="/section-help.js?v=sectionhelp2"></script>
   <script defer src="/settings_lists.js?v=lists1"></script>
+  <script defer src="/pstb-panel.js?v=lkms1"></script>
   <script defer src="/app.js?v=regtest2"></script>

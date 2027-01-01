@@ -24,6 +24,9 @@ type fundRawTxOptions struct {
 	includeWatching      bool
 	addInputs            bool
 	minimumTotalFeeKoinu int64
+	// allowKeyReveal lets explicit inputs of a legacy key under a PSTB
+	// migration be spent (this shows the key).
+	allowKeyReveal bool
 }
 
 func defaultFundRawTxOptions() fundRawTxOptions {
@@ -100,6 +103,13 @@ func parseFundRawTxOptions(paths *DataPaths, opts map[string]json.RawMessage) (f
 			return o, code, msg
 		}
 		o.addInputs = add
+	}
+	if v, ok := opts["allow_pstb_key_reveal"]; ok {
+		allow, code, msg := parseRPCBoolOpt(v, false, "fundrawtransaction", "allow_pstb_key_reveal")
+		if code != 0 {
+			return o, code, msg
+		}
+		o.allowKeyReveal = allow
 	}
 	if v, ok := opts["minimumTotalFee"]; ok {
 		amt, code, msg := parseRPCAmountField(v, "fundrawtransaction", "minimumTotalFee")

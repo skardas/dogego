@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +27,13 @@ type sweepScheduler struct {
 	net         chain.Network
 	lastTip     string
 	retry       time.Time
+	// For the Legacy Key Migration Safety checks (may be nil in tests).
+	pool *mempool.Pool
+	ix   *store.TxIndex
+	// lkms holds the state of groups released by the wallet.
+	lkms      map[string]string
+	lkmsTip   string
+	lkmsRetry time.Time
 }
 
 // StartPSTBScheduler is called once before the wallet RPC becomes available.
@@ -40,8 +48,9 @@ func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network
 	if err != nil {
 		return err
 	}
-	s := &sweepScheduler{file: file, net: net, states: make(map[string]string)}
+	s := &sweepScheduler{file: file, net: net, states: make(map[string]string), pool: pool, ix: ix, lkms: map[string]string{}}
 	paths.sweeps = s
+	lkmsWatchMempool(net, paths, pool)
 	go func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -51,6 +60,12 @@ func StartPSTBScheduler(ctx context.Context, paths *DataPaths, net chain.Network
 				return
 			case now := <-tick.C:
 				s.mu.Lock()
+				if !s.writeFailed && enabled() {
+					if tip, e := j.BestBlockHashHex(); e == nil && (tip != s.lkmsTip || !now.Before(s.lkmsRetry)) {
+						s.lkmsTip, s.lkmsRetry = tip, now.Add(time.Minute)
+						s.lkms = lkmsAutoRelease(net, paths, j, pool, blocks, ix, relay)
+					}
+				}
 				if !s.writeFailed && len(s.file.Groups) > 0 {
 					if !enabled() {
 						for id := range s.file.Groups {
@@ -122,6 +137,11 @@ func (s *sweepScheduler) publish(g *pstbrecords.Group, paths *DataPaths, j Heade
 	if first, _ := s.maturity(g, paths); h+1 < first {
 		return "waiting for maturity"
 	}
+	// Legacy Key Migration Safety: a new coin of a wallet key, or wallet
+	// facts that are not reliable, pause the release (wallet policy only).
+	if reason := s.lkmsPause(g, paths, j); reason != "" {
+		return "paused: " + reason
+	}
 	var pending []int
 	for i, id := range g.TxIDs {
 		if txConfirmed(ix, id) {
@@ -183,6 +203,15 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 		}
 		return out, 0, ""
 	}
+	allow := false
+	if method == "schedulepstbsweeps" && len(params) == 2 {
+		raw, a, err := takeAllowIncomplete(params[1])
+		var rest map[string]any
+		if err != nil || json.Unmarshal(raw, &rest) != nil || len(rest) != 0 {
+			return nil, -8, `expected an options object with only "allow_incomplete"`
+		}
+		allow, params = a, params[:1]
+	}
 	if len(params) != 1 {
 		return nil, -8, "expected one argument"
 	}
@@ -221,7 +250,21 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 			}
 		}
 		id = g.TxIDs[0]
-		result = describe(id, g)
+		check, ls := s.lkmsCheck(g, paths, j)
+		if check != nil && check.blocked && !allow {
+			return nil, -8, check.errorText("schedulepstbsweeps")
+		}
+		if ls != nil && allow {
+			if err := ls.SetScheduleOverride(id, true); err != nil {
+				return nil, -4, "schedulepstbsweeps: " + err.Error()
+			}
+		}
+		res := describe(id, g)
+		if check != nil {
+			check.override = allow
+			res["lkms"] = check.result()
+		}
+		result = res
 	}
 	if err := s.file.Save(next); err != nil {
 		// A failed cancellation must not allow an old group to be sent
@@ -231,5 +274,29 @@ func execPSTBSchedule(paths *DataPaths, j HeaderJournal, method string, params [
 	}
 	delete(s.states, id)
 	s.lastTip = ""
+	if method == "cancelpstbschedule" {
+		if ls, err := pstbrecords.OpenLKMS(paths.ChainDataDir); err == nil {
+			_ = ls.SetScheduleOverride(id, false)
+		}
+	}
 	return result, 0, ""
+}
+
+// lkmsCheck runs the default wallet check for a schedule group.
+func (s *sweepScheduler) lkmsCheck(g *pstbrecords.Group, paths *DataPaths, j HeaderJournal) (*lkmsCheck, *pstbrecords.LKMSStore) {
+	e, err := newLKMSEnv(s.net, paths, j, s.pool, s.ix)
+	if err != nil {
+		return nil, nil
+	}
+	c := e.checkScheduledGroup(g)
+	return &c, e.ls
+}
+
+// lkmsPause returns why a scheduled group must wait, or "".
+func (s *sweepScheduler) lkmsPause(g *pstbrecords.Group, paths *DataPaths, j HeaderJournal) string {
+	c, ls := s.lkmsCheck(g, paths, j)
+	if c == nil || !c.blocked || ls.ScheduleOverride(g.TxIDs[0]) {
+		return ""
+	}
+	return strings.Join(c.reasons, "; ")
 }

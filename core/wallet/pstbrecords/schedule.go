@@ -144,3 +144,12 @@ func (s *ScheduleFile) Save(next Schedule) error {
 	}
 	return err
 }
+
+// LegacyKeys returns the compressed legacy public keys the group shows.
+func (g *Group) LegacyKeys() [][33]byte {
+	out := make([][33]byte, 0, len(g.keys))
+	for k := range g.keys {
+		out = append(out, k)
+	}
+	return out
+}
