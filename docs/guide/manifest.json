@@ -46,6 +46,10 @@
           "path": "docs/CHAIN_PARAMETERS.md"
         },
         {
+          "label": "Regtest and new chains",
+          "path": "docs/CHAIN_PARAMETERS.md"
+        },
+        {
           "label": "Architecture",
           "path": "docs/ARCHITECTURE.md"
         }
@@ -338,5 +342,5 @@
     "extensions/catalog/zkl2/docs/README.md",
     "extensions/catalog/zkl2/docs/USER_GUIDE.md"
   ],
-  "generatedAt": "2026-12-29T14:23:20.870Z"
+  "generatedAt": "2027-01-01T01:05:04.657Z"
 }

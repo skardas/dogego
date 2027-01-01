@@ -7,7 +7,6 @@ package ui
 
 import (
 	"encoding/hex"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -18,16 +17,7 @@ import (
 )
 
 func networkFromUISlug(slug string) (chain.Network, error) {
-	switch strings.ToLower(strings.TrimSpace(slug)) {
-	case "testnet":
-		return chain.RebootTestnet, nil
-	case "mainnet":
-		return chain.MainnetDogecoin, nil
-	case "regtest":
-		return chain.Regtest, nil
-	default:
-		return 0, fmt.Errorf("unknown network %q", slug)
-	}
+	return chain.ParseNetwork(slug)
 }
 
 func isAllDecimalDigits(s string) bool {

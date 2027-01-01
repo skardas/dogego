@@ -74,14 +74,8 @@ func ReconcileGenesisWithContiguous(bs *BlockStoreCtx) {
 }
 
 func networkLabel(net chain.Network) string {
-	switch net {
-	case chain.MainnetDogecoin:
-		return "mainnet"
-	case chain.RebootTestnet:
-		return "testnet"
-	case chain.Regtest:
-		return "regtest"
-	default:
-		return fmt.Sprintf("net=%d", net)
+	if id := chain.NetworkID(net); id != "" {
+		return id
 	}
+	return fmt.Sprintf("net=%d", net)
 }

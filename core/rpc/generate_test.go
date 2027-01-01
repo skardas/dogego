@@ -129,10 +129,10 @@ func mineRebootFixture(t *testing.T, height int) []byte {
 	}
 	var header [80]byte
 	copy(header[:76], payload[:76])
-	if err := mineLegacyHeader(&header, int64(height), want-preceding, preceding); err == nil || !strings.Contains(err.Error(), "exceeded maxtries") {
+	if err := mineLegacyHeader(&header, int64(height), want-preceding, preceding, consensus.PowLimitHex); err == nil || !strings.Contains(err.Error(), "exceeded maxtries") {
 		t.Fatalf("height %d: expected search to exhaust before nonce %d, got %v", height, want, err)
 	}
-	if err := mineLegacyHeader(&header, int64(height), want-preceding, preceding+1); err != nil {
+	if err := mineLegacyHeader(&header, int64(height), want-preceding, preceding+1, consensus.PowLimitHex); err != nil {
 		t.Fatalf("height %d: %v", height, err)
 	}
 	if got := binary.LittleEndian.Uint32(header[76:80]); got != want {
