@@ -30,6 +30,12 @@ func TestHandshakeRejectsSelfConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	// Forget the self addresses this test records, so a later run that gets
+	// the same port is not refused.
+	defer selfAddrs.Range(func(k, _ any) bool {
+		selfAddrs.Delete(k)
+		return true
+	})
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	dialName := "localhost:" + port
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

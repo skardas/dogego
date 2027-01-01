@@ -34,7 +34,15 @@ const (
 // so each side sees the other's nonce here before either sends verack. A node
 // reachable at its own LAN address otherwise served itself headers and counted
 // its own tip as a peer in fork elections.
-var handshakeNonces sync.Map // uint64 -> net.Conn carrying that handshake
+var handshakeNonces sync.Map // uint64 -> nonceOwner
+
+// nonceOwner is the connection carrying a handshake. inbound is read when the
+// handshake starts: the other end may finish and clear its inbound mark before
+// this end looks at it.
+type nonceOwner struct {
+	conn    net.Conn
+	inbound bool
+}
 
 // inboundHandshakeConns marks accepted connections so a self-connection records
 // the dialing side's address, not the inbound side's ephemeral source port.
@@ -114,7 +122,8 @@ func handshake(ctx context.Context, conn net.Conn, p chain.Params, userAgent str
 		return nil, err
 	}
 	nonce := binary.LittleEndian.Uint64(nonceBuf[:])
-	handshakeNonces.Store(nonce, conn)
+	_, inbound := inboundHandshakeConns.Load(conn)
+	handshakeNonces.Store(nonce, nonceOwner{conn: conn, inbound: inbound})
 	defer handshakeNonces.Delete(nonce)
 	defer dialedConnAddrs.Delete(conn)
 	if localServices == 0 && relay {
@@ -160,7 +169,10 @@ func handshake(ctx context.Context, conn net.Conn, p chain.Params, userAgent str
 					return nil, fmt.Errorf("peer version: %w", err)
 				}
 				if owner, self := handshakeNonces.Load(dv.Nonce); self && dv.Nonce != 0 {
-					noteSelfConnection(conn, owner.(net.Conn))
+					noteSelfConnection(conn)
+					if o := owner.(nonceOwner); !o.inbound {
+						noteSelfConnection(o.conn)
+					}
 					return nil, ErrConnectedToSelf
 				}
 				peer = dv
