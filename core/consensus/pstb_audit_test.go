@@ -20,7 +20,7 @@ func TestPSTBSweepCostRequiresFraming(t *testing.T) {
 	tx := &wire.Tx{Version: 2,
 		Vin: []wire.TxIn{
 			{PrevHash: [32]byte{1}, Sequence: 0xffffffff},
-			{PrevHash: [32]byte{2}, Sequence: 0xffffffff, Witness: [][]byte{[]byte("PMKBxxxx")}},
+			{PrevHash: [32]byte{2}, Sequence: 0xffffffff, Witness: [][]byte{{1, 2, 3, 4}}},
 		},
 		Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}

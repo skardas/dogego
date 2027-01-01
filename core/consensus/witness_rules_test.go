@@ -233,7 +233,10 @@ func p2pkhSpk(b byte) []byte {
 	return append(append([]byte{0x76, 0xa9, 0x14}, bytes.Repeat([]byte{b}, 20)...), 0x88, 0xac)
 }
 
-func TestPMKBReservationFraming(t *testing.T) {
+// TestP2PKHWitnessRejected checks plain BIP141: a non-witness input must
+// have an empty witness. A transaction that spends only P2PKH outputs gets
+// no exception, whatever the witness holds.
+func TestP2PKHWitnessRejected(t *testing.T) {
 	withP2MRHeight(t, 1)
 	fl := flagsAt(5)
 	mk := func(n int) (*wire.Tx, []PrevOut) {
@@ -247,36 +250,30 @@ func TestPMKBReservationFraming(t *testing.T) {
 	}
 	item := func(n int) []byte {
 		b := make([]byte, n)
-		copy(b, PMKBPrefix)
+		copy(b, []byte{0x50, 0x4d, 0x4b, 0x42}) // prefix of the removed reservation
 		return b
 	}
 	cases := []struct {
 		name string
-		set  func(tx *wire.Tx)
-		ok   bool
+		idx  int
+		wit  [][]byte
 	}{
-		{"4 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(4)} }, true},
-		{"8192 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(8192)} }, true},
-		{"3 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{[]byte("PMK")} }, false},
-		{"8193 bytes", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(8193)} }, false},
-		{"wrong prefix", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{[]byte{0x44, 0x4d, 0x53, 0x32}} }, false},
-		{"two items", func(tx *wire.Tx) { tx.Vin[0].Witness = [][]byte{item(10), item(10)} }, false},
-		{"wrong input", func(tx *wire.Tx) { tx.Vin[1].Witness = [][]byte{item(10)} }, false},
-		{"extra witness on input 1", func(tx *wire.Tx) {
-			tx.Vin[0].Witness = [][]byte{item(10)}
-			tx.Vin[1].Witness = [][]byte{{1}}
-		}, false},
+		{"old 4-byte item", 0, [][]byte{item(4)}},
+		{"old 8192-byte item", 0, [][]byte{item(8192)}},
+		{"other bytes", 0, [][]byte{{0x44, 0x4d, 0x53, 0x32}}},
+		{"two items", 0, [][]byte{item(10), item(10)}},
+		{"input 1", 1, [][]byte{item(10)}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tx, spent := mk(2)
-			c.set(tx)
-			err := CheckWitnessContainer(tx, spent, fl)
-			if c.ok != (err == nil) {
-				t.Fatalf("got %v", err)
+			tx.Vin[c.idx].Witness = c.wit
+			w, err := newWitnessTxContext(tx, spent, witnessTestNet)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if c.ok && !HasPMKBReservation(tx, spent) {
-				t.Fatal("HasPMKBReservation")
+			if err := verifyWitnessAwareInput(tx, c.idx, spent[c.idx].PkScript, fl, w); !errors.Is(err, ErrUnexpectedWitness) {
+				t.Fatalf("got %v", err)
 			}
 		})
 	}
@@ -284,12 +281,10 @@ func TestPMKBReservationFraming(t *testing.T) {
 	tx, spent := mk(1)
 	tx.Vin[0].Witness = [][]byte{item(10)}
 	if err := CheckWitnessContainer(tx, spent, flagsAt(0)); err == nil {
-		t.Fatal("reservation accepted before activation")
+		t.Fatal("witness accepted before activation")
 	}
-	// A mixed tx (P2PKH + non-P2PKH) gets no reservation: the P2PKH input's
-	// witness is unexpected.
+	// A mixed tx (P2PKH + non-P2PKH): the P2PKH input's witness is unexpected too.
 	w := &witnessTxContext{spent: []PrevOut{{PkScript: p2pkhSpk(1)}, {PkScript: []byte{0x51}}}}
-	w.p2pkhOnly = allSpentP2PKH(w.spent)
 	mixed := &wire.Tx{Version: 1, Vin: []wire.TxIn{{Witness: [][]byte{item(10)}}, {}}, Vout: []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}}}
 	if err := verifyWitnessAwareInput(mixed, 0, p2pkhSpk(1), fl, w); !errors.Is(err, ErrUnexpectedWitness) {
 		t.Fatalf("mixed: %v", err)
@@ -315,12 +310,12 @@ func TestStandardnessOfWitness(t *testing.T) {
 	if IsStandardScript(p2mr.ScriptPubKey([32]byte{}), pol) {
 		t.Fatal("P2MR output nonstandard before activation")
 	}
-	// PMKB reservation is nonstandard by default.
+	// A witness on a P2PKH input is nonstandard.
 	ltx := legacyTx([32]byte{9})
-	ltx.Vin[0].Witness = [][]byte{[]byte("PMKBabcd")}
+	ltx.Vin[0].Witness = [][]byte{{1, 2, 3, 4}}
 	lview := mapView{outpointKey([32]byte{9}, 0): {Value: 10, PkScript: p2pkhSpk(1)}}
-	if err := IsWitnessStandard(ltx, lview, DefaultStandardPolicy()); err == nil || !strings.Contains(err.Error(), "pmkb") {
-		t.Fatalf("PMKB relay: %v", err)
+	if err := IsWitnessStandard(ltx, lview, DefaultStandardPolicy()); !errors.Is(err, ErrNonStandardWitness) {
+		t.Fatalf("P2PKH witness relay: %v", err)
 	}
 }
 

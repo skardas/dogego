@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $image = 'golang:1.26.3-bookworm@sha256:386d475a660466863d9f8c766fec64d7fdad3edac2c6a05020c09534d71edb4b'
 $core = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$variant = if (Test-Path (Join-Path $core 'consensus/pstb/pstb.go')) { 'pstb' } else { 'pmkb' }
+$pstb = Test-Path (Join-Path $core 'consensus/pstb/pstb.go')
 $mounts = @(
     '--mount', "type=bind,source=$core,target=/src,readonly",
     '--mount', 'type=volume,source=dogego-test-mod,target=/go/pkg/mod',
@@ -23,12 +23,13 @@ if (!$Offline) {
 }
 $options = @('-buildvcs=false', '-count=1')
 if ($Regtest) {
-    if (!$Run) { $Run = "^Test(P2MR|$($variant.ToUpperInvariant()))" }
+    if (!$Run) { $Run = if ($pstb) { '^Test(P2MR|PSTB)' } else { '^TestP2MR' } }
     $options += @('-tags', 'regtest', '-timeout', '18m', '-run', $Run, './regtest')
 } else {
     if ($Run) { $options += @('-run', $Run) }
-    $options += @('-timeout', '10m', './consensus/p2mr', "./consensus/$variant",
-        "./wallet/${variant}records", './consensus', './rpc', './node')
+    $options += @('-timeout', '10m', './consensus/p2mr')
+    if ($pstb) { $options += @('./consensus/pstb', './wallet/pstbrecords') }
+    $options += @('./consensus', './rpc', './node')
 }
 docker run --rm --pull=never --network none @mounts $image go test @options
 exit $LASTEXITCODE

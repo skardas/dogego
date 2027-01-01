@@ -101,17 +101,10 @@ var (
 	ErrWitnessMalleated   = errors.New("witness-malleated")
 	ErrWitnessMalleatedSH = errors.New("witness-malleated-p2sh")
 	ErrWrappedP2MR        = errors.New("p2mr-p2sh-wrapped")
-	ErrBadPMKBReservation = errors.New("bad-pmkb-reservation")
 	ErrSuperfluousWitness = errors.New("superfluous-witness")
 )
 
-// PMKB reservation framing (DIP-P2MR "P2PKH witness reservation").
-const (
-	PMKBPrefix       = "PMKB"
-	PMKBMinItemSize  = 4
-	PMKBMaxItemSize  = 8192
-	p2pkhScriptBytes = 25
-)
+const p2pkhScriptBytes = 25
 
 // IsExactP2PKH matches exactly 76 a9 14 <20 bytes> 88 ac.
 func IsExactP2PKH(s []byte) bool {
@@ -127,60 +120,16 @@ func witnessProgram(spk []byte) (version int, program []byte, ok bool) {
 	return v, spk[2:], true
 }
 
-// allSpentP2PKH reports whether every spent output is an exact P2PKH script.
-func allSpentP2PKH(spent []PrevOut) bool {
-	if len(spent) == 0 {
-		return false
-	}
-	for _, p := range spent {
-		if !IsExactP2PKH(p.PkScript) {
-			return false
-		}
-	}
-	return true
-}
-
-// PMKBReservationFramingOK checks the reserved witness layout on a P2PKH-only
-// transaction: input zero carries exactly one item that starts with "PMKB"
-// and is 4..8,192 bytes; every other input's witness is empty.
-func PMKBReservationFramingOK(tx *wire.Tx) bool {
-	if len(tx.Vin) == 0 {
-		return false
-	}
-	w0 := tx.Vin[0].Witness
-	if len(w0) != 1 {
-		return false
-	}
-	item := w0[0]
-	if len(item) < PMKBMinItemSize || len(item) > PMKBMaxItemSize || !bytes.HasPrefix(item, []byte(PMKBPrefix)) {
-		return false
-	}
-	for i := 1; i < len(tx.Vin); i++ {
-		if len(tx.Vin[i].Witness) != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// HasPMKBReservation reports whether tx carries the reserved P2PKH witness:
-// every spent output is exact P2PKH and the framing matches.
-func HasPMKBReservation(tx *wire.Tx, spent []PrevOut) bool {
-	return tx.HasWitness() && allSpentP2PKH(spent) && PMKBReservationFramingOK(tx)
-}
-
 // CheckWitnessContainer applies the transaction-level witness rules that do
 // not need signatures. Before activation any witness is invalid. From
-// activation, a transaction spending only exact P2PKH outputs may carry a
-// witness only in the reserved PMKB framing; witnesses on other non-witness
-// inputs are rejected per input during script verification.
+// activation, a witness on a non-witness input is rejected per input during
+// script verification (BIP141 unexpected witness).
 func CheckWitnessContainer(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) error {
 	_, err := inspectWitness(tx, spent, flags)
 	return err
 }
 
 // A successful PSTB classification includes the frame and funding script.
-// Its only witness is d6, so the all-P2PKH reservation cannot apply.
 func inspectWitness(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool, error) {
 	if flags&pstbFlags != 0 && !IsCoinbaseTx(tx) {
 		ok, err := checkPSTBInputs(tx, spent, flags)
@@ -204,9 +153,6 @@ func inspectWitness(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool
 		// The coinbase reserved value is checked with the block commitment.
 		return false, nil
 	}
-	if allSpentP2PKH(spent) && !PMKBReservationFramingOK(tx) {
-		return false, ErrBadPMKBReservation
-	}
 	return false, nil
 }
 
@@ -214,11 +160,10 @@ func inspectWitness(tx *wire.Tx, spent []PrevOut, flags ScriptVerifyFlags) (bool
 // verification needs. It is immutable once built and safe to share between
 // script-check workers.
 type witnessTxContext struct {
-	spent     []PrevOut
-	p2pkhOnly bool
-	cache     *p2mr.SigHashCache
-	genesis   [32]byte
-	net       chain.Network
+	spent   []PrevOut
+	cache   *p2mr.SigHashCache
+	genesis [32]byte
+	net     chain.Network
 	// pstbEnv is the branch context for DIP-PSTB sweep checks.
 	pstbEnv     *PSTBEnv
 	pstbChecked bool
@@ -234,7 +179,7 @@ func checkedWitnessContext(tx *wire.Tx, spent []PrevOut, net chain.Network, isPS
 }
 
 func newWitnessTxContext(tx *wire.Tx, spent []PrevOut, net chain.Network) (*witnessTxContext, error) {
-	w := &witnessTxContext{spent: spent, p2pkhOnly: allSpentP2PKH(spent), genesis: GenesisWire(net), net: net}
+	w := &witnessTxContext{spent: spent, genesis: GenesisWire(net), net: net}
 	needCache := false
 	for _, p := range spent {
 		if _, ok := p2mr.ParseScriptPubKey(p.PkScript); ok {
@@ -314,10 +259,8 @@ func verifyWitnessAwareInput(tx *wire.Tx, idx int, pk []byte, flags ScriptVerify
 			}
 		}
 	}
-	// Non-witness input: an empty witness, or the PMKB item on input zero of a
-	// P2PKH-only transaction (framing checked by CheckWitnessContainer). The
-	// legacy checker sees an empty witness view for that input.
-	if len(in.Witness) != 0 && !(w.p2pkhOnly && idx == 0) {
+	// Non-witness input: the witness must be empty (BIP141).
+	if len(in.Witness) != 0 {
 		return ErrUnexpectedWitness
 	}
 	return verifyInput(tx, idx, pk, flags)
@@ -608,7 +551,6 @@ var ErrNonStandardWitness = fmt.Errorf("%w: bad-witness-nonstandard", ErrNonStan
 //     (non-reserved) leaf version;
 //   - spending witness versions 1 and 3..16, or P2SH-wrapped programs, is
 //     nonstandard;
-//   - the reserved PMKB item is nonstandard unless explicitly allowed;
 //   - any other witness is nonstandard.
 func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error {
 	if tx == nil || IsCoinbaseTx(tx) || view == nil {
@@ -617,12 +559,6 @@ func IsWitnessStandard(tx *wire.Tx, view PrevOutView, pol StandardPolicy) error 
 	spent, err := resolveSpent(tx, view)
 	if err != nil {
 		return nil // missing inputs are reported elsewhere
-	}
-	if tx.HasWitness() && allSpentP2PKH(spent) {
-		if !pol.AllowPMKBReservation {
-			return fmt.Errorf("%w: reserved-pmkb-witness", ErrNonStandardWitness)
-		}
-		return nil
 	}
 	for i, p := range spent {
 		ver, prog, ok := witnessProgram(p.PkScript)

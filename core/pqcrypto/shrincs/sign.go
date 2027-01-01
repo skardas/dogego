@@ -9,7 +9,7 @@ import (
 )
 
 // SegwitP2MRContext is the context string the Dogecoin prototype pins for
-// SHRINCS in SegWit P2MR (suite 0x04) and PMKB. Sign*/Verify without an
+// SHRINCS in SegWit P2MR (suite 0x04). Sign*/Verify without an
 // explicit context use it.
 const SegwitP2MRContext = "dogecoin/segwit-p2mr/v1"
 

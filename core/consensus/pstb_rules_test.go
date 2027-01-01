@@ -114,14 +114,14 @@ func TestPSTBInputRules(t *testing.T) {
 	if err := CheckWitnessContainer(tx, []PrevOut{p2sh, p2sh}, flags); err != nil {
 		t.Fatalf("no P2PKH inputs: %v", err)
 	}
-	tx.Vin[1].Witness = [][]byte{[]byte("PMKB")}
+	tx.Vin[1].Witness = [][]byte{{1, 2, 3, 4}}
 	if err := CheckWitnessContainer(tx, []PrevOut{p2pkh, p2pkh}, flags); err == nil {
 		t.Fatalf("witness on input 1: %v", err)
 	}
-	// The original PMKB reservation stays opaque until migration. PSTB
-	// requires a native commitment even for a framed PMKB witness.
+	// A witness on a P2PKH input costs nothing before PSTB (script
+	// verification rejects it). Under PSTB it is not a sweep and fails.
 	tx.Vin[1].Witness = nil
-	tx.Vin[0].Witness = [][]byte{[]byte("PMKBxxxx")}
+	tx.Vin[0].Witness = [][]byte{{1, 2, 3, 4}}
 	if c, err := TxVerificationCost(tx, []PrevOut{p2pkh, p2pkh}, ScriptVerifyP2MR); err != nil || c != 0 {
 		t.Fatalf("opaque payload before PSTB: %d %v", c, err)
 	}
@@ -129,7 +129,7 @@ func TestPSTBInputRules(t *testing.T) {
 		t.Fatal("malformed payload priced under PSTB")
 	}
 	// A sweep without chain context fails closed.
-	w := &witnessTxContext{spent: []PrevOut{p2pkh, p2pkh}, p2pkhOnly: true, net: witnessTestNet}
+	w := &witnessTxContext{spent: []PrevOut{p2pkh, p2pkh}, net: witnessTestNet}
 	if err := verifyPSTBSpend(tx, w); !errors.Is(err, ErrPSTBContext) {
 		t.Fatalf("missing env: %v", err)
 	}
