@@ -14,6 +14,7 @@ import (
 
 	"dogego/applog"
 	"dogego/chain"
+	"dogego/consensus"
 	"dogego/mempool"
 	"dogego/store"
 	"dogego/wire"
@@ -56,6 +57,9 @@ func execImportMempool(pool *mempool.Pool, paths *DataPaths, j HeaderJournal, tx
 		}, 0, ""
 	}
 	adm := newMempoolAdmission(pool, txIndex, raw, j, paths, net)
+	// Core LoadMempool re-adds saved txs with fLimitFree = true and no
+	// absurd-fee limit, like a peer relay.
+	adm.Source = consensus.SourcePeer
 	imported, skipped := 0, 0
 	for _, rawTx := range blobs {
 		tx, err := wire.DeserializeTx(rawTx)

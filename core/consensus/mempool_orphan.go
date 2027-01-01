@@ -13,6 +13,10 @@ import (
 	"dogego/wire"
 )
 
+// ReorgPeerAddr is the peer address the node passes for txs re-added from a
+// disconnected block.
+const ReorgPeerAddr = "reorg"
+
 // ErrOrphanTx is returned when a transaction is held in the orphan pool pending parents.
 var ErrOrphanTx = errors.New("consensus: orphan transaction (missing parent)")
 
@@ -54,6 +58,11 @@ func AcceptMempoolTxWithOrphans(raw []byte, tx *wire.Tx, pool *mempool.Pool, orp
 	if tx == nil {
 		return fmt.Errorf("consensus: nil transaction")
 	}
+	if fromPeer == ReorgPeerAddr {
+		// Core DisconnectTip re-adds a disconnected block's txs with
+		// fLimitFree = false, no absurd fee limit and fOverrideMempoolLimit.
+		adm.Source = SourceReorg
+	}
 	err := AcceptMempoolTxAdmission(tx, adm)
 	if err != nil {
 		if errors.Is(err, ErrMissingPrevout) && orphans != nil {
@@ -78,15 +87,25 @@ func AcceptMempoolTxWithOrphans(raw []byte, tx *wire.Tx, pool *mempool.Pool, orp
 // addAdmittedTx stores a tx that passed admission. The per-tx fee map needs a coin lookup for
 // every pooled input, so it is built only when something has to be evicted.
 func addAdmittedTx(raw []byte, tx *wire.Tx, pool *mempool.Pool, adm MempoolAdmission) error {
+	// Record Core's entry size (virtual size with sigops) before the add.
+	pool.SetPolicySize(txidDisplayFromLE(tx.TxHash()), int(MempoolTxSize(tx, adm.View)))
 	var fees map[string]int64
 	var sizes map[string]int
 	if pool.NeedsEvictionFor(len(raw)) {
 		fees, sizes = MempoolEvictionMaps(pool, adm.View)
 		AddCandidateEvictionEntry(tx, raw, adm.View, fees, sizes)
+		// Modified fee of the candidate, as for the pooled entries.
+		id := txidDisplayFromLE(tx.TxHash())
+		if _, ok := fees[id]; ok {
+			fees[id] += pool.FeeDeltaKoinu(id)
+		}
 	}
 	err := pool.AddWithEviction(raw, fees, sizes)
 	if errors.Is(err, mempool.ErrSpendConflict) {
 		return ErrSpendInMempool
+	}
+	if errors.Is(err, mempool.ErrMempoolFull) {
+		return reject(RejectCodeInsufficientFee, 0, "mempool full", "", err)
 	}
 	return err
 }

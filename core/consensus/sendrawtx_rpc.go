@@ -5,7 +5,10 @@
 
 package consensus
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // IsMissingInputsErr reports whether err is a missing-prevout admission failure (Core sendrawtransaction -25).
 func IsMissingInputsErr(err error) bool {
@@ -21,5 +24,7 @@ func SendRawTransactionRPCError(err error) (code int, message string) {
 	if errors.Is(err, ErrMissingPrevout) {
 		return -25, "Missing inputs"
 	}
-	return -26, MempoolRejectReason(err)
+	// Core: RPC_TRANSACTION_REJECTED with "<reject code>: <reason>".
+	reason := MempoolRejectReason(err)
+	return -26, fmt.Sprintf("%d: %s", MempoolRejectCode(err), reason)
 }

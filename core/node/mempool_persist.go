@@ -33,6 +33,9 @@ func reloadPersistedMempool(
 		return
 	}
 	adm := consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxo, txIx, rb, j, net)
+	// Core LoadMempool: AcceptToMemoryPoolWithTime(fLimitFree = true), no
+	// absurd fee limit.
+	adm.Source = consensus.SourcePeer
 	adm.Standard = standard
 	adm.FullRBF = fullRBF
 	limits.Apply(&adm)

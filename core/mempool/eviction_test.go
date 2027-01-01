@@ -6,6 +6,7 @@
 package mempool
 
 import (
+	"errors"
 	"testing"
 
 	"dogego/wire"
@@ -30,16 +31,23 @@ func TestAddWithEviction(t *testing.T) {
 	}
 	fees := map[string]int64{aid: 100, bid: 500}
 	sizes := map[string]int{aid: 100, bid: 100, cid: 100}
+	// Core TrimToSize: the candidate has no fee here (score 0), so it is the
+	// lowest descendant score and is removed itself: "mempool full".
+	if err := pool.AddWithEviction(cr, fees, sizes); !errors.Is(err, ErrMempoolFull) {
+		t.Fatalf("got %v", err)
+	}
+	if pool.Count() != 2 || pool.ContainsTxID(cid) {
+		t.Fatalf("count %d", pool.Count())
+	}
+	if !pool.ContainsTxID(aid) || !pool.ContainsTxID(bid) {
+		t.Fatal("a zero-fee candidate evicted a pooled tx")
+	}
+	// Paying more than a, the candidate makes a leave.
+	fees[cid] = 300
 	if err := pool.AddWithEviction(cr, fees, sizes); err != nil {
 		t.Fatal(err)
 	}
-	if pool.Count() != 2 {
-		t.Fatalf("count %d", pool.Count())
-	}
-	if pool.ContainsTxID(aid) {
-		t.Fatal("expected low-fee tx evicted")
-	}
-	if !pool.ContainsTxID(bid) {
-		t.Fatal("expected high-fee tx kept")
+	if pool.Count() != 2 || pool.ContainsTxID(aid) || !pool.ContainsTxID(bid) || !pool.ContainsTxID(cid) {
+		t.Fatal("expected the low-fee tx evicted")
 	}
 }

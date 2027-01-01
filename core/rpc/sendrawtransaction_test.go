@@ -58,7 +58,9 @@ func TestExecSendRawTransactionAllowHighFeesDoesNotBypassConsensus(t *testing.T)
 	txHex, _ := json.Marshal(hex.EncodeToString(raw))
 	allow, _ := json.Marshal(true)
 	_, code, msg := execSendRawTransaction(mp, nil, nil, nil, nil, []json.RawMessage{txHex, allow}, nil, false, chain.RebootTestnet)
-	if code != -26 || msg != "coinbase" {
+	// Core: CheckTransaction runs first and the 1-byte coinbase scriptSig is
+	// bad-cb-length; sendrawtransaction prints "<reject code>: <reason>".
+	if code != -26 || msg != "16: bad-cb-length" {
 		t.Fatalf("expected policy reject, code=%d msg=%q", code, msg)
 	}
 	if mp.Count() != 0 {

@@ -7,9 +7,18 @@ package chain
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 )
+
+// NeverHeight is the buried height of a soft fork that no block height turns
+// on. Dogecoin Core decides CSV (BIP68/112/113) with BIP9 version bits, not a
+// buried height. A network uses NeverHeight for CSV when its chain parameters
+// show that the BIP9 deployment can never reach ACTIVE (see the comments on
+// the mainnet and testnet specs). The BIP9 state machine over the header
+// chain still runs and gives the same answer.
+const NeverHeight = math.MaxInt32
 
 // Kind classifies a registered chain for operator defaults and the setup wizard.
 type Kind string

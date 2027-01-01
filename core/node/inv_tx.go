@@ -45,6 +45,12 @@ func HandleInvTxFetch(ctx context.Context, w *MsgWriter, p chain.Params, pool *m
 	if chainstateConnectOwnsDisk.Load() {
 		return
 	}
+	if pm.txRelayOwns(peerAddr) {
+		// Core: announcements go to the request tracker and the relay loop
+		// sends the getdata (net_processing.cpp:1754-1763, 3465-3487).
+		pm.handleTxInv(peerAddr, invPayload, pm.coreTxEnv())
+		return
+	}
 	entries, err := wire.DecodeInvPayload(invPayload)
 	if err != nil || len(entries) == 0 {
 		return
@@ -57,17 +63,16 @@ func HandleInvTxFetch(ctx context.Context, w *MsgWriter, p chain.Params, pool *m
 		if unknown >= maxInvTxScanPerMessage {
 			break
 		}
-		if e.Type == wire.InvTypeWitnessTx {
-			if mb != nil && peerAddr != "" {
-				mb.Note(peerAddr, misbehaviorWitnessTx, "witness tx inv")
-			}
-			applog.Line("mempool", fmt.Sprintf("inv witness tx ignored from %s", peerAddr))
+		// Core treats MSG_WITNESS_TX like MSG_TX and never scores it
+		// (net_processing.cpp:1733-1764).
+		if e.Type != wire.InvTypeTx && e.Type != wire.InvTypeWitnessTx {
 			continue
 		}
-		if e.Type != wire.InvTypeTx {
-			continue
-		}
+		e.Type = wire.InvTypeTx
 		id := pow.LEUint256DisplayHex(e.Hash[:])
+		if txRelay.RecentlyRejected(e.Hash, relayTipKey(j, nil)) {
+			continue
+		}
 		if pool.ContainsTxID(id) {
 			continue
 		}

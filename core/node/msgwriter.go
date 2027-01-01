@@ -36,6 +36,12 @@ type MsgWriter struct {
 	// rd owns the inbound byte stream. It keeps a half-read frame across read
 	// deadline timeouts, so poll-style reads never desync the wire (see wire.MsgReader).
 	rd *wire.MsgReader
+	// txRelayManaged is set once the PeerMgr tx relay loop owns this
+	// connection's tx invs and feefilter (Core SendMessages timing).
+	txRelayManaged atomic.Bool
+	// mempoolReqTime is Core timeLastMempoolReq (unix seconds) of this
+	// connection: set when a BIP35 mempool request was answered.
+	mempoolReqTime atomic.Int64
 }
 
 // NewMsgWriter wraps an established P2P connection (post-handshake).

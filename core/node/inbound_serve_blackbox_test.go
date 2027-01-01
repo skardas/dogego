@@ -124,19 +124,16 @@ func TestInboundServeBlackBoxConfirmedTxAndNotFound(t *testing.T) {
 	go func() {
 		defer close(done)
 		_ = cCli.SetReadDeadline(time.Now().Add(5 * time.Second))
-		cmd, pl, err := wire.ReadMessage(cCli, p.Magic)
-		if err != nil || cmd != "tx" || len(pl) == 0 {
-			t.Errorf("tx reply cmd=%q len=%d err=%v", cmd, len(pl), err)
-			return
-		}
-		_ = cCli.SetReadDeadline(time.Now().Add(5 * time.Second))
+		// Core serves txs only from mapRelay and the mempool, never confirmed
+		// ones (net_processing.cpp:1183-1203): both hashes come back in one
+		// notfound, in request order.
 		cmd2, pl2, err := wire.ReadMessage(cCli, p.Magic)
 		if err != nil || cmd2 != "notfound" {
 			t.Errorf("notfound cmd=%q err=%v", cmd2, err)
 			return
 		}
 		missing, err := wire.DecodeInvPayload(pl2)
-		if err != nil || len(missing) != 1 || missing[0].Hash != missHash {
+		if err != nil || len(missing) != 2 || missing[0].Hash != txHash || missing[1].Hash != missHash {
 			t.Errorf("notfound payload: %v err %v", missing, err)
 		}
 	}()

@@ -67,6 +67,13 @@ type Config struct {
 	// UAComment is optional metadata appended like Core's -uacomment; full sub-version is always /DogeGo:1.14.9(...)/.
 	UAComment string
 
+	// BanScore is Core -banscore: misbehaviour score that disconnects and
+	// bans a peer (0 = DEFAULT_BANSCORE_THRESHOLD 100, validation.h:146).
+	BanScore int
+	// BanTime is Core -bantime in seconds (0 = DEFAULT_MISBEHAVING_BANTIME
+	// 86400, net.h:94).
+	BanTime int64
+
 	// WebUIAddr is the dashboard listen address (e.g. 127.0.0.1:2013). Empty disables the web UI.
 	WebUIAddr string
 	// WebUINoBrowser skips opening the default system browser when the web UI starts.
@@ -372,15 +379,10 @@ func Run(ctx context.Context, cfg Config) error {
 	policyBanLifted := banMgr.DropBansMatchingReason(policyBanReasonSubstrings())
 	SetPeerDownloadBanHooks(banMgr, nil)
 	misbehavior := NewMisbehaviorTracker(banMgr)
-	misbehaviorPath := filepath.Join(chainRoot, "misbehavior_scores.json")
-	LoadMisbehaviorScores(misbehavior, misbehaviorPath)
-	misbehavior.ForgetHosts(policyBanLifted)
-	saturatedScores := misbehavior.DropSaturatedScores()
-	if len(policyBanLifted) > 0 || saturatedScores > 0 {
-		_ = SaveMisbehaviorScores(misbehavior, misbehaviorPath)
-	}
-	misbehavior.SetPersistPath(misbehaviorPath)
-	defer func() { _ = SaveMisbehaviorScores(misbehavior, misbehaviorPath) }()
+	misbehavior.SetBanPolicy(cfg.BanScore, cfg.BanTime)
+	// Scores are per connection as in Core; an old score file is read,
+	// ignored and removed.
+	LoadMisbehaviorScores(misbehavior, filepath.Join(chainRoot, "misbehavior_scores.json"))
 	// The in-memory ring feeds /api/logs (cap 5000). At a live tip the node logs
 	// several lines per second, so 1200 entries covered about two minutes and a
 	// hibernate/resume incident was gone before anyone could read it.
@@ -389,9 +391,6 @@ func Run(ctx context.Context, cfg Config) error {
 	defer applog.Register(nil)
 	if len(policyBanLifted) > 0 {
 		applog.Line("net", fmt.Sprintf("lifted %d mempool-policy peer ban(s); txn conflicts are not misbehavior", len(policyBanLifted)))
-	}
-	if saturatedScores > 0 {
-		applog.Line("net", fmt.Sprintf("cleared %d saturated misbehavior score(s) left by relay rejects", saturatedScores))
 	}
 	debugPath := strings.TrimSpace(cfg.EffectiveFile.DebugLogFile)
 	if debugPath != "" && !filepath.IsAbs(debugPath) {
@@ -2347,9 +2346,12 @@ func Run(ctx context.Context, cfg Config) error {
 				return
 			}
 			admit := func(raw []byte) error {
-				return AdmitInboundTx(raw, "reorg", nil, nil, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, peerFeeFilters.Max(), cfg.FullRBF, cfg.Standard, cfg.MempoolLimits)
+				return AdmitInboundTx(raw, consensus.ReorgPeerAddr, nil, nil, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, peerFeeFilters.Max(), cfg.FullRBF, cfg.Standard, cfg.MempoolLimits)
 			}
-			ResurrectDisconnectedMempoolTxs(pool, orphans, raws, admit)
+			reorgView := func() consensus.PrevOutView {
+				return consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxoCache, txIx, rbStore, j, cfg.Network).View
+			}
+			resurrectDisconnectedAndLimit(pool, orphans, raws, admit, reorgView)
 		})
 		blockStore.SetOnChainActiveAdvance(func(h int64) {
 			NotifyRPCTip(j, rbStore, utxoCache, tipWait)
@@ -2459,12 +2461,10 @@ func Run(ctx context.Context, cfg Config) error {
 				if blockStore != nil && BodiesBehindHeaders(blockStore) {
 					return
 				}
-				adm := consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxoCache, txIx, rbStore, j, cfg.Network)
-				adm.MinRelayFeePerKB = consensus.EffectiveMinRelayFeePerKB(0, pool.MinRelayFeePerKB())
-				adm.FullRBF = cfg.FullRBF
-				adm.Standard = cfg.Standard
-				cfg.MempoolLimits.Apply(&adm)
-				consensus.PromoteOrphansForBlockRaw(blockRaw, pool, orphans, adm)
+				// Forget tx requests for the block's txs (Core, net_processing.cpp:855)
+				// and retry the orphans whose parents it confirmed; accepted ones
+				// are relayed like any accepted orphan. No misbehaviour here.
+				peerMgr.afterBlockTxRelay(blockRaw, soloTxEnv(pool, orphans, utxoCache, txIx, rbStore, j, cfg, nil))
 			},
 			IndexBlockFilter: func(hashLE [32]byte, blockRaw []byte) error {
 				return blockFilterIndexOnPut(blockStore, j, filterIx, rbStore, txIx, hashLE, blockRaw)
@@ -3231,7 +3231,9 @@ func Run(ctx context.Context, cfg Config) error {
 			utxo = blockStore.Utxo
 		}
 		var err error
-		if mw != nil {
+		// With the relay loop running, RelayTransaction queues the tx for
+		// every peer, the primary included (Core RelayTransaction).
+		if mw != nil && !peerMgr.txRelayOwns(connectedAddr) {
 			err = RelayTxToPeerWithUtxo(mw, raw, peerFeeFilters.For(connectedAddr), pool, utxo, txIx, rbStore)
 		}
 		if dgrMgr != nil && dgrMgr.UsingRelay() {
@@ -4955,16 +4957,21 @@ func Run(ctx context.Context, cfg Config) error {
 				if ShouldDropUnsolicitedTxDuringIBD(blockStore) {
 					break
 				}
-				if err := AdmitInboundTx(pl, connectedAddr, mw, misbehavior, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, 0, cfg.FullRBF, cfg.Standard, cfg.MempoolLimits); err != nil {
-					if errors.Is(err, ErrWitnessTxRejected) {
-						break
-					}
-					if errors.Is(err, consensus.ErrOrphanTx) {
-						view := consensus.AdmissionPrevOutViewWithUtxo(pool, utxoCache, txIx, rbStore)
-						RequestOrphanParents(mw, pl, pool, orphans, txIx, view)
+				// Core TX handler: relay to every peer, orphans, recentRejects,
+				// reject and nDoS (net_processing.cpp:1985-2127).
+				primaryWitness := false
+				if svc, ok := peerMgr.PeerServices(connectedAddr); ok {
+					primaryWitness = chain.HasWitness(svc)
+				} else if peerFromHandshake != nil {
+					primaryWitness = chain.HasWitness(peerFromHandshake.Services)
+				}
+				txRes := peerMgr.onPeerTxMessage(connectedAddr, mw, pl, soloTxEnv(pool, orphans, utxoCache, txIx, rbStore, j, cfg, misbehavior), primaryWitness)
+				if err := txRes.err; err != nil {
+					switch {
+					case errors.Is(err, ErrWitnessTxRejected), errors.Is(err, errTxAlreadyHave):
+					case errors.Is(err, consensus.ErrOrphanTx):
 						applog.Line("mempool", fmt.Sprintf("P2P tx orphan stored (%d bytes, pending parents)", len(pl)))
-					} else if !errors.Is(err, consensus.ErrTxInMempool) {
-						HandleInboundTxAdmissionFailure(pl, connectedAddr, mw, misbehavior, err)
+					default:
 						applog.Line("mempool", "P2P tx rejected: "+err.Error())
 					}
 					break
@@ -4973,13 +4980,17 @@ func Run(ctx context.Context, cfg Config) error {
 				trackInboundMempoolFee(pl)
 				if peerMgr != nil {
 					peerMgr.NotePeerTx(connectedAddr)
-					peerMgr.BroadcastTx(pl, connectedAddr, pool, utxoCache, txIx, rbStore)
 				} else {
 					primaryLastTx = time.Now()
 				}
 				applog.Line("mempool", fmt.Sprintf("P2P tx accepted (%d bytes)", len(pl)))
-				FanInViaDGR(dgrMgr, "tx", pl)
+				for _, accRaw := range txRes.accepted {
+					FanInViaDGR(dgrMgr, "tx", accRaw)
+				}
 			case "inv":
+				if !onPeerInv(connectedAddr, misbehavior, pl) {
+					break
+				}
 				if !cfg.FullNode && spvBloom != nil && spvBloom.Active() {
 					if entries, err := wire.DecodeInvPayload(pl); err == nil {
 						if err := spvBloom.RequestFilteredBlocks(mw, entries); err != nil {
@@ -5075,7 +5086,17 @@ func Run(ctx context.Context, cfg Config) error {
 					break
 				}
 				applog.Line("net", "reject: "+rj.String())
+			case "notfound":
+				peerMgr.onPeerNotFound(connectedAddr, pl)
 			case "mempool":
+				if peerMgr.txRelayOwns(connectedAddr) {
+					// Core: reply on the next trickle; without NODE_BLOOM
+					// disconnect (net_processing.cpp:2608-2626).
+					if !peerMgr.handleMempoolRequest(connectedAddr) {
+						_ = peerMgr.DisconnectPeerForBan(connectedAddr)
+					}
+					break
+				}
 				if cfg.FullNode && pool != nil {
 					if err := ReplyMempoolRequest(mw, pool, utxoCache, txIx, rbStore, peerFeeFilters.For(connectedAddr), nil); err != nil {
 						applog.Line("mempool", "mempool reply: "+err.Error())
@@ -5087,7 +5108,13 @@ func Run(ctx context.Context, cfg Config) error {
 					applog.Line("net", "feefilter (malformed): "+err.Error())
 					break
 				}
+				if fee > uint64(consensus.MaxMoney) {
+					// Core ignores a value outside MoneyRange (net_processing.cpp:2769).
+					break
+				}
 				peerFeeFilters.Set(connectedAddr, fee)
+				// The relay loop reads the per-session value.
+				peerMgr.NotePeerFeeFilter(connectedAddr, fee)
 				applog.Line("net", fmt.Sprintf("feefilter from %s: %d koinu/kB (aggregate max %d)", connectedAddr, fee, peerFeeFilters.Max()))
 			case "headers":
 				if cfg.FullNode && ShouldDropInboundHeaders(blockStore, BestAdvertisedPeerHeight(peerFromHandshake, peerMgr, blockStore)) {
@@ -5196,6 +5223,9 @@ func Run(ctx context.Context, cfg Config) error {
 					serve.OnTxServed = func(txid string) { peerMgr.NoteLocalTxServed(txid) }
 				} else if txKeep != nil {
 					serve.OnTxServed = func(txid string) { txKeep.NoteFetched(txid) }
+				}
+				if !peerMgr.onPeerGetData(connectedAddr, misbehavior, &serve, pl) {
+					break
 				}
 				if serve.Raw != nil || serve.Pool != nil || serve.TxIx != nil {
 					if err := HandleInboundGetData(ctx, mw, serve, pl); err != nil {

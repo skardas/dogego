@@ -56,11 +56,17 @@ func TestVerifyScriptP2SHCSV(t *testing.T) {
 	spend.Vin[0].Script = append(buildP2PKHScriptSig(sigBytes, pubC), append([]byte{byte(len(redeem))}, redeem...)...)
 
 	view := &MempoolPrevOutView{Pool: pool}
+	// Core chainparams.cpp:104-106: mainnet CSV never activated, so block
+	// flags at 500000 do not include it (OP_CSV runs as OP_NOP3).
 	flags := ScriptFlagsForHeight(500_000, chain.MainnetDogecoin)
-	if flags&ScriptVerifyCheckSequenceVerify == 0 {
-		t.Fatal("expected CSV flag at height 500000")
+	if flags&ScriptVerifyCheckSequenceVerify != 0 {
+		t.Fatal("CSV flag must be off at mainnet height 500000")
 	}
 	if err := VerifyScriptFlags(spend, view, flags); err != nil {
+		t.Fatal(err)
+	}
+	// The BIP112 check itself still passes when the flag is set (mempool policy).
+	if err := VerifyScriptFlags(spend, view, flags|ScriptVerifyCheckSequenceVerify); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -76,8 +82,10 @@ func TestCheckSequenceRejectsHighOperand(t *testing.T) {
 }
 
 func TestCSVActiveAt(t *testing.T) {
-	if !CSVActiveAt(419328, chain.MainnetDogecoin) {
-		t.Fatal("CSV should be active at 419328 on mainnet")
+	// Core chainparams.cpp:104-106: mainnet CSV is a BIP9 deployment that
+	// never activated, so no height turns it on.
+	if CSVActiveAt(419328, chain.MainnetDogecoin) {
+		t.Fatal("CSV must not be active at 419328 on mainnet")
 	}
 	if CSVActiveAt(419327, chain.MainnetDogecoin) {
 		t.Fatal("CSV should not be active before 419328 on mainnet")

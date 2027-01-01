@@ -25,8 +25,10 @@ func TestEffectiveDustLimitFeeBased(t *testing.T) {
 	if soft <= HardDustLimitKoinu {
 		t.Fatalf("high relay should raise fee dust threshold: %d", soft)
 	}
-	if EffectiveDustLimit(out, pol, highRelay) != soft {
-		t.Fatalf("effective limit should use fee threshold")
+	// Core IsStandardTx: the hard dust check is value < -harddustlimit,
+	// whatever the relay fee (Dogecoin Core policy/policy.cpp IsDust).
+	if EffectiveDustLimit(out, pol, highRelay) != HardDustLimitKoinu {
+		t.Fatalf("effective limit must stay the hard dust limit")
 	}
 }
 

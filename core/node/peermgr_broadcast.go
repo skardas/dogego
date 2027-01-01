@@ -19,7 +19,7 @@ func (pm *PeerMgr) BroadcastFeeFilter(pool *mempool.Pool) {
 	pm.mu.Lock()
 	writers := make([]*MsgWriter, 0, len(pm.sessions))
 	for _, l := range pm.sessions {
-		if l.mw != nil {
+		if l.mw != nil && !l.mw.txRelayManaged.Load() {
 			writers = append(writers, l.mw)
 		}
 	}

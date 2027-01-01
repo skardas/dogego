@@ -64,5 +64,8 @@ func RelayTxToPeerBloom(mw *MsgWriter, raw []byte, peerFeeFilter uint64, f *bloo
 	if err != nil {
 		return err
 	}
+	// A tx announced by inv can be fetched from mapRelay for 15 minutes
+	// (net_processing.cpp:3352-3364).
+	txRelay.relayPut(tx.TxHash(), raw)
 	return mw.Write("inv", body)
 }

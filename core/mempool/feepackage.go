@@ -102,6 +102,9 @@ func (p *Pool) CheckAdmissionDescendantLimits(tx *wire.Tx, sizes map[string]int,
 		maxDescBytes = 101 * 1000
 	}
 	txSize := len(tx.SerializeForHash())
+	if sz, ok := sizes[txidDisplayHex(tx.TxHash())]; ok && sz > 0 {
+		txSize = sz // the candidate's policy size (Core GetTxSize)
+	}
 	anc, err := p.AdmissionAncestorTxIDs(tx)
 	if err != nil {
 		return err
@@ -135,6 +138,9 @@ func (p *Pool) AdmissionPackageSizes(tx *wire.Tx, feesKoinu map[string]int64, si
 	if err != nil {
 		return 0, 0, err
 	}
+	if sz, ok := sizes[txidDisplayHex(tx.TxHash())]; ok && sz > 0 {
+		seedSz = sz // the candidate's policy size (Core GetTxSize)
+	}
 	ancSize := seedSz
 	for _, id := range ancIDs {
 		if sz, ok := sizes[id]; ok {
@@ -150,6 +156,12 @@ func (p *Pool) BuildMempoolSizes() (map[string]int, error) {
 	defer p.mu.RUnlock()
 	out := make(map[string]int, len(p.byTxid))
 	for id, key := range p.byTxid {
+		if sz := p.policySize[id]; sz > 0 {
+			// Core CTxMemPoolEntry::GetTxSize: virtual size with sigops,
+			// recorded by admission (SetPolicySize).
+			out[id] = sz
+			continue
+		}
 		out[id] = len(p.raw[key])
 		if tx := p.txs[id]; tx != nil && tx.HasWitness() {
 			vs, err := wire.TransactionVirtualSize(tx)
@@ -160,4 +172,30 @@ func (p *Pool) BuildMempoolSizes() (map[string]int, error) {
 		}
 	}
 	return out, nil
+}
+
+// SetPolicySize records the policy size of a pooled or about to be pooled tx:
+// Core CTxMemPoolEntry::GetTxSize, the virtual size with sigops
+// (max(weight, sigopcost * bytespersigop) / 4). Package sizes, feerates and
+// eviction use it. Admission sets it, since the sigop cost needs the prevouts.
+func (p *Pool) SetPolicySize(displayTxid string, vsize int) {
+	if p == nil || vsize <= 0 {
+		return
+	}
+	p.mu.Lock()
+	if p.policySize == nil {
+		p.policySize = make(map[string]int)
+	}
+	p.policySize[displayTxid] = vsize
+	p.mu.Unlock()
+}
+
+// PolicySize returns the size recorded by SetPolicySize, or 0.
+func (p *Pool) PolicySize(displayTxid string) int {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.policySize[displayTxid]
 }

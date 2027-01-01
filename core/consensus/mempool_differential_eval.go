@@ -52,7 +52,16 @@ func evalMempoolMinRelayFee() error {
 		Vin:     []wire.TxIn{{PrevHash: prev, PrevIdx: 0, Sequence: 0xffffffff}},
 		Vout:    []wire.TxOut{{Value: 199_000, PkScript: []byte{0x51}}},
 	}
-	return CheckMinRelayFee(tx, view, DefaultMinRelayTxFeePerKB)
+	// Core AcceptToMemoryPoolWorker fee checks: with an empty rolling
+	// minimum, a tx under the relay fee needs enough priority. The input has
+	// no confirmed height, so its priority is 0 ("insufficient priority").
+	size := TxVirtualSize(tx, GetTransactionSigOpCost(tx, view))
+	fee, err := TxFee(tx, view)
+	if err != nil {
+		return err
+	}
+	adm := MempoolAdmission{View: view, MinRelayFeePerKB: DefaultMinRelayTxFeePerKB}
+	return adm.corePriorityAndFeeChecks(tx, size, fee, 0, TxPriority(tx, view, 0, size))
 }
 
 func evalMempoolRBFInsufficientFee() error {
@@ -243,5 +252,10 @@ func evalMempoolNonBIP68Final() error {
 		return err
 	}
 	prevH := []int{499_995}
-	return CheckTxSequenceLocks(spend, SequenceEvalBlock{Height: tip + 1}, prevH, j, chain.MainnetDogecoin)
+	// Core mempool policy: STANDARD_LOCKTIME_VERIFY_FLAGS always enforce
+	// BIP68, also where the soft fork is not active in blocks.
+	if !SequenceLocks(spend, SequenceEvalBlock{Height: tip + 1}, prevH, j, true) {
+		return fmt.Errorf("%w", ErrSequenceLock)
+	}
+	return nil
 }

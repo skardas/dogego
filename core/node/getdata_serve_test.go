@@ -120,6 +120,9 @@ func TestHandleInboundGetData_TxFromMempool(t *testing.T) {
 	}
 	cSrv, cCli := net.Pipe()
 	mw := NewMsgWriter(cSrv, p.Magic)
+	// The peer sent a BIP35 mempool request after these txs entered the
+	// mempool: Core serves them (net_processing.cpp:1192-1197).
+	mw.mempoolReqTime.Store(time.Now().Unix())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -185,8 +188,15 @@ func TestHandleInboundGetData_TxFromIndex(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if cmd != "tx" || len(pl) == 0 {
-			t.Errorf("got cmd=%q len=%d", cmd, len(pl))
+		// Core never serves confirmed txs by getdata; only mapRelay and the
+		// mempool (net_processing.cpp:1183-1203).
+		if cmd != "notfound" {
+			t.Errorf("got cmd=%q len=%d, want notfound", cmd, len(pl))
+			return
+		}
+		inv, err := wire.DecodeInvPayload(pl)
+		if err != nil || len(inv) != 1 || inv[0].Hash != hash || inv[0].Type != wire.InvTypeTx {
+			t.Errorf("notfound %+v err=%v", inv, err)
 		}
 	}()
 	pl, err := wire.EncodeGetData([]wire.InvEntry{{Type: wire.InvTypeTx, Hash: hash}})
@@ -300,6 +310,9 @@ func TestHandleInboundGetData_TxBatchCap(t *testing.T) {
 	}
 	cSrv, cCli := net.Pipe()
 	mw := NewMsgWriter(cSrv, p.Magic)
+	// The peer sent a BIP35 mempool request after these txs entered the
+	// mempool: Core serves them (net_processing.cpp:1192-1197).
+	mw.mempoolReqTime.Store(time.Now().Unix())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -380,6 +393,9 @@ func TestHandleInboundGetData_MixedBatchCap(t *testing.T) {
 	}
 	cSrv, cCli := net.Pipe()
 	mw := NewMsgWriter(cSrv, p.Magic)
+	// The peer sent a BIP35 mempool request after these txs entered the
+	// mempool: Core serves them (net_processing.cpp:1192-1197).
+	mw.mempoolReqTime.Store(time.Now().Unix())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -460,6 +476,9 @@ func TestHandleInboundGetData_WitnessInvServesTx(t *testing.T) {
 	}
 	cSrv, cCli := net.Pipe()
 	mw := NewMsgWriter(cSrv, p.Magic)
+	// The peer sent a BIP35 mempool request after these txs entered the
+	// mempool: Core serves them (net_processing.cpp:1192-1197).
+	mw.mempoolReqTime.Store(time.Now().Unix())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

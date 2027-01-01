@@ -37,6 +37,10 @@ type Pool struct {
 	onRemove      func(displayTxid string)
 	onAdd         func(raw []byte) // after a new tx is stored (not on duplicate id)
 	paused        bool             // when true, Add rejects new transactions (relay paused)
+	// limitOverride > 0 while Core's fOverrideMempoolLimit applies (reorg
+	// re-add): AddWithEviction stores without trimming; the caller runs
+	// LimitMempoolSize once at the end.
+	limitOverride int
 	// Rolling minimum relay feerate after eviction (Core rollingMinimumFeeRate).
 	rollingMinFeePerKB           float64
 	lastRollingFeeUpdate         int64
@@ -47,6 +51,18 @@ type Pool struct {
 	feeDeltaProp                 map[string]feeDeltaPropagation
 	changeSeq                    uint64 // bumps on pool mutations (Core GetTransactionsUpdated analogue)
 	incrementalRelayFeePerKB     uint64 // Core incrementalRelayFee (BIP125 / rolling min after eviction)
+	// policySize is Core GetTxSize per display txid (see SetPolicySize).
+	policySize map[string]int
+	// usage estimates Core DynamicMemoryUsage (see trim.go entryUsage);
+	// entryUsage holds each entry's share.
+	usage      int
+	entryUsage map[string]int
+}
+
+// rawKey is the internal key of a stored raw tx.
+func rawKey(rawTx []byte) string {
+	h := sha256.Sum256(rawTx)
+	return fmt.Sprintf("%x", h[:16])
 }
 
 // defaultIncrementalRelayFeePerKB matches Core DEFAULT_INCREMENTAL_RELAY_FEE
@@ -152,6 +168,7 @@ func (p *Pool) SetRollingMinFeePerKBForTest(koinuPerKB uint64) {
 	p.mu.Lock()
 	p.rollingMinFeePerKB = float64(koinuPerKB)
 	p.blockSinceLastRollingFeeBump = true
+	p.lastRollingFeeUpdate = time.Now().Unix()
 	p.mu.Unlock()
 }
 
@@ -220,6 +237,9 @@ func (p *Pool) Clear() int {
 	p.rawBytes = 0
 	p.addedAt = nil
 	p.addedAtHeight = nil
+	p.policySize = nil
+	p.usage = 0
+	p.entryUsage = nil
 	p.clearAllFeeDeltasLocked()
 	p.bumpChangeSeqLocked()
 	p.mu.Unlock()
@@ -279,13 +299,26 @@ func (p *Pool) add(rawTx []byte, rejectConflicts bool) error {
 		p.mu.Unlock()
 		return fmt.Errorf("mempool full (%d)", p.max)
 	}
+	if txErr != nil {
+		tx = nil
+	}
+	notify := p.insertLocked(id, stored, tx)
+	p.mu.Unlock()
+	notify()
+	return nil
+}
+
+// insertLocked publishes one checked entry. Run the returned callback only
+// after releasing the lock and publishing it.
+func (p *Pool) insertLocked(id string, stored []byte, tx *wire.Tx) func() {
 	p.raw[id] = stored
 	p.rawBytes += len(stored)
 	var rpcID string
 	needHeight := false
 	tipFn := p.tipHeightFn
-	if txErr == nil {
+	if tx != nil {
 		rpcID = txidDisplayHex(tx.TxHash())
+		p.noteInsertUsageLocked(rpcID, tx, stored)
 		p.indexTxLocked(rpcID, tx)
 		if p.byTxid == nil {
 			p.byTxid = make(map[string]string)
@@ -304,32 +337,33 @@ func (p *Pool) add(rawTx []byte, rejectConflicts bool) error {
 		}
 	}
 	p.bumpChangeSeqLocked()
-	p.mu.Unlock()
-	// tipHeightFn reads the header journal. Calling it under the pool write lock
-	// stalled every mempool reader whenever that journal lock was busy.
-	if needHeight {
-		if tip := tipFn(); tip >= 0 {
-			p.mu.Lock()
-			if _, still := p.byTxid[rpcID]; still {
-				if p.addedAtHeight == nil {
-					p.addedAtHeight = make(map[string]int64)
+	onAdd := p.onAdd
+	return func() {
+		// tipHeightFn reads the header journal. Calling it under the pool write lock
+		// stalled every mempool reader whenever that journal lock was busy.
+		if needHeight {
+			if tip := tipFn(); tip >= 0 {
+				p.mu.Lock()
+				if _, still := p.byTxid[rpcID]; still {
+					if p.addedAtHeight == nil {
+						p.addedAtHeight = make(map[string]int64)
+					}
+					if _, ok := p.addedAtHeight[rpcID]; !ok {
+						p.addedAtHeight[rpcID] = tip
+					}
 				}
-				if _, ok := p.addedAtHeight[rpcID]; !ok {
-					p.addedAtHeight[rpcID] = tip
-				}
+				p.mu.Unlock()
 			}
-			p.mu.Unlock()
+		}
+		if onAdd != nil {
+			rawCopy := append([]byte(nil), stored...)
+			fn := onAdd
+			go fn(rawCopy)
+		}
+		if rpcID != "" {
+			p.applyPendingFeeDeltaAfterAdd(rpcID)
 		}
 	}
-	if p.onAdd != nil {
-		rawCopy := append([]byte(nil), rawTx...)
-		fn := p.onAdd
-		go fn(rawCopy)
-	}
-	if rpcID != "" {
-		p.applyPendingFeeDeltaAfterAdd(rpcID)
-	}
-	return nil
 }
 
 // EntryTime returns when a tx was accepted into the pool (unix seconds), or 0 if unknown.
@@ -541,7 +575,7 @@ func (p *Pool) needsEvictionLocked(extraBytes int) bool {
 	if p.max > 0 && len(p.raw) >= p.max {
 		return true
 	}
-	if p.maxBytes > 0 && p.totalBytesLocked()+extraBytes > p.maxBytes {
+	if p.maxBytes > 0 && p.usageLocked()+extraBytes > p.maxBytes {
 		return true
 	}
 	return false

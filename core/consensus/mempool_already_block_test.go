@@ -25,7 +25,13 @@ func TestAcceptRejectsTxAlreadyInBlock(t *testing.T) {
 		Vout:    []wire.TxOut{{Value: 1, PkScript: []byte{0x51}}},
 	}
 	err := AcceptMempoolTxAdmission(tx, MempoolAdmission{Index: alreadyBlockIndex{}})
-	if !errors.Is(err, ErrTxAlreadyInBlock) {
+	// Core checks IsStandardTx before AlreadyHave, so the OP_TRUE output
+	// gives "scriptpubkey" first (validation.cpp AcceptToMemoryPoolWorker).
+	if got := MempoolRejectReason(err); got != "scriptpubkey" {
+		t.Fatalf("got %v", err)
+	}
+	err = AcceptMempoolTxAdmission(tx, MempoolAdmission{Index: alreadyBlockIndex{}, AcceptNonStandard: true})
+	if !errors.Is(err, ErrTxAlreadyInBlock) || MempoolRejectReason(err) != "txn-already-known" {
 		t.Fatalf("got %v", err)
 	}
 }

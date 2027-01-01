@@ -31,22 +31,23 @@ func txOutSerializeSize(out wire.TxOut) int {
 	return n
 }
 
-// EffectiveDustLimit returns max(hard dust limit, fee-based threshold).
+// EffectiveDustLimit returns the value below which an output is dust for
+// relay. Dogecoin Core IsStandardTx uses only the hard dust limit
+// (CTxOut::IsDust(nHardDustLimit)); there is no fee-based threshold.
 func EffectiveDustLimit(out wire.TxOut, pol StandardPolicy, dustRelayPerKB uint64) int64 {
+	_ = dustRelayPerKB
 	hard := pol.HardDustLimitKoinu
 	if hard <= 0 {
 		hard = ConfiguredHardDustLimitKoinu()
 	}
-	soft := DustThresholdForOutput(out, dustRelayPerKB)
-	if soft > hard {
-		return soft
-	}
 	return hard
 }
 
-// IsOutputDustEffective applies hard and fee-based dust limits.
+// IsOutputDustEffective is Core CTxOut::IsDust(nHardDustLimit): value below
+// the hard dust limit, unless the script is unspendable (OP_RETURN first, or
+// larger than MAX_SCRIPT_SIZE).
 func IsOutputDustEffective(out wire.TxOut, pol StandardPolicy, dustRelayPerKB uint64) bool {
-	if isNullDataScript(out.PkScript) {
+	if IsUnspendableScript(out.PkScript) {
 		return false
 	}
 	return out.Value < EffectiveDustLimit(out, pol, dustRelayPerKB)

@@ -144,7 +144,7 @@ func HandleInboundGetData(ctx context.Context, mw *MsgWriter, env GetDataServeEn
 				notfound = append(notfound, e)
 				continue
 			}
-			raw, ok := serveTx(env, e.Hash)
+			raw, ok := serveTx(env, e.Hash, mw.mempoolReqTime.Load())
 			if !ok {
 				notfound = append(notfound, e)
 				continue
@@ -251,40 +251,26 @@ func serveBlock(raw *store.RawBlockStore, hashLE [32]byte) ([]byte, bool) {
 	return b, true
 }
 
-func serveTx(env GetDataServeEnv, hashLE [32]byte) ([]byte, bool) {
-	txid := mempool.TxIDDisplayHex(hashLE)
-	if env.Pool != nil {
-		if raw, err := env.Pool.GetRawByTxID(txid); err == nil {
-			return raw, true
-		}
+// serveTx is Core ProcessGetData for MSG_TX (net_processing.cpp:1183-1203):
+// a tx is served from mapRelay, or from the mempool when it entered the
+// mempool no later than the peer's last BIP35 mempool request
+// (timeLastMempoolReq). Confirmed txs are never served.
+func serveTx(env GetDataServeEnv, hashLE [32]byte, lastMempoolReq int64) ([]byte, bool) {
+	if raw, ok := txRelay.relayGet(hashLE); ok {
+		return raw, true
 	}
-	if env.TxIx != nil && env.Raw != nil {
-		if raw, ok := confirmedTxRaw(env.TxIx, env.Raw, txid); ok {
+	if env.Pool == nil {
+		return nil, false
+	}
+	txid := mempool.TxIDDisplayHex(hashLE)
+	raw, err := env.Pool.GetRawByTxID(txid)
+	if err != nil {
+		return nil, false
+	}
+	if lastMempoolReq > 0 {
+		if t := env.Pool.EntryTime(txid); t > 0 && t <= lastMempoolReq {
 			return raw, true
 		}
 	}
 	return nil, false
-}
-
-func confirmedTxRaw(ix *store.TxIndex, raw *store.RawBlockStore, txidHex string) ([]byte, bool) {
-	hit, err := ix.LookupHit(txidHex)
-	if err != nil {
-		return nil, false
-	}
-	if len(hit.TxRaw) > 0 {
-		return hit.TxRaw, true
-	}
-	payload, err := raw.Get(hit.BlockHashLE)
-	if err != nil {
-		return nil, false
-	}
-	tx, _, err := wire.ReadTxAtIndex(payload, hit.TxIndex)
-	if err != nil {
-		return nil, false
-	}
-	ser, err := tx.Serialize()
-	if err != nil {
-		return nil, false
-	}
-	return ser, true
 }

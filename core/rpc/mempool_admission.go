@@ -26,6 +26,9 @@ func newMempoolAdmission(pool *mempool.Pool, txIndex *store.TxIndex, blocks *sto
 		journal = j
 	}
 	adm := consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxo, idx, blocks, journal, net)
+	// RPC and wallet callers are local: Core sendrawtransaction and
+	// CWalletTx::AcceptToMemoryPool use fLimitFree = false and maxTxFee.
+	adm.Source = consensus.SourceLocal
 	adm.MinRelayFeePerKB = localMinRelayFeeFromPaths(paths)
 	adm.FullRBF = fullRBFFromPaths(paths)
 	adm.Standard = standardPolicyFromPaths(paths)

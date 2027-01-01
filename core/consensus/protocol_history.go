@@ -62,10 +62,19 @@ func ProtocolChanges(net chain.Network) []ProtocolChange {
 		ID: "auxpow", Height: aux, Kind: "hard", Name: "AuxPoW",
 		Summary: "Hard fork. Blocks must include a merge-mining proof (AuxPoW). A legacy scrypt-only header is rejected from this height on.",
 	})
-	out = append(out, ProtocolChange{
-		ID: "csv", Height: int64(dc.CSVHeight), Kind: "soft", Name: "CSV",
-		Summary: "Soft fork. BIP68 relative locktime, BIP112 CHECKSEQUENCEVERIFY, and BIP113 median time past. This node enforces them from this height.",
-	})
+	if dc.CSVHeight == chain.NeverHeight {
+		// Core decides CSV with BIP9 (bit 0, timeout 2017-05-01), and on this
+		// chain it can never activate (see chain/networks.go).
+		out = append(out, ProtocolChange{
+			ID: "csv", Height: -1, Kind: "soft", Name: "CSV",
+			Summary: "BIP9 deployment on bit 0 with a May 2017 timeout. No block can signal it, so it never activates. Blocks do not enforce BIP68, BIP112 or BIP113. The mempool still applies BIP68 and median time past as relay policy.",
+		})
+	} else {
+		out = append(out, ProtocolChange{
+			ID: "csv", Height: int64(dc.CSVHeight), Kind: "soft", Name: "CSV",
+			Summary: "Soft fork. BIP68 relative locktime, BIP112 CHECKSEQUENCEVERIFY, and BIP113 median time past. This node enforces them from this height.",
+		})
+	}
 	if net == chain.MainnetDogecoin {
 		out = append(out, ProtocolChange{
 			ID: "tail_subsidy", Height: tail, Kind: "rule", Name: "Tail subsidy",

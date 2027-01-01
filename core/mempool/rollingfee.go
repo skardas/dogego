@@ -19,45 +19,42 @@ func (p *Pool) NoteBlockFound() {
 		return
 	}
 	p.mu.Lock()
+	// Core removeForBlock: the decay clock starts at the block.
+	p.lastRollingFeeUpdate = time.Now().Unix()
 	p.blockSinceLastRollingFeeBump = true
 	p.mu.Unlock()
 }
 
-// MinRelayFeePerKB returns the mempool rolling minimum relay feerate in koinu per kB (Core GetMinFee).
+// MinRelayFeePerKB returns the mempool rolling minimum relay feerate in koinu
+// per kB (Core CTxMemPool::GetMinFee). Until a block arrives after the last
+// bump it is the raw rolling rate. After that it decays with a half-life of
+// 12 hours (shorter while the pool is under half or a quarter of its limit),
+// drops to 0 under half the incremental relay fee, and is at least the
+// incremental relay fee while non-zero.
 func (p *Pool) MinRelayFeePerKB() uint64 {
 	if p == nil {
 		return 0
 	}
-	now := time.Now().Unix()
-	p.mu.RLock()
-	needDecay := !p.blockSinceLastRollingFeeBump && p.rollingMinFeePerKB > 0 && now > p.lastRollingFeeUpdate+10
-	if !needDecay {
-		rate := p.minRelayFeeRateLocked()
-		p.mu.RUnlock()
-		return rate
-	}
-	p.mu.RUnlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.blockSinceLastRollingFeeBump || p.rollingMinFeePerKB <= 0 {
-		return p.minRelayFeeRateLocked()
+	if !p.blockSinceLastRollingFeeBump || p.rollingMinFeePerKB <= 0 {
+		return uint64(p.rollingMinFeePerKB)
 	}
 	incr := float64(p.incrementalRelayFeePerKB)
 	if incr < 1 {
 		incr = defaultIncrementalRelayFeePerKB
 	}
+	now := time.Now().Unix()
 	if now > p.lastRollingFeeUpdate+10 {
 		halflife := float64(RollingFeeHalflifeSeconds)
-		used, limit := p.rawBytes, p.maxBytes
-		if p.max > 0 {
-			used, limit = len(p.raw), p.max
+		limit := p.maxBytes
+		if limit <= 0 {
+			limit = MaxMempoolBytes(0)
 		}
-		if limit > 0 {
-			if used < limit/4 {
-				halflife /= 4
-			} else if used < limit/2 {
-				halflife /= 2
-			}
+		if used := p.usageLocked(); used < limit/4 {
+			halflife /= 4
+		} else if used < limit/2 {
+			halflife /= 2
 		}
 		elapsed := float64(now - p.lastRollingFeeUpdate)
 		p.rollingMinFeePerKB = p.rollingMinFeePerKB / math.Pow(2, elapsed/halflife)
@@ -67,22 +64,7 @@ func (p *Pool) MinRelayFeePerKB() uint64 {
 			return 0
 		}
 	}
-	return p.minRelayFeeRateLocked()
-}
-
-func (p *Pool) minRelayFeeRateLocked() uint64 {
-	if p.blockSinceLastRollingFeeBump || p.rollingMinFeePerKB <= 0 {
-		return uint64(p.rollingMinFeePerKB)
-	}
-	incr := float64(p.incrementalRelayFeePerKB)
-	if incr < 1 {
-		incr = defaultIncrementalRelayFeePerKB
-	}
-	rate := p.rollingMinFeePerKB
-	if rate < incr {
-		rate = incr
-	}
-	return uint64(rate)
+	return uint64(math.Max(p.rollingMinFeePerKB, incr))
 }
 
 func (p *Pool) trackPackageRemoved(feeKoinu int64, pkgSize int) {
@@ -99,8 +81,5 @@ func (p *Pool) trackPackageRemoved(feeKoinu int64, pkgSize int) {
 	if rate > p.rollingMinFeePerKB {
 		p.rollingMinFeePerKB = rate
 		p.blockSinceLastRollingFeeBump = false
-		if p.lastRollingFeeUpdate == 0 {
-			p.lastRollingFeeUpdate = time.Now().Unix()
-		}
 	}
 }

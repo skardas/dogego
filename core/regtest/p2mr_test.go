@@ -132,7 +132,8 @@ func TestP2MRActivation(t *testing.T) {
 	}
 	k := mustKey(t, "A", 419)
 	earlyFund := fundOutputs(t, up, 1, miner, []Output{{Value: 1000 * coin, PkScript: k.PkScript()}})
-	if _, err := up.SendRawTransaction(TxHex(earlyFund)); err == nil || !strings.Contains(err.Error(), "scriptpubkey") {
+	// Core AcceptToMemoryPoolWorker: "premature-p2mr-output" before IsStandardTx.
+	if _, err := up.SendRawTransaction(TxHex(earlyFund)); err == nil || !strings.Contains(err.Error(), "premature-p2mr-output") {
 		t.Fatalf("P2MR output relayed before activation: %v", err)
 	}
 

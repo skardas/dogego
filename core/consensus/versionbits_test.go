@@ -124,8 +124,9 @@ func TestEvaluateBIP9DisabledSegwitMainnet(t *testing.T) {
 }
 
 func TestBIP9ParamsMainnetCSVHeightFallback(t *testing.T) {
+	// Core chainparams.cpp:104-106 has no buried CSV height (BIP9 only).
 	dc := LookupConsensus(chain.MainnetDogecoin, 419328)
-	if dc.CSVHeight != 419328 {
+	if dc.CSVHeight != chain.NeverHeight {
 		t.Fatalf("csv height %d", dc.CSVHeight)
 	}
 }

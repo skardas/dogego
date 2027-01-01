@@ -63,6 +63,10 @@ type File struct {
 	MempoolFullRBF bool `json:"mempoolfullrbf,omitempty"`
 	// MaxOrphanTx caps the in-memory orphan transaction pool (Core -maxorphantx; 0 = DogeGo default 100).
 	MaxOrphanTx int `json:"maxorphantx,omitempty"`
+	// BanScore is Core -banscore: the misbehavior score that bans a peer (nil = 100).
+	BanScore *int `json:"banscore,omitempty"`
+	// BanTime is Core -bantime: the ban length in seconds (nil = 86400).
+	BanTime *int64 `json:"bantime,omitempty"`
 	// MaxMempoolMB caps total serialized tx bytes in the mempool (Core -maxmempool; 0 = default 300).
 	MaxMempoolMB int `json:"maxmempool,omitempty"`
 	// MempoolExpiryHours drops txs older than this (Core -mempoolexpiry; 0 = default 24).
@@ -94,8 +98,25 @@ type File struct {
 	LimitDescendantCount  int `json:"limitdescendantcount,omitempty"`
 	LimitAncestorSizeKB   int `json:"limitancestorsize,omitempty"`
 	LimitDescendantSizeKB int `json:"limitdescendantsize,omitempty"`
-	// BlockMaxWeight caps getblocktemplate weightlimit (Core -blockmaxweight; default 4000000).
+	// BlockMaxWeight is Core -blockmaxweight for block templates (default
+	// 3000000; when only blockmaxsize is set, 4 * blockmaxsize).
 	BlockMaxWeight int `json:"blockmaxweight,omitempty"`
+	// BlockMaxSize is Core -blockmaxsize in bytes (default 750000; when only
+	// blockmaxweight is set, the consensus maximum).
+	BlockMaxSize int `json:"blockmaxsize,omitempty"`
+	// BlockPrioritySize is Core -blockprioritysize: bytes of a template kept
+	// for high-priority transactions (default 27000; 0 turns it off).
+	BlockPrioritySize *int `json:"blockprioritysize,omitempty"`
+	// BlockMinTxFeeKoinuPerKB is Core -blockmintxfee (default 1000000 koinu/kB).
+	BlockMinTxFeeKoinuPerKB *uint64 `json:"blockmintxfee,omitempty"`
+	// MempoolReplacement is Core -mempoolreplacement (default true).
+	MempoolReplacement *bool `json:"mempoolreplacement,omitempty"`
+	// BytesPerSigOp is Core -bytespersigop (default 20).
+	BytesPerSigOp *int `json:"bytespersigop,omitempty"`
+	// LimitFreeRelay is Core -limitfreerelay in thousand bytes per minute (default 0).
+	LimitFreeRelay *int `json:"limitfreerelay,omitempty"`
+	// RelayPriority is Core -relaypriority (default true).
+	RelayPriority *bool `json:"relaypriority,omitempty"`
 	// NoTxIndex disables indexes/tx and uses a smaller default raw-block tip batch (full node only).
 	NoTxIndex bool `json:"no_tx_index,omitempty"`
 	// BlockStorageLayout is "perfile" (default) or "bundled" (blk*.dat under rawblocks/).

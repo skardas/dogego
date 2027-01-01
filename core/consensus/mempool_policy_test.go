@@ -44,8 +44,18 @@ func minimalCoinbaseRaw(t *testing.T) []byte {
 }
 
 func TestAcceptMempoolTxRejectsCoinbase(t *testing.T) {
+	// The test coinbase has a 1-byte scriptSig: Core CheckTransaction runs
+	// first and rejects it as bad-cb-length (DoS 100).
 	err := AcceptMempoolTx(testCoinbaseTx(t), nil)
-	if !errors.Is(err, ErrMempoolCoinbase) {
+	if MempoolRejectReason(err) != "bad-cb-length" || MempoolRejectDoS(err) != 100 {
+		t.Fatalf("got %v", err)
+	}
+	// A coinbase with a valid scriptSig length is rejected as "coinbase".
+	cb := testCoinbaseTx(t)
+	cb.Vin[0].Script = []byte{0x01, 0x01}
+	err = AcceptMempoolTx(cb, nil)
+	if !errors.Is(err, ErrMempoolCoinbase) || MempoolRejectReason(err) != "coinbase" ||
+		MempoolRejectDoS(err) != 100 || MempoolRejectCode(err) != RejectCodeInvalid {
 		t.Fatalf("got %v", err)
 	}
 }

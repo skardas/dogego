@@ -17,7 +17,8 @@ func TestSendRawTransactionRPCError(t *testing.T) {
 		t.Fatalf("got %d %q", code, msg)
 	}
 	code, msg = SendRawTransactionRPCError(ErrMempoolCoinbase)
-	if code != -26 || msg != "coinbase" {
+	// Core sendrawtransaction: "<reject code>: <reason>", REJECT_INVALID = 16.
+	if code != -26 || msg != "16: coinbase" {
 		t.Fatalf("got %d %q", code, msg)
 	}
 	code, msg = SendRawTransactionRPCError(fmt.Errorf("input 0: %w", ErrMissingPrevout))

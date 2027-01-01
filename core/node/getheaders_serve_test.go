@@ -186,9 +186,12 @@ func TestHandleInboundGetHeadersHashStop(t *testing.T) {
 			t.Errorf("cmd %q err %v", cmd, err)
 			return
 		}
+		// Core includes the hashStop header (net_processing.cpp:1962-1966).
 		got, err := wire.DecodeHeadersPayload(body)
-		if err != nil || len(got) != 1 {
+		if err != nil || len(got) != 2 {
 			t.Errorf("decode len=%d err=%v", len(got), err)
+		} else if string(got[1].Header80) != string(h2) {
+			t.Errorf("last header is not the hashStop block")
 		}
 	}()
 	if err := HandleInboundGetHeaders(context.Background(), mw, GetHeadersServeEnv{Journal: j}, pl); err != nil {

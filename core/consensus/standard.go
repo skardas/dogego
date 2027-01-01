@@ -72,7 +72,7 @@ func ClassifyScriptPubKey(script []byte) ScriptTemplate {
 		return ScriptScriptHash
 	}
 	// Core TX_NULL_DATA: everything after OP_RETURN must be data pushes.
-	if isNullDataScript(script) && isPushOnly(script[1:]) {
+	if isNullDataScript(script) && isPushOnlyCore(script[1:]) {
 		return ScriptNullData
 	}
 	if isPubKeyScript(script) {
@@ -126,8 +126,17 @@ func isNullDataScript(script []byte) bool {
 func IsStandardScript(script []byte, pol StandardPolicy) bool {
 	typ := ClassifyScriptPubKey(script)
 	if typ == ScriptWitnessProgram {
-		_, isP2MR := p2mr.ParseScriptPubKey(script)
-		return pol.P2MR && isP2MR
+		// Core IsStandard: with witness enabled (DIP-P2MR active) a P2MR
+		// program and the v0 key-hash (20 bytes) and script-hash (32 bytes)
+		// programs are standard outputs; other versions are not.
+		if !pol.P2MR {
+			return false
+		}
+		if _, isP2MR := p2mr.ParseScriptPubKey(script); isP2MR {
+			return true
+		}
+		ver, prog, _ := witnessProgram(script)
+		return ver == 0 && (len(prog) == 20 || len(prog) == 32)
 	}
 	switch typ {
 	case ScriptPubKey, ScriptPubKeyHash, ScriptScriptHash, ScriptMultisig:
@@ -170,7 +179,54 @@ func IsUnspendableScript(script []byte) bool {
 	if script[0] == 0x6a {
 		return true
 	}
-	return len(script) > MaxBlockBaseSize
+	return len(script) > MaxStandardScriptSize
+}
+
+// MaxStandardScriptSize is Core MAX_SCRIPT_SIZE (script.h), the size above
+// which CScript::IsUnspendable reports a script as unspendable.
+const MaxStandardScriptSize = 10_000
+
+// isPushOnlyCore is Core CScript::IsPushOnly: every opcode is at most OP_16.
+// Unlike isPushOnly (used by script validation) it accepts OP_RESERVED
+// (0x50), as Core does; executing OP_RESERVED fails anyway.
+func isPushOnlyCore(script []byte) bool {
+	i := 0
+	for i < len(script) {
+		op := script[i]
+		i++
+		var n int
+		switch {
+		case op <= 0x4b:
+			n = int(op)
+		case op == 0x4c:
+			if i+1 > len(script) {
+				return false
+			}
+			n = int(script[i])
+			i++
+		case op == 0x4d:
+			if i+2 > len(script) {
+				return false
+			}
+			n = int(script[i]) | int(script[i+1])<<8
+			i += 2
+		case op == 0x4e:
+			if i+4 > len(script) {
+				return false
+			}
+			n = int(uint32(script[i]) | uint32(script[i+1])<<8 | uint32(script[i+2])<<16 | uint32(script[i+3])<<24)
+			i += 4
+		case op <= 0x60:
+			continue
+		default:
+			return false
+		}
+		if n < 0 || i+n > len(script) {
+			return false
+		}
+		i += n
+	}
+	return true
 }
 
 // IsStandardTx applies Core IsStandardTx policy (mempool relay only).
@@ -193,7 +249,7 @@ func IsStandardTx(tx *wire.Tx, pol StandardPolicy, dustRelayPerKB uint64) error 
 		if len(tx.Vin[i].Script) > MaxStandardScriptSig {
 			return fmt.Errorf("%w: scriptsig-size", ErrNonStandardTx)
 		}
-		if !isPushOnly(tx.Vin[i].Script) {
+		if !isPushOnlyCore(tx.Vin[i].Script) {
 			return fmt.Errorf("%w: scriptsig-not-pushonly", ErrNonStandardTx)
 		}
 	}

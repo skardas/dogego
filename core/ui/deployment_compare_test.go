@@ -29,10 +29,14 @@ func TestExpectedDeploymentsActiveMainnetTip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"bip34", "bip66", "bip65", "csv"} {
+	for _, name := range []string{"bip34", "bip66", "bip65"} {
 		if !exp[name] {
 			t.Fatalf("%s should be active at mainnet height 5M", name)
 		}
+	}
+	// Core: the CSV BIP9 deployment failed on mainnet (chainparams.cpp).
+	if exp["csv"] {
+		t.Fatal("csv must not be active on mainnet")
 	}
 }
 

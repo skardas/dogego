@@ -1416,8 +1416,9 @@ func TestHandlerSendRawTransactionStrictRejectsCoinbase(t *testing.T) {
 		t.Fatalf("code %#v", errObj["code"])
 	}
 	msg, _ := errObj["message"].(string)
-	if msg != "coinbase" {
-		t.Fatalf("message %q want coinbase", msg)
+	// Core: CheckTransaction first (1-byte coinbase scriptSig), "%i: %s".
+	if msg != "16: bad-cb-length" {
+		t.Fatalf("message %q want 16: bad-cb-length", msg)
 	}
 	if mp.Count() != 0 {
 		t.Fatalf("mempool count %d", mp.Count())
@@ -1449,8 +1450,9 @@ func TestHandlerTestMempoolAcceptStrictRejectsCoinbase(t *testing.T) {
 		t.Fatalf("expected reject %#v", out.Result[0])
 	}
 	msg, _ := out.Result[0]["reject-reason"].(string)
-	if msg != "coinbase" {
-		t.Fatalf("reject %q want coinbase", msg)
+	// Core: CheckTransaction first (1-byte coinbase scriptSig).
+	if msg != "bad-cb-length" {
+		t.Fatalf("reject %q want bad-cb-length", msg)
 	}
 	if mp.Count() != 0 {
 		t.Fatalf("mempool must stay empty got %d", mp.Count())

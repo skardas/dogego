@@ -140,7 +140,9 @@ func (l *headerSegmentLayout) highestLocatorMatch(tip int64, want map[[32]byte]s
 	return 0, false, nil
 }
 
-// HeadersAfterFork builds up to maxHeaders entries after forkHeight (exclusive), stopping before hashStop.
+// HeadersAfterFork builds up to maxHeaders entries after forkHeight (exclusive),
+// up to and including hashStop, as Core's getheaders reply does
+// (net_processing.cpp:1962-1966: push the header, then stop at hashStop).
 func HeadersAfterFork(j *HeaderJournal, aux *HeaderAuxJournal, forkHeight int64, hashStop [32]byte, maxHeaders int) ([]wire.DecodedHeader, error) {
 	if j == nil {
 		return nil, fmt.Errorf("nil journal")
@@ -164,9 +166,6 @@ func HeadersAfterFork(j *HeaderJournal, aux *HeaderAuxJournal, forkHeight int64,
 			return nil, err
 		}
 		id := pow.BlockHashLE(hdr)
-		if stopOnHash && id == hashStop {
-			break
-		}
 		dh := wire.DecodedHeader{Header80: hdr}
 		if wire.HeaderHasAuxPowVersion(hdr) {
 			if aux != nil {
@@ -183,6 +182,9 @@ func HeadersAfterFork(j *HeaderJournal, aux *HeaderAuxJournal, forkHeight int64,
 			}
 		}
 		out = append(out, dh)
+		if stopOnHash && id == hashStop {
+			break
+		}
 	}
 	return out, nil
 }

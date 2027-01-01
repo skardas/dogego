@@ -11,6 +11,7 @@ import (
 
 	"dogego/applog"
 	"dogego/chain"
+	"dogego/consensus"
 	"dogego/mempool"
 	"dogego/store"
 	"dogego/wire"
@@ -53,6 +54,9 @@ func execLoadMempool(pool *mempool.Pool, paths *DataPaths, j HeaderJournal, txIn
 		}, 0, ""
 	}
 	adm := newMempoolAdmission(pool, txIndex, raw, j, paths, net)
+	// Core LoadMempool re-adds saved txs with fLimitFree = true and no
+	// absurd-fee limit, like a peer relay.
+	adm.Source = consensus.SourcePeer
 	// Same rule as the startup reload: keep the saved entry time and drop a
 	// tx that is already past mempoolexpiry.
 	loaded, skipped, expired := pool.ReloadPersisted(snap, func(rawTx []byte, tx *wire.Tx) error {

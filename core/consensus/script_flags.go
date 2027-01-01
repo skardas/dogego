@@ -34,17 +34,5 @@ func csvScriptVerifyActive(spendHeight int64, net chain.Network, journal HeaderC
 	if journal == nil || spendHeight < 0 {
 		return false
 	}
-	p := BIP9ParamsForNetwork(net)
-	for i := range p.Deployments {
-		if p.Deployments[i].Name != "csv" {
-			continue
-		}
-		dep := p.Deployments[i]
-		r, err := EvaluateBIP9AtTip(journal, net, dep, p.Period, p.Threshold)
-		if err != nil {
-			return false
-		}
-		return r.Status == ThresholdActive
-	}
-	return false
+	return csvBIP9ActiveAtTip(net, journal)
 }

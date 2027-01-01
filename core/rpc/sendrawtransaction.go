@@ -24,8 +24,8 @@ const maxRawTxBytes = 4 << 20 // align with wire per-tx cap
 // execSendRawTransaction accepts hex-encoded raw transaction bytes, decodes them,
 // runs full-node mempool admission when allowUnverified is false, adds to the mempool,
 // and optionally invokes relayTx with the same raw bytes (P2P `inv` MSG_TX per peer feefilter).
-// Optional second parameter allowhighfees (boolean) matches Dogecoin Core RPC arity;
-// DogeGo has no separate max-tx-fee relay cap, so the flag is accepted but does not change fee policy.
+// Optional second parameter allowhighfees (boolean) is Core's: true turns off
+// the absurd-fee check (Core nMaxRawTxFee = 0), else -maxtxfee applies.
 func execSendRawTransaction(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, j HeaderJournal, paths *DataPaths, params []json.RawMessage, relayTx func([]byte) error, allowUnverified bool, net chain.Network) (result interface{}, errCode int, errMsg string) {
 	if pool == nil {
 		return nil, -18, "sendrawtransaction: mempool not available"
@@ -36,12 +36,11 @@ func execSendRawTransaction(pool *mempool.Pool, txIndex *store.TxIndex, blocks *
 	if len(params) < 1 {
 		return nil, -8, "sendrawtransaction: hex string required"
 	}
+	var allowHighFees bool
 	if len(params) > 1 {
-		var allowHighFees bool
 		if err := json.Unmarshal(params[1], &allowHighFees); err != nil {
 			return nil, -8, "sendrawtransaction: allowhighfees must be boolean"
 		}
-		_ = allowHighFees
 	}
 	maxFeeRate, feeErr := parseMaxFeeRateDOGEPerKB(params, 2, "sendrawtransaction")
 	if feeErr != "" {
@@ -70,6 +69,9 @@ func execSendRawTransaction(pool *mempool.Pool, txIndex *store.TxIndex, blocks *
 	inMempool := pool.ContainsTxID(rpcTxid)
 	if !inMempool && !allowUnverified {
 		adm := newMempoolAdmission(pool, txIndex, blocks, j, paths, net)
+		if allowHighFees {
+			adm.MaxAbsurdFeeKoinu = -1
+		}
 		// Check first. The accept path below adds the tx, and a later max-fee refusal
 		// must not leave it in the pool.
 		if err := consensus.CheckMempoolTxAdmission(tx, adm); err != nil {

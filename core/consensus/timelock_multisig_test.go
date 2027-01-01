@@ -114,11 +114,17 @@ func TestVerifyScriptP2SHCSVMultisig(t *testing.T) {
 	spend.Vin[0].Script = script.Bytes()
 
 	view := &MempoolPrevOutView{Pool: pool}
+	// Core chainparams.cpp:104-106: mainnet CSV never activated, so block
+	// flags at 500000 do not include it (OP_CSV runs as OP_NOP3).
 	flags := ScriptFlagsForHeight(500_000, chain.MainnetDogecoin)
-	if flags&ScriptVerifyCheckSequenceVerify == 0 {
-		t.Fatal("expected CSV flag")
+	if flags&ScriptVerifyCheckSequenceVerify != 0 {
+		t.Fatal("CSV flag must be off at mainnet height 500000")
 	}
 	if err := VerifyScriptFlags(spend, view, flags); err != nil {
+		t.Fatal(err)
+	}
+	// The BIP112 check itself still passes when the flag is set (mempool policy).
+	if err := VerifyScriptFlags(spend, view, flags|ScriptVerifyCheckSequenceVerify); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -46,6 +46,9 @@ type Merged struct {
 	MempoolFullRBF bool
 	// MaxOrphanTx caps orphan pool size (0 = default).
 	MaxOrphanTx int
+	// BanScore and BanTime are Core -banscore / -bantime (nil = Core default).
+	BanScore *int
+	BanTime  *int64
 	// MaxMempoolMB / MempoolExpiryHours are Core -maxmempool / -mempoolexpiry (0 = defaults).
 	MaxMempoolMB       int
 	MempoolExpiryHours int
@@ -68,6 +71,14 @@ type Merged struct {
 	LimitAncestorSizeKB     int
 	LimitDescendantSizeKB   int
 	BlockMaxWeight          int
+	// Core block assembler and relay policy options (see conf.go).
+	BlockMaxSize            int
+	BlockPrioritySize       *int
+	BlockMinTxFeeKoinuPerKB *uint64
+	MempoolReplacement      *bool
+	BytesPerSigOp           *int
+	LimitFreeRelay          *int
+	RelayPriority           *bool
 	// NoTxIndex disables local tx id indexing under indexes/tx (smaller default tip raw batch).
 	NoTxIndex bool
 	// BlockStorageLayout / BlockZstd control raw block on-disk layout (see store.BlockStorageOpts).
@@ -189,6 +200,28 @@ func (m Merged) EffectiveRawBlockBackfillCount() int {
 	return m.RawBlockBackfill
 }
 
+// Core defaults: DEFAULT_BANSCORE_THRESHOLD and DEFAULT_MISBEHAVING_BANTIME.
+const (
+	DefaultBanScore = 100
+	DefaultBanTime  = 60 * 60 * 24
+)
+
+// EffectiveBanScore is Core GetArg("-banscore", DEFAULT_BANSCORE_THRESHOLD).
+func (m Merged) EffectiveBanScore() int {
+	if m.BanScore == nil {
+		return DefaultBanScore
+	}
+	return *m.BanScore
+}
+
+// EffectiveBanTime is Core GetArg("-bantime", DEFAULT_MISBEHAVING_BANTIME) in seconds.
+func (m Merged) EffectiveBanTime() int64 {
+	if m.BanTime == nil {
+		return DefaultBanTime
+	}
+	return *m.BanTime
+}
+
 // EffectiveMaxOrphanTx returns the orphan pool capacity (Core -maxorphantx; 0 = DogeGo default).
 func (m Merged) EffectiveMaxOrphanTx() int {
 	if m.MaxOrphanTx <= 0 {
@@ -237,6 +270,8 @@ func FileFromMerged(m Merged) File {
 		AllowUnverifiedMempool:        m.AllowUnverifiedMempool,
 		MempoolFullRBF:                m.MempoolFullRBF,
 		MaxOrphanTx:                   m.MaxOrphanTx,
+		BanScore:                      m.BanScore,
+		BanTime:                       m.BanTime,
 		MaxMempoolMB:                  m.MaxMempoolMB,
 		MempoolExpiryHours:            m.MempoolExpiryHours,
 		HardDustLimitKoinu:            m.HardDustLimitKoinu,
@@ -250,6 +285,13 @@ func FileFromMerged(m Merged) File {
 		LimitAncestorSizeKB:           m.LimitAncestorSizeKB,
 		LimitDescendantSizeKB:         m.LimitDescendantSizeKB,
 		BlockMaxWeight:                m.BlockMaxWeight,
+		BlockMaxSize:                  m.BlockMaxSize,
+		BlockPrioritySize:             m.BlockPrioritySize,
+		BlockMinTxFeeKoinuPerKB:       m.BlockMinTxFeeKoinuPerKB,
+		MempoolReplacement:            m.MempoolReplacement,
+		BytesPerSigOp:                 m.BytesPerSigOp,
+		LimitFreeRelay:                m.LimitFreeRelay,
+		RelayPriority:                 m.RelayPriority,
 		DatacarrierSize:               m.DatacarrierSize,
 		NodeMode:                      m.NodeMode,
 		P2PConnectivity:               m.P2PConnectivity,
@@ -395,6 +437,8 @@ func MergeNode(visited map[string]bool, file File, datadir, peer, netName, rpcAd
 		out.MempoolFullRBF = mempoolFullRBF
 	}
 	out.MaxOrphanTx = file.MaxOrphanTx
+	out.BanScore = file.BanScore
+	out.BanTime = file.BanTime
 	out.MaxMempoolMB = file.MaxMempoolMB
 	out.MempoolExpiryHours = file.MempoolExpiryHours
 	out.PersistMempool = EffectivePersistMempool(file)
@@ -435,6 +479,13 @@ func MergeNode(visited map[string]bool, file File, datadir, peer, netName, rpcAd
 	out.LimitAncestorSizeKB = file.LimitAncestorSizeKB
 	out.LimitDescendantSizeKB = file.LimitDescendantSizeKB
 	out.BlockMaxWeight = file.BlockMaxWeight
+	out.BlockMaxSize = file.BlockMaxSize
+	out.BlockPrioritySize = file.BlockPrioritySize
+	out.BlockMinTxFeeKoinuPerKB = file.BlockMinTxFeeKoinuPerKB
+	out.MempoolReplacement = file.MempoolReplacement
+	out.BytesPerSigOp = file.BytesPerSigOp
+	out.LimitFreeRelay = file.LimitFreeRelay
+	out.RelayPriority = file.RelayPriority
 	if file.AcceptDataCarrier != nil {
 		out.AcceptDataCarrier = *file.AcceptDataCarrier
 	} else {
@@ -526,6 +577,8 @@ func FromFile(f File) Merged {
 		AllowUnverifiedMempool:        f.AllowUnverifiedMempool,
 		MempoolFullRBF:                f.MempoolFullRBF,
 		MaxOrphanTx:                   f.MaxOrphanTx,
+		BanScore:                      f.BanScore,
+		BanTime:                       f.BanTime,
 		MaxMempoolMB:                  f.MaxMempoolMB,
 		MempoolExpiryHours:            f.MempoolExpiryHours,
 		HardDustLimitKoinu:            f.HardDustLimitKoinu,
@@ -539,6 +592,13 @@ func FromFile(f File) Merged {
 		LimitAncestorSizeKB:           f.LimitAncestorSizeKB,
 		LimitDescendantSizeKB:         f.LimitDescendantSizeKB,
 		BlockMaxWeight:                f.BlockMaxWeight,
+		BlockMaxSize:                  f.BlockMaxSize,
+		BlockPrioritySize:             f.BlockPrioritySize,
+		BlockMinTxFeeKoinuPerKB:       f.BlockMinTxFeeKoinuPerKB,
+		MempoolReplacement:            f.MempoolReplacement,
+		BytesPerSigOp:                 f.BytesPerSigOp,
+		LimitFreeRelay:                f.LimitFreeRelay,
+		RelayPriority:                 f.RelayPriority,
 		NodeMode:                      f.NodeMode,
 		P2PConnectivity:               f.P2PConnectivity,
 		Firewall:                      f.Firewall,

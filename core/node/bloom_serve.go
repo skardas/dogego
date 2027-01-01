@@ -23,6 +23,8 @@ func HandleFilterLoad(pm *PeerMgr, peerAddr string, payload []byte, mb *Misbehav
 	}
 	if pm != nil {
 		pm.SetPeerBloom(peerAddr, f)
+		// Core: filterload sets fRelayTxes = true (net_processing.cpp:2725).
+		pm.setFilterRelay(peerAddr)
 	}
 	applog.Line("net", fmt.Sprintf("filterload from %s (%d payload bytes)", peerAddr, len(payload)))
 	return nil
@@ -55,5 +57,7 @@ func HandleFilterAdd(pm *PeerMgr, peerAddr string, payload []byte, mb *Misbehavi
 func HandleFilterClear(pm *PeerMgr, peerAddr string) {
 	if pm != nil {
 		pm.ClearPeerBloom(peerAddr)
+		// Core: filterclear sets fRelayTxes = true (net_processing.cpp:2762).
+		pm.setFilterRelay(peerAddr)
 	}
 }

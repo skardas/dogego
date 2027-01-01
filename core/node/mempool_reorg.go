@@ -114,3 +114,26 @@ func ResurrectDisconnectedMempoolTxs(pool *mempool.Pool, orphans *mempool.Orphan
 	applog.Line("mempool", fmt.Sprintf("reorg resurrect: accepted %d skipped %d", accepted, skipped))
 	return accepted, skipped
 }
+
+// resurrectDisconnectedAndLimit is Core's reorg mempool step: the txs of the
+// disconnected blocks are re-added with fOverrideMempoolLimit (no trim per
+// tx, DisconnectTip validation.cpp:2339), then LimitMempoolSize runs once
+// (ActivateBestChainStep validation.cpp:2570). view prices the pooled txs
+// for the trim.
+func resurrectDisconnectedAndLimit(pool *mempool.Pool, orphans *mempool.OrphanPool, raws [][]byte, admit func(raw []byte) error, view func() consensus.PrevOutView) (accepted, skipped int) {
+	if pool == nil {
+		return ResurrectDisconnectedMempoolTxs(pool, orphans, raws, admit)
+	}
+	pool.WithLimitOverride(func() {
+		accepted, skipped = ResurrectDisconnectedMempoolTxs(pool, orphans, raws, admit)
+	})
+	var fees map[string]int64
+	var sizes map[string]int
+	if pool.OverLimit() && view != nil {
+		fees, sizes = consensus.MempoolEvictionMaps(pool, view())
+	}
+	if gone := pool.LimitMempoolSize(fees, sizes); len(gone) > 0 {
+		applog.Line("mempool", fmt.Sprintf("reorg resurrect: mempool limit removed %d transaction(s)", len(gone)))
+	}
+	return accepted, skipped
+}

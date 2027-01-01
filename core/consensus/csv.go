@@ -14,12 +14,51 @@ import (
 
 const opCheckSequenceVerify = 0xb2
 
-// CSVActiveAt reports whether BIP68/112/113 are active at height on net.
+// CSVActiveAt reports whether BIP68/112/113 are active at height on net
+// without a header chain. It uses the buried CSVHeight. On mainnet and
+// testnet that is chain.NeverHeight, because Core's BIP9 CSV deployment can
+// never activate there (see chain/networks.go).
 func CSVActiveAt(height int64, net chain.Network) bool {
 	if height < 0 {
 		return false
 	}
 	return height >= int64(LookupConsensus(net, height).CSVHeight)
+}
+
+// CSVActiveForBlock reports whether BIP68 and BIP113 apply to a block at
+// height (Core ConnectBlock and ContextualCheckBlock:
+// VersionBitsState(pindexPrev, DEPLOYMENT_CSV) == THRESHOLD_ACTIVE).
+// With a header chain it also asks the BIP9 state machine. Regtest keeps its
+// own rules: there BIP68 and BIP113 follow the buried height and the DIP
+// profile, and only BIP112 follows the BIP9 state (ScriptFlagsForChain).
+func CSVActiveForBlock(height int64, net chain.Network, journal HeaderChain) bool {
+	if CSVActiveAt(height, net) {
+		return true
+	}
+	if isRegtestNetwork(net) || journal == nil || height < 0 {
+		return false
+	}
+	return csvBIP9ActiveAtTip(net, journal)
+}
+
+// csvBIP9ActiveAtTip reports whether the BIP9 CSV deployment is ACTIVE at the
+// header-chain tip.
+func csvBIP9ActiveAtTip(net chain.Network, journal HeaderChain) bool {
+	if journal == nil {
+		return false
+	}
+	p := BIP9ParamsForNetwork(net)
+	for i := range p.Deployments {
+		if p.Deployments[i].Name != "csv" {
+			continue
+		}
+		r, err := EvaluateBIP9AtTip(journal, net, p.Deployments[i], p.Period, p.Threshold)
+		if err != nil {
+			return false
+		}
+		return r.Status == ThresholdActive
+	}
+	return false
 }
 
 // CheckSequence implements BIP112 OP_CHECKSEQUENCEVERIFY (Core TransactionSignatureChecker::CheckSequence).
