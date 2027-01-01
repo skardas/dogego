@@ -598,7 +598,10 @@ func TestPSTBEndToEnd(t *testing.T) {
 	}
 }
 
-func TestPSTBOlderRecordPreference(t *testing.T) {
+// TestPSTBCompetingRecords checks that sweeps of the same coins under
+// different records follow the ordinary replacement rules, as in Core:
+// the higher fee wins, whatever the record height.
+func TestPSTBCompetingRecords(t *testing.T) {
 	f := New(t)
 	n := pstbNode(f)
 	n.Start()
@@ -634,23 +637,23 @@ func TestPSTBOlderRecordPreference(t *testing.T) {
 			t.Fatalf("sequence %d: %x", i, in.Sequence)
 		}
 	}
-	// Newer record first, then the older one replaces it by ordinary rules
-	// (higher fee).
+	// Newer record first, then the older one replaces it (higher fee).
 	newerID, err := n.SendRawTransaction(newer["hex"].(string))
 	if err != nil {
 		t.Fatalf("newer sweep: %v", err)
 	}
 	olderHi := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 108.0}, fx.sweepWIFs, p1, map[string]any{"stateless": true})
-	if _, err := n.SendRawTransaction(olderHi["hex"].(string)); err != nil {
+	olderID, err := n.SendRawTransaction(olderHi["hex"].(string))
+	if err != nil {
 		t.Fatalf("older record replacing newer: %v", err)
 	}
 	waitMempool(t, f, n, newerID, false)
-	// Now the older record is in the pool: a newer record is declined even
-	// at a much higher fee.
+	// A newer record at a much higher fee replaces the older one too.
 	newerHi := mustSweep(t, n, fx.sweepInputs, map[string]any{fx.destAddr: 100.0}, fx.sweepWIFs, p3, map[string]any{"stateless": true})
-	sendExpectErr(t, n, newerHi["hex"].(string), "pstb-older-record", "newer record against older in pool")
-	// A miner may still include the other valid sweep: the newer-record
-	// sweep is valid in a block.
+	if _, err := n.SendRawTransaction(newerHi["hex"].(string)); err != nil {
+		t.Fatalf("newer record replacing older: %v", err)
+	}
+	waitMempool(t, f, n, olderID, false)
 	mineOK(t, n, []*wire.Tx{decodeTx(t, newerHi["hex"].(string))}, BlockOptions{})
 }
 

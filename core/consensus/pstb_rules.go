@@ -291,61 +291,6 @@ func RecheckMempoolTxPSTB(tx *wire.Tx, adm MempoolAdmission) error {
 	return VerifyScriptFlagsEnv(tx, adm.View, flags, adm.Net, &PSTBEnv{Height: next})
 }
 
-// ErrPSTBOlderRecord is the relay rejection of Optional relay policy "Older commitment
-// preference": a mempool sweep spending the same coins under a different,
-// earlier-published record is kept even against a higher fee.
-var ErrPSTBOlderRecord = fmt.Errorf("%w: pstb-older-record-in-mempool", ErrNonStandardTx)
-
-func sweepRecord(tx *wire.Tx, view PrevOutView) (c [32]byte, h int64, ok bool) {
-	if view == nil || pstb.CheckFrame(tx) != nil {
-		return
-	}
-	in := tx.Vin[len(tx.Vin)-1]
-	coin, found := view.Lookup(in.PrevHash, in.PrevIdx)
-	if !found || coin.Height <= 0 {
-		return
-	}
-	c = pstb.BodyRecord(in.Witness[1])
-	return c, coin.Height, true
-}
-
-// CheckOlderRecordPreference applies the optional relay rule after PSTB
-// activation: if a sweep already in the mempool spends any of the same
-// coins under a different record with a lower publication height, the new
-// sweep is declined. Equal heights and duplicate publications of the same record
-// fall through to the ordinary replacement rules. Miners may still include
-// a different valid sweep.
-func (a MempoolAdmission) CheckOlderRecordPreference(tx *wire.Tx) error {
-	if a.RBFPool == nil || !PSTBActive(a.nextBlockHeight(), a.Net) {
-		return nil
-	}
-	newC, newH, ok := sweepRecord(tx, a.View)
-	if !ok {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, in := range tx.Vin {
-		id := a.RBFPool.SpenderOfOutpoint(txidDisplayFromLE(in.PrevHash), in.PrevIdx)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		raw, err := a.RBFPool.GetRawByTxID(id)
-		if err != nil {
-			continue
-		}
-		old, err := wire.DeserializeTx(raw)
-		if err != nil {
-			continue
-		}
-		oldC, oldH, ok := sweepRecord(old, a.View)
-		if ok && oldC != newC && oldH < newH {
-			return fmt.Errorf("%w: %s uses a record from height %d (new record %d)", ErrPSTBOlderRecord, id, oldH, newH)
-		}
-	}
-	return nil
-}
-
 // CheckPSTBInputs applies the PSTB input-type rules for the next block before
 // relay policy, so a consensus failure (mixed inputs, a P2PKH spend without
 // a sweep, bad framing) is reported as such rather than as nonstandard.

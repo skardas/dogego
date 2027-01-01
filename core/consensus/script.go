@@ -72,9 +72,6 @@ func checkMempoolTx(tx *wire.Tx, adm MempoolAdmission, verifyScript bool) error 
 	if err := adm.CheckStandard(tx); err != nil {
 		return err
 	}
-	if err := adm.CheckOlderRecordPreference(tx); err != nil {
-		return err
-	}
 	if err := adm.CheckSpendConflicts(tx); err != nil {
 		return err
 	}
