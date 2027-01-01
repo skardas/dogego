@@ -19,7 +19,7 @@
 // stateless signature of exactly 5,777 bytes. Any other value b is a stateful
 // signature at FXMSS depth d = 255-b:
 //
-//	b || R(16) || leaf index (ceil(min(d,64)/8) bytes) || counter(2) || 32*16 WOTS+C || d*16 auth path
+//	b || R(16) || leaf index (ceil(min(d,32)/8) bytes) || counter(2) || 32*16 WOTS+C || d*16 auth path
 //
 // so SignatureSize(b) = 17 + width + 514 + 16*d. Verify rejects any other length.
 //
@@ -50,7 +50,7 @@
 // # Differences from the reference
 //
 //   - Balanced trees are limited to depth MaxBalancedDepth (20). The
-//     specification allows 64, but this implementation computes and caches
+//     specification allows 32, but this implementation computes and caches
 //     the whole tree when the key is created. Unbalanced trees support every
 //     depth from 1 to 255.
 //   - Messages are fixed at 32 bytes.

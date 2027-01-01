@@ -149,12 +149,12 @@ func TestContextLengthLimits(t *testing.T) {
 	}
 }
 
-// TestUnbalancedDepth255 signs with the last two leaves of the deepest
-// unbalanced tree: depth 255, indicator 0, 8-byte index field.
+// TestUnbalancedDepth255 signs along the deepest unbalanced tree. From depth
+// 32 the index field is 4 bytes (BIP-363); depth 255 has indicator 0.
 func TestUnbalancedDepth255(t *testing.T) {
 	s := Structure{Unbalanced, 255}
 	pk, sk := testKey(t, s)
-	for _, c := range []uint64{62, 63, 64, 254, 255} {
+	for _, c := range []uint64{30, 31, 32, 39, 62, 63, 64, 254, 255} {
 		m := [32]byte{0xdd, byte(c)}
 		sig, err := sk.SignStateful(m, c)
 		if err != nil {
@@ -167,8 +167,18 @@ func TestUnbalancedDepth255(t *testing.T) {
 		if !Verify(pk[:], sig, m) {
 			t.Fatalf("ctr %d (depth %d, index %d) rejected", c, depth, idx)
 		}
+		if w, want := layoutOf(t, sig).width, (min(int(depth), 32)+7)/8; w != want {
+			t.Fatalf("ctr %d (depth %d): index width %d, want %d", c, depth, w, want)
+		}
+		if depth > 32 {
+			// The old 64-bit layout (one more index byte) is rejected.
+			old := append(append(append([]byte(nil), sig[:17]...), 0), sig[17:]...)
+			if Verify(pk[:], old, m) {
+				t.Fatalf("ctr %d (depth %d): old index width accepted", c, depth)
+			}
+		}
 		if depth == 255 {
-			if sig[0] != 0 || len(sig) != 4619 {
+			if sig[0] != 0 || len(sig) != 4615 {
 				t.Fatalf("depth 255: indicator %d len %d", sig[0], len(sig))
 			}
 			// trailing byte / truncation at the largest stateful size
@@ -288,22 +298,36 @@ func TestIndexAtLeastTwoToDepth(t *testing.T) {
 			}
 		}
 	}
-	// Depth 63 (8-byte field): bit 63 must be rejected by the range check.
+	// Depth 31 (4-byte field): bit 31 must be rejected by the range check.
 	s := Structure{Unbalanced, 255}
 	pk, sk := testKey(t, s)
-	m := [32]byte{0x63}
-	sig, err := sk.SignStateful(m, 62) // depth 63, index 1
+	m := [32]byte{0x31}
+	sig, err := sk.SignStateful(m, 30) // depth 31, index 1
 	if err != nil {
 		t.Fatal(err)
 	}
 	l := layoutOf(t, sig)
-	if l.depth != 63 || l.width != 8 {
+	if l.depth != 31 || l.width != 4 {
 		t.Fatalf("depth %d width %d", l.depth, l.width)
 	}
 	b := append([]byte(nil), sig...)
 	b[l.idxOff] |= 0x80
 	if Verify(pk[:], b, m) {
-		t.Fatal("depth 63: index 2^63+1 accepted")
+		t.Fatal("depth 31: index 2^31+1 accepted")
+	}
+	// Depth 40 (4-byte field, BIP-363): a changed index changes the leaf and
+	// the signature fails.
+	sig, err = sk.SignStateful(m, 39) // depth 40, index 1
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l = layoutOf(t, sig); l.depth != 40 || l.width != 4 {
+		t.Fatalf("depth %d width %d", l.depth, l.width)
+	}
+	b = append([]byte(nil), sig...)
+	b[l.idxOff] |= 0x80
+	if Verify(pk[:], b, m) {
+		t.Fatal("depth 40: index 2^31+1 accepted")
 	}
 }
 

@@ -158,7 +158,7 @@ func TestPrototypeSelfTest(t *testing.T) {
 	pk := unhex(t, "7777777777777777777777777777777773f9756092776e601cdc118ddcb73e576930c8de4e6dc1e47dece272aa4f0334")
 	m := msg32(t, "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")
 	sig := unhex(t, "fedc3f721a51a92025c055470231f9dc6201000750296f76776dcdc9479fff8ef7ef0d42176e0557e1d35b8fc8ffa947f13ced7d922918ac111464446f9dc1fcd8be4d09d36de6a0ee7a4e0c448021b0f0ca830b6f4f1af827fc12e88279277f093e62f0f4bd20cdbcf2f5f99710c1d542ff0125110d0f39e0f8116a97917124981059d3b22d7f353440622ed75e778f32a6a6cd377dfa7c6f9063bcfbf9beb2fa774ebd757f419bf90584ab2b92080aefd1b015da7c3c1aa7486e3fd67777a44f33a6ad47d0cdf94274d8af88db0f31a62944b2fb55fd99276d58bf1175b3adac32150965f8c897ffc700318fc033e023904ad3dc20c805c724de9c8a326cbc97a72e486e74f7dfc0bcacd9a52dd18c5c1aa7b0100d379e394b444e512581e28e8eb0b373be810bef40c274afcb4dc3ae127380af062735d7fe1250400804f42f5d9e9a2bf806a823bd9639bb99d51253bfb377ccbaa0ab54352ed57c7049c4f408c17add25468a1a18e68e9bc9f917162b81310aeb7e579bb26c2ab51183870b8c04d3dafe87a04e2d657fb342828f89cfbbbbfa8d72e91faaebb0cac1230ce46a6bb585511e58c260ba2d803368f3da7c8e79cb1c521184f6a712e089d185601c0e4ca7507d89539d44e64a2caea1c6c24ce8779d8c3e22cba269bf8fbb1c1304305ee0f579e9f01052fe2533ce2e5441064383f8b88eaab8991806e1e16f55654672f13f8ded122ebd1aee46b0502449789519059f65d9f3fd0cb6e24f81e68d7b0a")
-	if SignatureSize(255) != 5777 || SignatureSize(254) != 548 || SignatureSize(0) != 4619 {
+	if SignatureSize(255) != 5777 || SignatureSize(254) != 548 || SignatureSize(0) != 4615 {
 		t.Fatal("size formula")
 	}
 	if !Verify(pk, sig, m) {
@@ -174,8 +174,8 @@ func TestSignatureSize(t *testing.T) {
 	for ind := 0; ind < 255; ind++ {
 		depth := 255 - ind
 		w := (depth + 7) / 8
-		if depth >= 64 {
-			w = 8
+		if depth >= 32 {
+			w = 4
 		}
 		if got, want := SignatureSize(byte(ind)), 17+w+514+16*depth; got != want {
 			t.Fatalf("indicator %d: %d != %d", ind, got, want)

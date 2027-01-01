@@ -25,7 +25,7 @@ func SignatureSize(indicator byte) int {
 // IsStateful reports whether the indicator byte denotes a stateful signature.
 func IsStateful(indicator byte) bool { return indicator != StatelessIndicator }
 
-// indexWidth is the leaf-index field width, ceil(min(depth, 64) / 8).
+// indexWidth is the leaf-index field width, ceil(min(depth, 32) / 8).
 func indexWidth(depth int) int {
 	return (min(depth, fxmssIndexBits) + 7) / 8
 }

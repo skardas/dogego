@@ -370,6 +370,16 @@ func TestReservedLeafVersions(t *testing.T) {
 			}
 		}
 	}
+	for _, v := range []byte{0xc0, 0xc2} {
+		if !IsReservedLeafVersion(v) {
+			t.Fatalf("%02x must be reserved", v)
+		}
+	}
+	for _, v := range []byte{0x00, 0xbe, 0xc4, 0xd0, 0xd2} {
+		if IsReservedLeafVersion(v) {
+			t.Fatalf("%02x must not be reserved", v)
+		}
+	}
 	// A reserved version activated by a later fork is rejected by this build,
 	// which knows no rules for it (upgraded nodes would enforce them).
 	root := LeafHash(0xd4, body)
@@ -437,6 +447,16 @@ func TestBudgetArithmetic(t *testing.T) {
 	}
 	if SHRINCSSignatureSize(255) != 5777 || SHRINCSSignatureSize(254) != 548 || SHRINCSSignatureSize(253) != 564 {
 		t.Fatal("SHRINCS sizes")
+	}
+	// BIP-363: from depth 32 the leaf index field is 4 bytes, so the largest
+	// stateful signature (depth 255) is 4,615 bytes. It matches the signer.
+	if SHRINCSSignatureSize(0) != 4615 || SHRINCSSignatureSize(223) != 17+4+514+16*32 || SHRINCSSignatureSize(222) != 17+4+514+16*33 {
+		t.Fatal("BIP-363 stateful sizes")
+	}
+	for ind := 0; ind < 256; ind++ {
+		if SHRINCSSignatureSize(byte(ind)) != shrincs.SignatureSize(byte(ind)) {
+			t.Fatalf("indicator %d: size differs from the signer", ind)
+		}
 	}
 }
 
