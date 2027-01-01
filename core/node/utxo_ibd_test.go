@@ -5,7 +5,12 @@
 
 package node
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"dogego/store"
+)
 
 func TestSyncUtxoCacheBulkIBDPassBudget(t *testing.T) {
 	c := &BlockStoreCtx{
@@ -43,4 +48,26 @@ func TestUtxoIBDSyncStrideBacklog(t *testing.T) {
 			t.Fatalf("cont=%d utxo=%d interval=%d want<=%d", tc.cont, tc.utxoTip, interval, tc.wantMax)
 		}
 	}
+}
+
+// A sync under u.mu can move the contiguous tip, and the tip callback calls
+// onContiguousAdvance again on the same goroutine. That nested call must
+// return at once: mu is not reentrant (a header reorg during the startup
+// replay ramp deadlocked the node this way).
+func TestUtxoIBDSyncNestedAdvanceDoesNotBlock(t *testing.T) {
+	u := newUtxoIBDSync("")
+	u.mu.Lock() // held by the running sync
+	u.syncing.Store(true)
+	done := make(chan struct{})
+	go func() {
+		u.onContiguousAdvance(&BlockStoreCtx{contiguousTip: 100}, &store.UtxoCache{})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nested onContiguousAdvance blocked on the sync lock")
+	}
+	u.syncing.Store(false)
+	u.mu.Unlock()
 }

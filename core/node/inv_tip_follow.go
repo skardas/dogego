@@ -218,6 +218,25 @@ func clearUnknownAnnouncedHash() {
 	lastUnknownAnnouncedHash.Store(z)
 }
 
+// clearAnnouncedHashIfServed clears hashLastUnknownBlock when a headers batch
+// that lost on chain work ends at that hash. Core clears it once the header is
+// in mapBlockIndex, fork headers included (ProcessBlockAvailability). The
+// journal keeps only the best chain, so such a fork header never shows up in
+// HasHeaderHashNearTip. Without this every later getheaders used the old hash
+// as hashStop, and peers (which now include hashStop in the reply, as Core
+// does) stopped at it and never sent the block after it. A node with an
+// equal-work branch then stayed on that branch (TestPSTBPackageMiningAndReorg).
+func clearAnnouncedHashIfServed(decoded []wire.DecodedHeader) {
+	if len(decoded) == 0 || len(decoded[len(decoded)-1].Header80) != 80 {
+		return
+	}
+	v, _ := lastUnknownAnnouncedHash.Load().([32]byte)
+	var z [32]byte
+	if v != z && v == pow.BlockHashLE(decoded[len(decoded)-1].Header80) {
+		clearUnknownAnnouncedHash()
+	}
+}
+
 // lastDedicatedEmptyPollUnixNano is when dedicated getheaders last got an empty
 // list at the local tip. Watchdog uses this as liveness so empty polls are not
 // treated as a frozen journal.
