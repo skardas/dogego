@@ -27,8 +27,7 @@
 //
 // Messages are 32 bytes (DogePQ sighashes). The prototype does not take the
 // context from the wire: VerifyShrincs pins it to "dogecoin/segwit-p2mr/v1"
-// (SegwitP2MRContext) for SegWit P2MR suite 0x04, and the PMKB research tools
-// call the same verifier, so they share that context. Verify, SignStateful
+// (SegwitP2MRContext) for SegWit P2MR suite 0x04. Verify, SignStateful
 // and SignStateless use it; VerifyContext, SignStatefulContext and
 // SignStatelessContext accept any context of at most 255 bytes, as the
 // reference's ctx argument does (encoded as 0x00 || len || ctx).

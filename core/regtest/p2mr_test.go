@@ -143,7 +143,7 @@ func TestP2MRActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wtx.Vin[0].Witness = [][]byte{[]byte("PMKBtest")}
+	wtx.Vin[0].Witness = [][]byte{{1, 2, 3, 4}}
 	if _, err := up.SendRawTransaction(TxHex(wtx)); err == nil {
 		t.Fatal("witness tx accepted before activation")
 	}
@@ -270,7 +270,7 @@ func TestP2MRActivation(t *testing.T) {
 }
 
 // TestP2MRRelayRules checks wrong keys, changed payments, missing
-// signatures and standardness of annexes, reserved leaves and PMKB items.
+// signatures and standardness of annexes and reserved leaves.
 func TestP2MRRelayRules(t *testing.T) {
 	f := New(t)
 	n := p2mrNode(f)
@@ -359,7 +359,7 @@ func genesisRegtest() [32]byte {
 }
 
 // TestP2MRBlockRules exercises consensus rules with hand-built blocks:
-// commitment, reserved leaf versions, PMKB framing, witness v0, wrapped
+// commitment, reserved leaf versions, witnesses on P2PKH inputs, witness v0, wrapped
 // P2MR, same-block spends and the verification budget limits.
 func TestP2MRBlockRules(t *testing.T) {
 	f := New(t)
@@ -413,8 +413,9 @@ func TestP2MRBlockRules(t *testing.T) {
 	mineRejected(t, n, []*wire.Tx{v0}, BlockOptions{}, "witness v0")
 	mineOK(t, n, []*wire.Tx{res}, BlockOptions{})
 
-	// PMKB reservation framing on P2PKH-only transactions.
-	reservedTx := func(h int64, items map[int][][]byte, ins int) *wire.Tx {
+	// A P2PKH input must have an empty witness (BIP141), also when the
+	// transaction spends only P2PKH outputs.
+	legacyWitnessTx := func(h int64, items map[int][][]byte, ins int) *wire.Tx {
 		var inputs []Input
 		var total int64
 		for i := 0; i < ins; i++ {
@@ -433,33 +434,23 @@ func TestP2MRBlockRules(t *testing.T) {
 	}
 	item := func(size int) []byte {
 		b := make([]byte, size)
-		copy(b, "PMKB")
+		copy(b, []byte{0x50, 0x4d, 0x4b, 0x42}) // prefix of the removed reservation
 		return b
 	}
 	for _, c := range []struct {
 		name  string
 		items map[int][][]byte
-		ok    bool
 	}{
-		{"3 bytes", map[int][][]byte{0: {[]byte("PMK")}}, false},
-		{"8193 bytes", map[int][][]byte{0: {item(8193)}}, false},
-		{"wrong input", map[int][][]byte{1: {item(16)}}, false},
-		{"4 bytes", map[int][][]byte{0: {item(4)}}, true},
-		{"8192 bytes", map[int][][]byte{0: {item(8192)}}, true},
+		{"input 0, 4 bytes", map[int][][]byte{0: {item(4)}}},
+		{"input 0, 8192 bytes", map[int][][]byte{0: {item(8192)}}},
+		{"input 1", map[int][][]byte{1: {item(16)}}},
+		{"other bytes", map[int][][]byte{0: {{1, 2, 3}}}},
 	} {
-		h := int64(10)
-		if c.name == "8192 bytes" {
-			h = 14
-		}
-		tx := reservedTx(h, c.items, 2)
+		tx := legacyWitnessTx(10, c.items, 2)
 		if _, err := n.SendRawTransaction(TxHex(tx)); err == nil {
-			t.Fatalf("PMKB %s relayed", c.name)
+			t.Fatalf("P2PKH witness %s relayed", c.name)
 		}
-		if c.ok {
-			mineOK(t, n, []*wire.Tx{tx}, BlockOptions{})
-		} else {
-			mineRejected(t, n, []*wire.Tx{tx}, BlockOptions{}, "PMKB "+c.name)
-		}
+		mineRejected(t, n, []*wire.Tx{tx}, BlockOptions{}, "P2PKH witness "+c.name)
 	}
 
 	// P2SH-wrapped P2MR is rejected.

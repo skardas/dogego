@@ -5,8 +5,9 @@ package p2mrkeys
 // (src/wallet/dipseed.h). The same mnemonic gives the same addresses in both.
 //
 //	anchor = BIP32(seed) at m/44'/3'/account'/5'/policy'/purpose'/index'/clause'
-//	         policy A..D = 0..3; purpose receive 0, change 1, pmkb 2,
-//	         pstb-migration 3, pstb-refund 4; clause = position in the policy
+//	         policy A..D = 0..3; purpose receive 0, change 1,
+//	         pstb-migration 3 (2 and 4 are reserved); clause = position in
+//	         the policy
 //	stream = HMAC-SHA512(anchor, "DogePQ/CoreWallet/v1" || suite || be32(block)) ...
 //	P-521  = first 66-byte draw from stream(0x05) with bit 520 and above
 //	         cleared that lies in [1, n)
@@ -35,7 +36,10 @@ const (
 
 var (
 	seedPolicies = []string{"A", "B", "C", "D"}
-	seedPurposes = []string{"receive", "change", "pmkb", "pstb-migration", "pstb-refund"}
+	// 2 was used by PMKB; do not reuse. 4 was used by an older PSTB draft;
+	// do not reuse. An empty name keeps a slot, so the other indexes do not
+	// move.
+	seedPurposes = []string{"receive", "change", "", "pstb-migration", ""}
 )
 
 // SeedNode is a hardened-only BIP32 private node.
@@ -116,7 +120,7 @@ func policyCode(policy string) int {
 
 func purposeCode(purpose string) int {
 	for i, p := range seedPurposes {
-		if p == purpose {
+		if p != "" && p == purpose {
 			return i
 		}
 	}

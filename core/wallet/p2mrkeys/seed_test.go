@@ -110,6 +110,12 @@ func TestSeededStore(t *testing.T) {
 	if err := s.SetNext("B", "change", 2); err != nil {
 		t.Fatal(err)
 	}
+	// Indexes 2 and 4 are reserved: no name reaches them.
+	for _, purpose := range []string{"pmkb", "pstb-refund", ""} {
+		if _, err := s.NewAt("A", purpose, 0); err == nil {
+			t.Fatalf("purpose %q got a path", purpose)
+		}
+	}
 	st := s.Seed()
 	if st.Next["A/receive"] != 2 || st.Next["B/change"] != 2 {
 		t.Fatalf("next %v", st.Next)
