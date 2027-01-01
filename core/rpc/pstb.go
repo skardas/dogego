@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
 
 	"dogego/chain"
 	"dogego/consensus"
@@ -166,7 +169,14 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 	}
 	var pq [pstb.PQKeySize]byte
 	var root [32]byte
+	// A migration key may serve many records, also for templates with the
+	// same output value (DIP-PSTB, "Reusing a migration key"). Each sweep
+	// still needs its own release signature over the complete sweep.
+	keyInfo := map[string]any{}
 	if req.MigrationKey != "" {
+		if req.Stateful != nil {
+			return nil, -8, "stateful applies only to a migration key in this wallet"
+		}
 		pk, e := hex.DecodeString(req.MigrationKey)
 		if e != nil || len(pk) != len(pq) {
 			return nil, -8, "bad migration public key"
@@ -178,9 +188,23 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 			return nil, -8, "migration key does not match address"
 		}
 	} else {
-		pq, root, _, code, msg = pstbMigrationKey(paths, net, addr)
+		var signer *p2mr.SHRINCSSigner
+		pq, root, signer, code, msg = pstbMigrationKey(paths, net, addr)
 		if code != 0 {
 			return nil, code, msg
+		}
+		stateful := signer.State != nil
+		if req.Stateful != nil && *req.Stateful != stateful {
+			mode := "stateless"
+			if stateful {
+				mode = "stateful"
+			}
+			return nil, -8, "migration_address is a " + mode + " SHRINCS key: the stateful option does not match"
+		}
+		keyInfo["migration_stateful"] = stateful
+		if stateful {
+			// Reading the position never moves it.
+			keyInfo["stateful_remaining"] = signer.State.Remaining()
 		}
 	}
 	if !consensus.PSTBCommitActive(paths.Utxo.TipHeight(), net) {
@@ -228,10 +252,12 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -8, err.Error()
 	}
 	if req.Signatures == nil {
-		return map[string]any{"complete": false, "sighash": pstb.LegacyHash, "locktime": tx.LockTime,
+		res := map[string]any{"complete": false, "sighash": pstb.LegacyHash, "locktime": tx.LockTime,
 			"migration_root": hex.EncodeToString(root[:]), "pq_key": hex.EncodeToString(pq[:]),
 			"output_koinu": out, "legacy_koinu": legacy, "unsigned_tx": hex.EncodeToString(tx.SerializeForHash()),
-			"ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}, 0, ""
+			"ecdsa_digests": hashes, "prevouts": prev, "recovery": plan}
+		maps.Copy(res, keyInfo)
+		return res, 0, ""
 	}
 	// The record holds the exact signed bytes through X, the txid of T0.
 	x := pstb.SignedID(tx)
@@ -252,7 +278,7 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		return nil, -4, "createpstbrecord: cannot save the signed template: " + err.Error()
 	}
 	script := pstb.FundingScript(c, pq)
-	return map[string]interface{}{
+	res := map[string]interface{}{
 		"complete": true, "recovery": plan, "locktime": tx.LockTime,
 		"record": rec.C, "refund_delay": pstb.RefundDelay(delay), "refund_min_funding_koinu": minimumRefundFunding(paths, delay),
 		"template_txid": txidToRPC(x), "output_koinu": out, "legacy_koinu": legacy,
@@ -260,7 +286,9 @@ func execCreatePSTBRecord(chainName string, paths *DataPaths, j HeaderJournal, p
 		"scriptPubKey":    hex.EncodeToString(script),
 		"pq_key":          rec.PQKey,
 		"migration_root":  rec.MigrationRoot,
-	}, 0, ""
+	}
+	maps.Copy(res, keyInfo)
+	return res, 0, ""
 }
 func legacySpent(coins []pstbLegacyCoin) []pstb.SpentOutput {
 	spent := make([]pstb.SpentOutput, len(coins))
@@ -322,11 +350,46 @@ func execGetPSTBAnchor(chainName string, paths *DataPaths, params []json.RawMess
 	if err != nil || len(params) != 1 {
 		return nil, -8, "expected {txid,vout,record}"
 	}
-	ref, _, _, _, entry, err := resolveFunding(paths, net, params[0])
+	ref, c, _, _, entry, err := resolveFunding(paths, net, params[0])
 	if err != nil {
 		return nil, -8, err.Error()
 	}
-	return map[string]any{"refund_at": refundHeight(net, entry), "anchor": ref, "height": entry.Height, "funding_koinu": entry.Value, "csv_height": entry.Height + consensus.PSTBDelay(net), "matures_at": consensus.PSTBFundingMaturity(net, entry.Height, entry.Coinbase)}, 0, ""
+	res := map[string]any{"refund_at": refundHeight(net, entry), "anchor": ref, "height": entry.Height, "funding_koinu": entry.Value, "csv_height": entry.Height + consensus.PSTBDelay(net), "matures_at": consensus.PSTBFundingMaturity(net, entry.Height, entry.Coinbase)}
+	// Back up the funding outpoint with the record (DIP-PSTB, "Before funding").
+	inWallet, err := pstbNoteFunding(paths, c, ref, entry, pstbrecords.Funding{})
+	res["record_in_wallet"] = inWallet
+	if err != nil {
+		res["warning"] = "could not save the funding outpoint: " + err.Error()
+	}
+	return res, 0, ""
+}
+
+// pstbNoteFunding saves the funding outpoint (and extra fields) with its
+// record. A record that is not in this wallet is not an error.
+func pstbNoteFunding(paths *DataPaths, c [32]byte, ref fundingRef, entry store.UtxoEntry, extra pstbrecords.Funding) (bool, error) {
+	st, err := pstbRecordStore(paths)
+	if err != nil {
+		return false, err
+	}
+	extra.Txid, extra.Vout = ref.Txid, *ref.Vout
+	extra.Amount, extra.Height, extra.Coinbase = entry.Value, entry.Height, entry.Coinbase
+	err = st.NoteFunding(hex.EncodeToString(c[:]), extra)
+	if errors.Is(err, pstbrecords.ErrUnknownRecord) {
+		return false, nil
+	}
+	return true, err
+}
+
+// One lock per funding outpoint. Two sweep requests for the same funding
+// must not each spend a stateful position: the second one reuses the
+// saved release signature.
+var pstbFundingLocks sync.Map
+
+func lockPSTBFunding(txid string, vout uint32) func() {
+	m, _ := pstbFundingLocks.LoadOrStore(fmt.Sprintf("%s:%d", txid, vout), new(sync.Mutex))
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, params []json.RawMessage) (interface{}, int, string) {
@@ -451,18 +514,42 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		return map[string]any{"complete": false, "prevouts": prevouts, "genesis_wire": hex.EncodeToString(genesis[:]), "funding": ref, "funding_koinu": entry.Value, "funding_script": hex.EncodeToString(entry.PkScript), "complete_base": hex.EncodeToString(tx.SerializeForHash()), "payment_digest": hex.EncodeToString(digest[:]), "stateless_cost": recoveryCost, "matures_at": first}, 0, ""
 	}
 	var sig []byte
+	reused := false
 	if req.Payment != "" {
 		sig, err = hex.DecodeString(req.Payment)
 	} else {
-		addr := chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(root))
-		_, _, signer, code, msg := pstbMigrationKey(paths, net, addr)
-		if code != 0 {
-			return nil, code, msg
+		// Every check that can fail before the signature has passed. Hold
+		// the funding lock until the signature is saved.
+		defer lockPSTBFunding(ref.Txid, *ref.Vout)()
+		// The release digest covers the complete sweep, including this
+		// funding outpoint and its value, but not the height. A saved
+		// signature for the same digest is still valid: send it again
+		// rather than use a new stateful position.
+		if saved, ok := st.Get(rec.C); ok {
+			for _, f := range saved.Fundings {
+				if !f.Same(ref.Txid, *ref.Vout) || f.ReleaseSignature == "" {
+					continue
+				}
+				old, e := hex.DecodeString(f.ReleaseSignature)
+				if e == nil && len(old) > 0 && (!opts.Stateless || old[0] == shrincs.StatelessIndicator) && shrincs.Verify(pq[:], old, digest) {
+					sig, reused = old, true
+				}
+			}
 		}
-		if opts.Stateless {
-			signer.State = nil
+		if !reused {
+			addr := chain.WitnessAddressFromScript(net, p2mr.ScriptPubKey(root))
+			_, _, signer, code, msg := pstbMigrationKey(paths, net, addr)
+			if code != 0 {
+				return nil, code, msg
+			}
+			if opts.Stateless {
+				signer.State = nil
+			} else if signer.State != nil && signer.State.Remaining() == 0 {
+				// Refuse before signing. Never fall back silently.
+				return nil, -8, `createpstbsweep: the stateful migration key has no signing positions left, use {"stateless":true}`
+			}
+			sig, err = signer.Sign(digest)
 		}
-		sig, err = signer.Sign(digest)
 	}
 	if err != nil || len(sig) == 0 {
 		return nil, -4, fmt.Sprintf("SHRINCS signing failed: %v", err)
@@ -477,6 +564,17 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 		return nil, -4, "createpstbsweep: SHRINCS signature does not verify"
 	}
 	tx.Vin[n].Witness[0] = sig
+	// Save the signature and the sweep txid before any later check, so a
+	// retry sends the same bytes and never uses another position.
+	txid := txidToRPC(tx.TxHash())
+	note := pstbrecords.Funding{SweepTxid: txid}
+	if req.Payment == "" {
+		note.ReleaseSignature = hex.EncodeToString(sig)
+	}
+	var warning string
+	if _, err := pstbNoteFunding(paths, c, ref, entry, note); err != nil {
+		warning = "could not save the release signature: " + err.Error()
+	}
 	env := consensus.PSTBEnv{Height: height}
 	if err := consensus.VerifyScriptFlagsEnv(tx, view, flags, net, &env); err != nil {
 		return nil, -8, "sweep verification: " + err.Error()
@@ -489,29 +587,22 @@ func execCreatePSTBSweep(chainName string, paths *DataPaths, j HeaderJournal, pa
 	if err != nil {
 		return nil, -4, err.Error()
 	}
-	return map[string]interface{}{
+	res := map[string]interface{}{
 		"complete": true, "stateless_cost": recoveryCost, "matures_at": first, "hex": hex.EncodeToString(rawTx), "fee_koinu": fee,
-		"txid":           txidToRPC(tx.TxHash()),
-		"record":         rec.C,
-		"signature":      mode,
-		"cost":           q + rest,
-		"signature_size": len(sig),
-		"vsize":          consensus.TxPolicySize(tx),
-	}, 0, ""
-}
-
-func execListPSTBRecords(paths *DataPaths) (interface{}, int, string) {
-	st, err := pstbRecordStore(paths)
-	if err != nil {
-		return nil, -4, err.Error()
+		"txid":             txid,
+		"record":           rec.C,
+		"funding":          fmt.Sprintf("%s:%d", ref.Txid, *ref.Vout),
+		"refund_at":        refundHeight(net, entry),
+		"signature":        mode,
+		"reused_signature": reused,
+		"cost":             q + rest,
+		"signature_size":   len(sig),
+		"vsize":            consensus.TxPolicySize(tx),
 	}
-	out := []interface{}{}
-	for _, r := range st.All() {
-		out = append(out, map[string]interface{}{
-			"record": r.C, "migration_root": r.MigrationRoot, "pq_key": r.PQKey, "label": r.Label,
-		})
+	if warning != "" {
+		res["warning"] = warning
 	}
-	return out, 0, ""
+	return res, 0, ""
 }
 
 func execGetPSTBInfo(chainName string, j HeaderJournal) (interface{}, int, string) {

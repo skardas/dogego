@@ -22,6 +22,9 @@ type recordSigner struct {
 	Signatures   []string `json:"ecdsa_signatures"`
 	MigrationKey string   `json:"pq_key"`
 	Output       int64    `json:"output_koinu"`
+	// Stateful, if set, must match the signing mode of the wallet's
+	// migration key. The wallet never changes the mode of a key.
+	Stateful *bool `json:"stateful"`
 }
 type sweepSigner struct {
 	PublicKeys []string `json:"pubkeys"`

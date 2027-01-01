@@ -13,6 +13,7 @@ import (
 	"dogego/consensus/pstb"
 	"dogego/pqcrypto/shrincs"
 	"dogego/store"
+	"dogego/wallet/pstbrecords"
 	"dogego/wire"
 )
 
@@ -176,6 +177,11 @@ func execCreatePSTBRefund(chainName string, paths *DataPaths, params []json.RawM
 	}
 	result["hex"] = hex.EncodeToString(raw)
 	result["txid"] = txidToRPC(tx.TxHash())
+	// Remember which refund spends this funding. Other fundings of the
+	// same record keep their own refund and sweep rights.
+	if _, err := pstbNoteFunding(paths, c, ref, entry, pstbrecords.Funding{RefundTxid: txidToRPC(tx.TxHash())}); err != nil {
+		result["warning"] = "could not save the refund: " + err.Error()
+	}
 	result["complete"] = true
 	result["vsize"] = consensus.TxPolicySize(tx)
 	floor := consensus.FeeForSize(consensus.BlockMinTxFeePerKB(), consensus.TxPolicySize(tx))

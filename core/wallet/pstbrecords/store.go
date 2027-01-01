@@ -29,6 +29,65 @@ type Record struct {
 	MigrationRoot string `json:"migration_root"` // hex R (policy B root)
 	PQKey         string `json:"pq_key"`         // hex 48-byte SHRINCS key
 	Label         string `json:"label,omitempty"`
+	// Fundings lists every commitment output seen for C. One template can
+	// be funded more than once. Each funding has its own maturity, refund
+	// height and release signature. Older files have no fundings.
+	Fundings []Funding `json:"fundings,omitempty"`
+}
+
+// Funding is one commitment output (outpoint) for a record.
+type Funding struct {
+	Txid     string `json:"txid"` // display hex
+	Vout     uint32 `json:"vout"`
+	Amount   int64  `json:"amount"` // koinu
+	Height   int64  `json:"height"` // last seen confirmation height
+	Coinbase bool   `json:"coinbase,omitempty"`
+	// ReleaseSignature is the wallet's SHRINCS signature for the sweep
+	// that spends this funding. The release digest does not depend on the
+	// height, so the wallet sends this same signature again instead of
+	// using a new stateful position.
+	ReleaseSignature string `json:"release_signature,omitempty"`
+	SweepTxid        string `json:"sweep_txid,omitempty"`
+	RefundTxid       string `json:"refund_txid,omitempty"`
+}
+
+// Same reports whether f is the outpoint txid:vout.
+func (f Funding) Same(txid string, vout uint32) bool { return f.Txid == txid && f.Vout == vout }
+
+func cloneRecord(r *Record) Record {
+	c := *r
+	c.Fundings = slices.Clone(r.Fundings)
+	return c
+}
+
+// mergeFundings keeps every known funding of old and adds new ones from next.
+// Fields set in next win; empty fields keep the old value.
+func mergeFundings(old, next []Funding) []Funding {
+	out := slices.Clone(old)
+	for _, f := range next {
+		i := slices.IndexFunc(out, func(o Funding) bool { return o.Same(f.Txid, f.Vout) })
+		if i < 0 {
+			out = append(out, f)
+			continue
+		}
+		o := &out[i]
+		if f.Amount != 0 {
+			o.Amount = f.Amount
+		}
+		if f.Height != 0 {
+			o.Height, o.Coinbase = f.Height, f.Coinbase
+		}
+		if f.ReleaseSignature != "" {
+			o.ReleaseSignature = f.ReleaseSignature
+		}
+		if f.SweepTxid != "" {
+			o.SweepTxid = f.SweepTxid
+		}
+		if f.RefundTxid != "" {
+			o.RefundTxid = f.RefundTxid
+		}
+	}
+	return out
 }
 
 type fileFormat struct {
@@ -155,14 +214,17 @@ func replacePrivateFile(path string, b []byte, expected [32]byte) (bool, error) 
 	return true, d.Sync()
 }
 
-// Put stores r durably, replacing a record with the same C.
+// Put stores r durably, replacing a record with the same C. Known
+// fundings of the old record are kept: preparing the same template again
+// must not forget a commitment that is already funded.
 func (s *Store) Put(r Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := r
+	cp := cloneRecord(&r)
 	records := slices.Clone(s.records)
 	for i, old := range s.records {
 		if old.C == r.C {
+			cp.Fundings = mergeFundings(old.Fundings, cp.Fundings)
 			records[i] = &cp
 			return s.saveLocked(records)
 		}
@@ -171,13 +233,38 @@ func (s *Store) Put(r Record) error {
 	return s.saveLocked(records)
 }
 
+// ErrUnknownRecord is returned for a commitment that is not in the store.
+var ErrUnknownRecord = errors.New("pstb records: record is not in this wallet")
+
+// NoteFunding adds or updates the funding f of record c. Empty fields of f
+// keep their saved value. The file is written only when something changed.
+func (s *Store) NoteFunding(c string, f Funding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, old := range s.records {
+		if old.C != c {
+			continue
+		}
+		merged := mergeFundings(old.Fundings, []Funding{f})
+		if slices.Equal(merged, old.Fundings) {
+			return nil
+		}
+		cp := cloneRecord(old)
+		cp.Fundings = merged
+		records := slices.Clone(s.records)
+		records[i] = &cp
+		return s.saveLocked(records)
+	}
+	return ErrUnknownRecord
+}
+
 // Get returns the record with commitment c (hex).
 func (s *Store) Get(c string) (Record, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.records {
 		if r.C == c {
-			return *r, true
+			return cloneRecord(r), true
 		}
 	}
 	return Record{}, false
@@ -189,7 +276,7 @@ func (s *Store) All() []Record {
 	defer s.mu.Unlock()
 	out := make([]Record, 0, len(s.records))
 	for _, r := range s.records {
-		out = append(out, *r)
+		out = append(out, cloneRecord(r))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].C < out[j].C })
 	return out

@@ -607,7 +607,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		case "schedulepstbsweeps", "listpstbschedules", "cancelpstbschedule":
 			res, code, msg = execPSTBSchedule(paths, j, method, params)
 		case "listpstbrecords":
-			res, code, msg = execListPSTBRecords(paths)
+			res, code, msg = execListPSTBRecords(chainName, paths, pool, txIndex, params)
 		default:
 			res, code, msg = execGetPSTBInfo(chainName, j)
 		}
