@@ -5,8 +5,6 @@
 
 package consensus
 
-import "dogego/secp256k1"
-
 func isCompressedOrUncompressedPubKey(pub []byte) bool {
 	if len(pub) == 33 {
 		return pub[0] == 0x02 || pub[0] == 0x03
@@ -17,14 +15,15 @@ func isCompressedOrUncompressedPubKey(pub []byte) bool {
 	return false
 }
 
+// checkPubKeyEncoding is Core CheckPubKeyEncoding (interpreter.cpp): under
+// STRICTENC it checks only the length and the prefix byte. A key of the right
+// shape that is not on the curve passes here; CheckSig then fails, so a
+// non-empty signature gives NULLFAIL, as in Core.
 func checkPubKeyEncoding(pub []byte, flags ScriptVerifyFlags) ScriptError {
 	if flags&ScriptVerifyStrictEnc == 0 {
 		return ScriptErrOK
 	}
 	if !isCompressedOrUncompressedPubKey(pub) {
-		return ScriptErrPubKeyType
-	}
-	if _, err := secp256k1.ParsePubKey(pub); err != nil {
 		return ScriptErrPubKeyType
 	}
 	return ScriptErrOK

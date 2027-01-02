@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -71,10 +70,12 @@ func (c *pstbParentCache) removeLocked(id string) {
 	}
 }
 
+// pruneExpiredLocked drops entries whose expiry time has come: Core Prune
+// drops an entry when nTimeExpire <= now (pstbrelay.cpp Prune).
 func (c *pstbParentCache) pruneExpiredLocked() {
 	cut := c.now().Add(-pstbCacheExpiry)
 	for id, e := range c.entries {
-		if e.added.Before(cut) {
+		if !e.added.After(cut) {
 			c.removeLocked(id)
 		}
 	}
@@ -96,6 +97,10 @@ func (c *pstbParentCache) oldestLocked(peer string, onlyPeer bool) string {
 }
 
 // Add stores a fee-only rejected sweep; it reports whether it is now cached.
+// It is Core pstbrelay.cpp Keep: a peer that already has
+// MAX_LOWFEE_PARENTS_PER_PEER entries gets no new one (its old entries stay);
+// room for the total limits is made by dropping the entries that expire
+// first.
 func (c *pstbParentCache) Add(raw []byte, tx *wire.Tx, peer string) bool {
 	if c == nil || tx == nil || len(raw) == 0 || len(raw) > pstbCacheMaxBytes {
 		return false
@@ -103,12 +108,13 @@ func (c *pstbParentCache) Add(raw []byte, tx *wire.Tx, peer string) bool {
 	id := mempool.TxIDDisplayHex(tx.TxHash())
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pruneExpiredLocked()
 	if _, ok := c.entries[id]; ok {
 		return true
 	}
-	for c.perPeer[peer] >= pstbCacheMaxPerPeer {
-		c.removeLocked(c.oldestLocked(peer, true))
+	c.pruneExpiredLocked()
+	if c.perPeer[peer] >= pstbCacheMaxPerPeer {
+		applog.Debug("mempool", fmt.Sprintf("not keeping low-fee PSTB parent %s: peer=%s already has %d", id, peer, c.perPeer[peer]))
+		return false
 	}
 	for len(c.entries) >= pstbCacheMaxEntries || (len(c.entries) > 0 && c.bytes+len(raw) > pstbCacheMaxBytes) {
 		c.removeLocked(c.oldestLocked("", false))
@@ -232,28 +238,28 @@ func pstbPackageOptions(pool *mempool.Pool) consensus.PSTBPackageOptions {
 	}
 }
 
-// packageMemberDoS is Core PSTBPackageResult parentDoS and childDoS: the DoS
-// of the failing member's own reject. Only a member that is itself invalid
-// (parent-invalid:*, child-invalid:*) carries one; a package that fails on
-// fee, size, conflict or topology scores nobody. The score comes from the
-// node's Core table through classifyTxReject.
-func packageMemberDoS(err error) (parentDoS, childDoS int, reason string) {
+// packageMemberFailure is Core PSTBPackageResult parentError/parentDoS and
+// childError/childDoS. A member failed when its error field is set, whatever
+// the shared reason is ("package-conflict" and "package-fee-too-low" can
+// name a failing member too). The DoS is the score of that member's own
+// reject (Core DoSOf(state)); the score comes from the node's Core table
+// through classifyTxReject, and an error with no reject scores 0.
+func packageMemberFailure(res consensus.PackageResult, err error) (parentFailed bool, parentDoS int, childFailed bool, childDoS int) {
+	dos := 0
 	var pe *consensus.PackageError
-	if !errors.As(err, &pe) || pe.Err == nil {
-		return 0, 0, ""
+	if errors.As(err, &pe) && pe.Err != nil {
+		var mr *consensus.MempoolReject
+		if errors.As(pe.Err, &mr) {
+			dos = classifyTxReject(mr, nil).dos
+		}
 	}
-	var mr *consensus.MempoolReject
-	if !errors.As(pe.Err, &mr) {
-		return 0, 0, pe.Reason
-	}
-	dos := classifyTxReject(mr, nil).dos
 	switch {
-	case strings.HasPrefix(pe.Reason, consensus.PackageReasonParentInvalid):
-		return dos, 0, pe.Reason
-	case strings.HasPrefix(pe.Reason, consensus.PackageReasonChildInvalid):
-		return 0, dos, pe.Reason
+	case res.ParentError != "":
+		return true, dos, false, 0
+	case res.ChildError != "":
+		return false, 0, true, dos
 	}
-	return 0, 0, pe.Reason
+	return false, 0, false, 0
 }
 
 // pstbPackageEnabled reports whether the next block enforces PSTB. The package
@@ -288,86 +294,103 @@ func packagePolicyErr(err error) error {
 // acceptPSTBPair is the child-first step (Core pstbrelay ProcessParent):
 // parent raw from peer just failed only on the fee floor; try it with up to
 // four orphan children. It returns the admitted child, or nil, and the
-// Misbehaving calls of failed tries: an invalid parent scores peer, an
-// invalid child scores the peer that sent the orphan.
-func acceptPSTBPair(raw []byte, parent *wire.Tx, peer string, pool *mempool.Pool, orphans *mempool.OrphanPool, adm consensus.MempoolAdmission) ([]byte, []txPenalty) {
+// Misbehaving calls of failed tries: a failing parent scores peer, a failing
+// child scores the peer that sent the orphan, which is erased. parentFailed
+// is set when the parent itself failed: Core then returns before it keeps
+// the sweep.
+func acceptPSTBPair(raw []byte, parent *wire.Tx, peer string, pool *mempool.Pool, orphans *mempool.OrphanPool, adm consensus.MempoolAdmission) (child []byte, pens []txPenalty, parentFailed bool) {
 	if orphans == nil || pool == nil || pstb.CheckFrame(parent) != nil || !pstbPackageEnabled(adm) {
-		return nil, nil
+		return nil, nil, false
 	}
-	var pens []txPenalty
 	pid := mempool.TxIDDisplayHex(parent.TxHash())
 	candidates := orphans.ChildrenOfLimit(pid, maxPSTBOrphanCandidates)
 	for _, b := range candidates {
-		child, err := wire.DeserializeTx(b)
-		if err != nil || !consensus.IsPSTBPairCandidate(parent, child) {
+		ctx, err := wire.DeserializeTx(b)
+		if err != nil || !consensus.IsPSTBPairCandidate(parent, ctx) {
 			continue
 		}
-		cid := mempool.TxIDDisplayHex(child.TxHash())
-		_, err = consensus.AcceptPSTBPackage(pool, consensus.PackageTx{Raw: raw, Tx: parent}, consensus.PackageTx{Raw: b, Tx: child}, adm, pstbPackageOptions(pool))
+		cid := mempool.TxIDDisplayHex(ctx.TxHash())
+		res, err := consensus.AcceptPSTBPackage(pool, consensus.PackageTx{Raw: raw, Tx: parent}, consensus.PackageTx{Raw: b, Tx: ctx}, adm, pstbPackageOptions(pool))
 		if err == nil {
 			orphans.Remove(cid)
 			pstbParents.Remove(pid)
-			return b, pens
+			return b, pens, false
 		}
 		reason := consensus.PackageRejectReason(err)
 		applog.Line("mempool", fmt.Sprintf("PSTB package %s rejected: %s", pid, reason))
-		pDoS, cDoS, why := packageMemberDoS(err)
-		var pe *consensus.PackageError
-		if errors.As(err, &pe) && strings.HasPrefix(pe.Reason, consensus.PackageReasonParentInvalid) {
-			// No child rescues an invalid parent.
+		pFail, pDoS, cFail, cDoS := packageMemberFailure(res, err)
+		if pFail {
+			// The sweep itself fails: no child can help it.
 			if pDoS > 0 {
-				pens = append(pens, txPenalty{peer: peer, dos: pDoS, reason: why})
+				pens = append(pens, txPenalty{peer: peer, dos: pDoS, reason: reason})
 			}
-			return nil, pens
+			return nil, pens, true
 		}
-		if errors.As(err, &pe) && strings.HasPrefix(pe.Reason, consensus.PackageReasonChildInvalid) {
+		if cFail {
 			if cDoS > 0 {
-				pens = append(pens, txPenalty{peer: orphans.PeerOf(cid), dos: cDoS, reason: why})
+				pens = append(pens, txPenalty{peer: orphans.PeerOf(cid), dos: cDoS, reason: reason})
 			}
 			orphans.Remove(cid)
 		}
 	}
-	return nil, pens
+	return nil, pens, false
 }
 
 // acceptPSTBChildOfCachedParent is the parent-first step (Core pstbrelay
 // ProcessChild): child from peer is an orphan whose only parent waits in the
 // low-fee cache. It returns the parent raw when the package was admitted,
-// and the Misbehaving calls of a failure: an invalid parent scores the peer
-// that sent it, an invalid child scores peer.
+// and the Misbehaving calls of a failure: a failing parent is forgotten and
+// scores the peer that sent it, else a failing child scores peer.
 func acceptPSTBChildOfCachedParent(raw []byte, child *wire.Tx, peer string, pool *mempool.Pool, orphans *mempool.OrphanPool, adm consensus.MempoolAdmission) ([]byte, []txPenalty, error) {
 	if pool == nil || child == nil || len(child.Vin) != 1 || !pstbPackageEnabled(adm) {
 		return nil, nil, nil
 	}
 	pid := mempool.TxIDDisplayHex(child.Vin[0].PrevHash)
-	praw, parent, sweepPeer, ok := pstbParents.getWithPeer(pid)
+	_, parent, _, ok := pstbParents.getWithPeer(pid)
 	if !ok || !consensus.IsPSTBPairCandidate(parent, child) {
 		return nil, nil, nil
 	}
-	_, err := consensus.AcceptPSTBPackage(pool, consensus.PackageTx{Raw: praw, Tx: parent}, consensus.PackageTx{Raw: raw, Tx: child}, adm, pstbPackageOptions(pool))
+	parentRaw, pens, _, err := pstbProcessChild(raw, child, peer, pool, adm)
+	// Here admission has just put child in the orphan pool: take it out again.
+	if orphans != nil {
+		orphans.Remove(mempool.TxIDDisplayHex(child.TxHash()))
+	}
+	return parentRaw, pens, err
+}
+
+// pstbProcessChild is Core pstbrelay ProcessChild. It runs when child has
+// one input, that input's tx waits in the low-fee cache and child is not in
+// the mempool (handled is then true: the caller stops processing child; Core
+// sends no reject and touches neither recentRejects nor the orphan pool). On
+// success it returns the parent raw. On a failure a failing sweep is
+// forgotten and its DoS scores the peer that sent it; else a failing child's
+// DoS scores peer.
+func pstbProcessChild(raw []byte, child *wire.Tx, peer string, pool *mempool.Pool, adm consensus.MempoolAdmission) (parentRaw []byte, pens []txPenalty, handled bool, err error) {
+	if pool == nil || child == nil || len(child.Vin) != 1 {
+		return nil, nil, false, nil
+	}
+	pid := mempool.TxIDDisplayHex(child.Vin[0].PrevHash)
 	cid := mempool.TxIDDisplayHex(child.TxHash())
+	praw, parent, sweepPeer, ok := pstbParents.getWithPeer(pid)
+	if !ok || pool.ContainsTxID(cid) {
+		return nil, nil, false, nil
+	}
+	res, err := consensus.AcceptPSTBPackage(pool, consensus.PackageTx{Raw: praw, Tx: parent}, consensus.PackageTx{Raw: raw, Tx: child}, adm, pstbPackageOptions(pool))
 	if err != nil {
-		applog.Line("mempool", fmt.Sprintf("PSTB package %s from cache rejected: %s", pid, consensus.PackageRejectReason(err)))
-		if orphans != nil {
-			orphans.Remove(cid)
-		}
-		var pens []txPenalty
-		pDoS, cDoS, why := packageMemberDoS(err)
-		var pe *consensus.PackageError
-		if errors.As(err, &pe) && strings.HasPrefix(pe.Reason, consensus.PackageReasonParentInvalid) {
-			// The sweep itself fails: forget it.
+		reason := consensus.PackageRejectReason(err)
+		applog.Line("mempool", fmt.Sprintf("PSTB package %s from cache rejected: %s", pid, reason))
+		pFail, pDoS, _, cDoS := packageMemberFailure(res, err)
+		if pFail {
+			// The sweep itself fails: forget it. Only a DoS score is punished.
 			pstbParents.Remove(pid)
 			if pDoS > 0 {
-				pens = append(pens, txPenalty{peer: sweepPeer, dos: pDoS, reason: why})
+				pens = append(pens, txPenalty{peer: sweepPeer, dos: pDoS, reason: reason})
 			}
 		} else if cDoS > 0 {
-			pens = append(pens, txPenalty{peer: peer, dos: cDoS, reason: why})
+			pens = append(pens, txPenalty{peer: peer, dos: cDoS, reason: reason})
 		}
-		return nil, pens, packagePolicyErr(err)
-	}
-	if orphans != nil {
-		orphans.Remove(cid)
+		return nil, pens, true, packagePolicyErr(err)
 	}
 	pstbParents.Remove(pid)
-	return praw, nil, nil
+	return praw, nil, true, nil
 }

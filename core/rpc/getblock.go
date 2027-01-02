@@ -405,7 +405,7 @@ func txToRPCJSONChain(tx *wire.Tx, chainName string) (map[string]interface{}, er
 func scriptSigRPC(script []byte) map[string]interface{} {
 	out := map[string]interface{}{
 		"hex": hex.EncodeToString(script),
-		"asm": scriptToASM(script),
+		"asm": consensus.ScriptSigToASM(script),
 	}
 	metas := consensus.ScriptSigRedeemMetas(script)
 	if len(metas) > 0 {

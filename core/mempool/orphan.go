@@ -344,3 +344,49 @@ func (o *OrphanPool) ChildrenOfLimit(parentTxid string, limit int) [][]byte {
 	}
 	return out
 }
+
+// EraseForBlock is Core PeerLogicValidation::SyncTransaction for the txs of
+// a connected block (net_processing.cpp:833-855): every orphan that spends
+// an outpoint a block tx spends is erased (the orphan is in the block, or
+// the block conflicts with it). It returns the erased display txids.
+func (o *OrphanPool) EraseForBlock(txs []*wire.Tx) []string {
+	spent := make(map[[36]byte]struct{})
+	for _, tx := range txs {
+		for _, in := range tx.Vin {
+			if isNullOutpoint(in) {
+				continue
+			}
+			spent[orphanOutpointKey(in.PrevHash, in.PrevIdx)] = struct{}{}
+		}
+	}
+	if len(spent) == 0 {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var erase []string
+	for id, raw := range o.byID {
+		tx, err := wire.DeserializeTx(raw)
+		if err != nil {
+			continue
+		}
+		for _, in := range tx.Vin {
+			if _, ok := spent[orphanOutpointKey(in.PrevHash, in.PrevIdx)]; ok {
+				erase = append(erase, id)
+				break
+			}
+		}
+	}
+	sort.Strings(erase)
+	for _, id := range erase {
+		o.removeLocked(id)
+	}
+	return erase
+}
+
+func orphanOutpointKey(h [32]byte, n uint32) [36]byte {
+	var k [36]byte
+	copy(k[:32], h[:])
+	k[32], k[33], k[34], k[35] = byte(n), byte(n>>8), byte(n>>16), byte(n>>24)
+	return k
+}

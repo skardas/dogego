@@ -10,8 +10,10 @@ import (
 	"testing"
 )
 
+// Core GetOpName (script/script.cpp:16-153) keeps the OP_ prefix on every
+// opcode but 0, -1 and 1..16; ScriptToAsmStr prints it (core_write.cpp:111).
 func TestScriptToASMRoundtrip(t *testing.T) {
-	asm := "1 IF 1 ELSE 0 ENDIF"
+	asm := "1 OP_IF 1 OP_ELSE 0 OP_ENDIF"
 	script, err := ParseScriptASM(asm)
 	if err != nil {
 		t.Fatal(err)

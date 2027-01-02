@@ -98,12 +98,14 @@ func TestMempoolReorgCollectDisconnectedTxRawsSkipsCoinbase(t *testing.T) {
 	}
 
 	got := CollectDisconnectedTxRaws(j, rs, 0, 2)
-	// Tip-down: height 2 (C) then height 1 reverse non-cb (B, A).
+	// Parents first: height 1 in block order (A, B), then height 2 (C).
+	// Core DisconnectTip re-adds a block's txs in block order while the
+	// lower blocks are still connected (validation.cpp:2292-2301).
 	if len(got) != 3 {
 		t.Fatalf("collected %d txs want 3", len(got))
 	}
-	if !bytes.Equal(got[0], rawC) || !bytes.Equal(got[1], rawB) || !bytes.Equal(got[2], rawA) {
-		t.Fatal("collected tx raws mismatch (tip-down / reverse within-block order)")
+	if !bytes.Equal(got[0], rawA) || !bytes.Equal(got[1], rawB) || !bytes.Equal(got[2], rawC) {
+		t.Fatal("collected tx raws mismatch (parents-first order: lower block first, block order within)")
 	}
 	if onlyTip := CollectDisconnectedTxRaws(j, rs, 1, 2); len(onlyTip) != 1 || !bytes.Equal(onlyTip[0], rawC) {
 		t.Fatalf("keepThrough=1: got %d want spendC only", len(onlyTip))

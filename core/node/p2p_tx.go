@@ -86,10 +86,6 @@ func (d txAdmitDeps) admission() consensus.MempoolAdmission {
 type peerTxAdmit struct {
 	// accepted are the raws that entered the pool, parent before child.
 	accepted [][]byte
-	// pstbFeeOnly is set when tx is a PSTB-eligible parent refused only for
-	// the fee floor: it goes to the low-fee parent cache, never to
-	// recentRejects (DIP-PSTB package relay, cpfp-spec section 6).
-	pstbFeeOnly bool
 	// pkg is set when the result comes from the PSTB package path. The
 	// package error itself scores nobody; penalties carries the DoS of a
 	// failing member, as Core pstbrelay.cpp ProcessChild/ProcessParent.
@@ -148,7 +144,7 @@ func admitTxCore(pl []byte, tx *wire.Tx, peerAddr string, d txAdmitDeps, pkg int
 	switch {
 	case pkg >= pkgChildOnly && peerSourced && isFeeFloorReject(err) && pstb.CheckFrame(tx) == nil:
 		// Child first: the sweep failed on the fee floor; try its orphan children.
-		child, pens := acceptPSTBPair(pl, tx, peerAddr, d.Pool, d.Orphans, adm)
+		child, pens, parentFailed := acceptPSTBPair(pl, tx, peerAddr, d.Pool, d.Orphans, adm)
 		res.penalties = pens
 		if child != nil {
 			res.accepted = [][]byte{pl, child}
@@ -156,8 +152,9 @@ func admitTxCore(pl []byte, tx *wire.Tx, peerAddr string, d txAdmitDeps, pkg int
 			return res, nil
 		}
 		// Parent first: keep a fee-only rejected sweep for a later child.
-		if pkg == pkgFull && pstbPackageEnabled(adm) && consensus.PSTBParentFeeOnly(tx, adm) {
-			res.pstbFeeOnly = true
+		// Core ProcessParent returns before it keeps a sweep that failed in
+		// a package (pstbrelay.cpp ProcessParent).
+		if pkg == pkgFull && !parentFailed && pstbPackageEnabled(adm) && consensus.PSTBParentFeeOnly(tx, adm) {
 			if pstbParents.Add(pl, tx, peerAddr) {
 				applog.Line("mempool", fmt.Sprintf("PSTB sweep %s below the fee floor kept for a package", mempool.TxIDDisplayHex(tx.TxHash())))
 			}

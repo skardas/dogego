@@ -579,6 +579,23 @@ func (pm *PeerMgr) processTxMessage(addr string, mw *MsgWriter, pl []byte, e txM
 		return nil, ErrWitnessTxRejected
 	}
 
+	// DIP-PSTB parent first: a child of a kept low-fee sweep is handled here,
+	// before AlreadyHave (Core pstbrelay::ProcessChild,
+	// net_processing.cpp:2039-2048). Core then relays both on success and
+	// stops: no reject, no recentRejects, no orphan work.
+	if len(tx.Vin) == 1 && pstbParents.Contains(mempool.TxIDDisplayHex(tx.Vin[0].PrevHash)) {
+		parentRaw, pens, handled, perr := pstbProcessChild(pl, tx, addr, d.Pool, d.admission())
+		if handled {
+			applyTxPenalties(e.Misbehavior, pens)
+			if perr != nil {
+				return nil, perr
+			}
+			pm.RelayTransactionRaw(parentRaw)
+			pm.RelayTransactionRaw(pl)
+			return [][]byte{parentRaw, pl}, nil
+		}
+	}
+
 	if alreadyHaveTx(h, e.have(tip)) {
 		// Core skips AcceptToMemoryPool and lands in the reject branch with a
 		// valid state: the txid goes to recentRejects (net_processing.cpp:2078).
@@ -600,8 +617,21 @@ func (pm *PeerMgr) processTxMessage(addr string, mw *MsgWriter, pl []byte, e txM
 	res, err := admitTxCore(pl, tx, addr, d, pkgFull, ostore)
 	applyTxPenalties(e.Misbehavior, res.penalties)
 	if err == nil {
+		if res.pkg {
+			// Child first: Core erases the orphan child, relays both and
+			// stops, with no orphan work (net_processing.cpp:2126-2133).
+			for _, r := range res.accepted {
+				pm.RelayTransactionRaw(r)
+			}
+			return res.accepted, nil
+		}
 		pm.relayAccepted(res.accepted, e, tip)
 		return res.accepted, nil
+	}
+	if res.pkg {
+		// A package with a kept sweep failed: Core ProcessChild has handled
+		// the tx, so there is no reject and no recentRejects entry.
+		return nil, err
 	}
 
 	if errors.Is(err, consensus.ErrOrphanTx) || errors.Is(err, consensus.ErrMissingPrevout) {
@@ -631,17 +661,14 @@ func (pm *PeerMgr) processTxMessage(addr string, mw *MsgWriter, pl []byte, e txM
 	}
 
 	rst := classifyTxReject(err, tx)
-	if res.pkg {
-		rst.dos = 0
-	}
 	switch {
 	case errors.Is(err, consensus.ErrNodeSyncing):
 		// Local state, not a verdict on the tx (Core state.Error).
-	case res.pstbFeeOnly:
-		// Kept in the low-fee parent cache, not in recentRejects, so a later
-		// child can bring it in as a package (DIP-PSTB).
-		txRelay.requests.ForgetTxHash(h)
 	case !tx.HasWitness() && !rst.corruption:
+		// A PSTB sweep always has a witness (its commitment spend), so a
+		// sweep refused for its fee, kept or not, never lands here: Core
+		// does not add it to recentRejects and does not forget its
+		// requests (net_processing.cpp:2137-2143).
 		txRelay.AddRecentReject(h, tip)
 		txRelay.requests.ForgetTxHash(h)
 	}
@@ -728,26 +755,31 @@ func (pm *PeerMgr) processOrphanWork(parents []string, e txMsgEnv, tip string) {
 	}
 }
 
-// afterBlockTxRelay runs after a block is stored: tracked announcements of
-// its txs are forgotten (net_processing.cpp:855) and orphans that spend its
-// txs are tried again; accepted ones are relayed.
+// afterBlockTxRelay runs after a block is stored. It is Core
+// PeerLogicValidation::SyncTransaction for each tx of a connected block
+// (net_processing.cpp:833-859): orphans included in the block or in
+// conflict with it are erased, and tracked announcements of its txs are
+// forgotten. Core does not retry the orphans whose parents the block
+// confirmed; they wait in the orphan pool like any other orphan.
 func (pm *PeerMgr) afterBlockTxRelay(blockRaw []byte, e txMsgEnv) {
 	if len(blockRaw) < 80 {
 		return
 	}
-	var ids []string
+	var txs []*wire.Tx
 	_ = wire.ForEachBlockTx(blockRaw, func(i uint32, tx *wire.Tx) error {
-		h := tx.TxHash()
-		txRelay.requests.ForgetTxHash(h)
-		if i > 0 {
-			ids = append(ids, mempool.TxIDDisplayHex(h))
-		}
+		txRelay.requests.ForgetTxHash(tx.TxHash())
+		txs = append(txs, tx)
 		return nil
 	})
-	if e.Deps.Pool == nil {
+	if e.Deps.Orphans == nil {
 		return
 	}
-	pm.processOrphanWork(ids, e, e.tip())
+	if gone := e.Deps.Orphans.EraseForBlock(txs); len(gone) > 0 {
+		for _, id := range gone {
+			txRelay.forgetOrphan(id)
+		}
+		applog.Debug("mempool", fmt.Sprintf("Erased %d orphan tx included or conflicted by block", len(gone)))
+	}
 }
 
 // invCount reads the entry count of an inv/getdata/notfound payload.

@@ -2352,7 +2352,7 @@ func Run(ctx context.Context, cfg Config) error {
 				pstbParents.PruneSpent(utxoCache)
 			}
 			admit := func(raw []byte) error {
-				return AdmitInboundTx(raw, consensus.ReorgPeerAddr, nil, nil, pool, orphans, utxoCache, txIx, rbStore, j, cfg.Network, peerFeeFilters.Max(), cfg.FullRBF, cfg.Standard, cfg.MempoolLimits)
+				return reorgAdmitTx(raw, pool, utxoCache, txIx, rbStore, j, cfg.Network, peerFeeFilters.Max(), cfg.FullRBF, cfg.Standard, cfg.MempoolLimits)
 			}
 			reorgView := func() consensus.PrevOutView {
 				return consensus.NewMempoolAdmissionWithUtxo(pool, pool, utxoCache, txIx, rbStore, j, cfg.Network).View
@@ -2486,9 +2486,9 @@ func Run(ctx context.Context, cfg Config) error {
 				if blockStore != nil && BodiesBehindHeaders(blockStore) {
 					return
 				}
-				// Forget tx requests for the block's txs (Core, net_processing.cpp:855)
-				// and retry the orphans whose parents it confirmed; accepted ones
-				// are relayed like any accepted orphan. No misbehaviour here.
+				// Forget tx requests for the block's txs and erase the orphans it
+				// includes or conflicts with (Core SyncTransaction,
+				// net_processing.cpp:833-859).
 				peerMgr.afterBlockTxRelay(blockRaw, soloTxEnv(pool, orphans, utxoCache, txIx, rbStore, j, cfg, nil))
 				if utxoCache != nil {
 					pstbParents.PruneSpent(utxoCache)

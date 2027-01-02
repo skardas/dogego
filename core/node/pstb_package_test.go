@@ -31,23 +31,32 @@ func TestPSTBParentCacheLimits(t *testing.T) {
 	c.now = func() time.Time { return now }
 	tick := func() { now = now.Add(time.Second) }
 
-	// Per peer: at most 10; the oldest entry of that peer goes first.
-	var first string
+	// Per peer: at most 10; a peer at the limit gets no new entry and keeps
+	// its old ones (Core pstbrelay.cpp Keep: "not keeping low-fee PSTB
+	// parent ... peer=%d already has %u", MAX_LOWFEE_PARENTS_PER_PEER).
+	var first, eleventh string
 	for i := 0; i < 12; i++ {
 		raw, tx := cacheTx(i, 10)
-		if i == 0 {
-			first = fmt.Sprintf("%x", reverse(tx.TxHash()))
+		id := fmt.Sprintf("%x", reverse(tx.TxHash()))
+		switch i {
+		case 0:
+			first = id
+		case 10:
+			eleventh = id
 		}
-		if !c.Add(raw, tx, "peerA") {
-			t.Fatal("add")
+		if got := c.Add(raw, tx, "peerA"); got != (i < pstbCacheMaxPerPeer) {
+			t.Fatalf("add %d: %v", i, got)
 		}
 		tick()
 	}
 	if n, _, per := c.Stats(); n != pstbCacheMaxPerPeer || per["peerA"] != pstbCacheMaxPerPeer {
 		t.Fatalf("per-peer limit: %d %v", n, per)
 	}
-	if c.Contains(first) {
-		t.Fatal("oldest entry of the peer not evicted")
+	if !c.Contains(first) {
+		t.Fatal("an old entry of the peer was evicted for a new one")
+	}
+	if c.Contains(eleventh) {
+		t.Fatal("entry over the per-peer limit cached")
 	}
 	// Total: at most 100 over many peers.
 	for i := 100; i < 400; i++ {
