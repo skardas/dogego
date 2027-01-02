@@ -6,6 +6,7 @@
 package node
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"dogego/chain"
@@ -34,10 +35,11 @@ func TestOnContiguousAdvanceIndexFiltersSkipsIBDBackfill(t *testing.T) {
 	}
 	bs := NewBlockStoreCtx(j, nil, params, raw, nil, nil)
 	bs.contiguousTip = 5
-	last := int64(-1)
+	var last atomic.Int64
+	last.Store(-1)
 	onContiguousAdvanceIndexFilters(bs, &last, 5, j, raw, nil, nil)
-	if last != -1 {
-		t.Fatalf("lastFilter=%d want -1 (IBD drip skipped; catch-up worker owns [0..cont])", last)
+	if got := last.Load(); got != -1 {
+		t.Fatalf("lastFilter=%d want -1 (IBD drip skipped; catch-up worker owns [0..cont])", got)
 	}
 }
 

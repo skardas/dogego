@@ -8,6 +8,7 @@ package node
 import (
 	"context"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"dogego/applog"
@@ -18,8 +19,8 @@ import (
 
 // startTxIndexCatchUpWorker indexes deferred tx/addr indexes in the background while body IBD
 // keeps Put-path indexing deferred. Yields to in-flight getdata, wallet history catch-up,
-// and heavy UTXO connect lag.
-func startTxIndexCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.RawBlockStore, lastTx *int64, downloadBusy func() bool, walletThrough func() int64) {
+// and heavy UTXO connect lag. lastTx is atomic so other goroutines can read it.
+func startTxIndexCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.RawBlockStore, lastTx *atomic.Int64, downloadBusy func() bool, walletThrough func() int64) {
 	if bs == nil || j == nil || raw == nil || lastTx == nil || bs.TxIndex == nil {
 		return
 	}
@@ -30,9 +31,9 @@ func startTxIndexCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *store.
 		// Resume from the persisted watermark (verified against the stored block there) so a
 		// restart does not re-read every block from height 0; Core keeps the same "best block
 		// indexed" locator for -txindex.
-		if *lastTx < 0 {
+		if lastTx.Load() < 0 {
 			if wm := resumeTxIndexWatermark(bs.TxIndex, j, raw); wm >= 0 {
-				*lastTx = wm
+				lastTx.Store(wm)
 				SetTxIndexThrough(wm)
 				applog.Line("index", "txindex catch-up resumes after height "+strconv.FormatInt(wm, 10))
 			}
@@ -66,13 +67,14 @@ func startTxIndexCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *store.
 
 // txIndexCatchUpBatch indexes the next batch of stored blocks after *lastTx and
 // reports whether stored blocks remain past the new watermark.
-func txIndexCatchUpBatch(bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.RawBlockStore, lastTx *int64, lastLog *time.Time) bool {
+func txIndexCatchUpBatch(bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.RawBlockStore, lastTx *atomic.Int64, lastLog *time.Time) bool {
 	cont := bs.ContiguousRawHeight()
 	if cont < 0 {
 		return false
 	}
-	from := *lastTx + 1
-	if *lastTx < 0 {
+	last := lastTx.Load()
+	from := last + 1
+	if last < 0 {
 		from = 0
 	}
 	if cont < from {
@@ -83,7 +85,7 @@ func txIndexCatchUpBatch(bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.R
 		to = cont
 	}
 	n := indexTxStoredRange(from, to, j, raw)
-	*lastTx = to
+	lastTx.Store(to)
 	SetTxIndexThrough(to)
 	_ = bs.TxIndex.SetIndexedThrough(to)
 	if n > 0 && (to == cont || time.Since(*lastLog) >= 10*time.Second) {

@@ -85,16 +85,19 @@ func (e *Extension) OnEnable(ctx context.Context, host extensions.Host) error {
 	if err != nil {
 		return err
 	}
+	// The sync goroutine gets its own copy of the stop channel. It must not read
+	// e.syncStop without the lock, because OnDisable sets it to nil.
+	stop := make(chan struct{})
 	e.mu.Lock()
 	e.store = st
 	e.host = host
-	e.syncStop = make(chan struct{})
+	e.syncStop = stop
 	e.mu.Unlock()
-	go e.finishEnable(host, dir)
+	go e.finishEnable(host, dir, stop)
 	return nil
 }
 
-func (e *Extension) finishEnable(host extensions.Host, dir string) {
+func (e *Extension) finishEnable(host extensions.Host, dir string, stop <-chan struct{}) {
 	vkDir := filepath.Join(dir, "vk")
 	if err := LoadVKDir(vkDir); err != nil {
 		host.Log("zkl2 vk load: " + err.Error())
@@ -103,7 +106,7 @@ func (e *Extension) finishEnable(host extensions.Host, dir string) {
 	}
 	host.Log("zkl2 enabled; scanning L1 for ZKDG anchors")
 	go e.scanRecentBlocks(host)
-	go e.runBackgroundSync()
+	go e.runBackgroundSync(stop)
 }
 
 func (e *Extension) OnDisable() error {

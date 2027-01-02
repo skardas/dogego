@@ -291,6 +291,7 @@ func TestRunPreflightWalletDatAutoDiscoverInvalidSkipped(t *testing.T) {
 	t.Setenv("DOGEGO_CORE_DATADIR", "")
 	t.Setenv("APPDATA", appData)
 	t.Setenv("HOME", t.TempDir())
+	turnOffGoTelemetry(t)
 
 	pr := RunPreflight(PreflightOptions{OfflineOnly: true})
 	if !pr.OK {
@@ -303,5 +304,27 @@ func TestRunPreflightWalletDatAutoDiscoverInvalidSkipped(t *testing.T) {
 		if strings.Contains(w, "wallet_dat_") {
 			t.Fatalf("unexpected wallet warning %q", w)
 		}
+	}
+}
+
+// turnOffGoTelemetry writes "off" to the go tool telemetry mode file in the
+// user config dir of the test HOME. RunPreflight runs "go version". With
+// telemetry on, that command starts a helper process that keeps writing to
+// <config>/go/telemetry after "go version" returns. Those late writes go into
+// the test TempDir and break its cleanup ("directory not empty").
+func turnOffGoTelemetry(t *testing.T) {
+	t.Helper()
+	// On Linux the config dir must come from HOME, not from the real XDG dir.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg, "go", "telemetry")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("off"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

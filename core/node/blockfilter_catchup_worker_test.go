@@ -7,6 +7,7 @@ package node
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,19 +53,20 @@ func TestBlockFilterCatchUpWorkerIndexesDuringIBD(t *testing.T) {
 	if err := txIx.SetIndexedThrough(10); err != nil {
 		t.Fatal(err)
 	}
-	last := int64(5)
+	var last atomic.Int64
+	last.Store(5)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startBlockFilterCatchUpWorker(ctx, bs, j, raw, filterIx, txIx, &last, nil, nil)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if last >= 10 {
+		if last.Load() >= 10 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if last < 10 {
-		t.Fatalf("lastFilter=%d want >=10 after catch-up worker", last)
+	if got := last.Load(); got < 10 {
+		t.Fatalf("lastFilter=%d want >=10 after catch-up worker", got)
 	}
 }
 
@@ -105,14 +107,15 @@ func TestBlockFilterCatchUpStopsAtTxIndexWatermark(t *testing.T) {
 	if err := txIx.SetIndexedThrough(7); err != nil {
 		t.Fatal(err)
 	}
-	last := int64(-1)
+	var last atomic.Int64
+	last.Store(-1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startBlockFilterCatchUpWorker(ctx, bs, j, raw, filterIx, txIx, &last, nil, nil)
 	time.Sleep(1500 * time.Millisecond)
 	cancel()
-	if last != 7 {
-		t.Fatalf("lastFilter=%d want 7 (tx index watermark)", last)
+	if got := last.Load(); got != 7 {
+		t.Fatalf("lastFilter=%d want 7 (tx index watermark)", got)
 	}
 }
 

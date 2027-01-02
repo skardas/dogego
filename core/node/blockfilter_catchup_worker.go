@@ -8,6 +8,7 @@ package node
 import (
 	"context"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"dogego/applog"
@@ -105,7 +106,8 @@ func resumeFilterIndexWatermark(filters *store.BlockFilterIndex, j *store.Header
 // startBlockFilterCatchUpWorker indexes deferred BIP158 filters in the background.
 // It yields while block download is in-flight, the local wallet is still catching up,
 // or UTXO connect lag is high so IBD write bandwidth stays on getdata / wallet / connect.
-func startBlockFilterCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.RawBlockStore, filters *store.BlockFilterIndex, txIx *store.TxIndex, lastFilter *int64, downloadBusy func() bool, walletThrough func() int64) {
+// lastFilter is atomic because the contiguous-advance callback also moves it.
+func startBlockFilterCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *store.HeaderJournal, raw *store.RawBlockStore, filters *store.BlockFilterIndex, txIx *store.TxIndex, lastFilter *atomic.Int64, downloadBusy func() bool, walletThrough func() int64) {
 	if bs == nil || j == nil || raw == nil || filters == nil || txIx == nil || lastFilter == nil {
 		return
 	}
@@ -114,9 +116,9 @@ func startBlockFilterCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *st
 		defer ticker.Stop()
 		var lastYieldLog time.Time
 		// Resume from the persisted watermark when the filter at that height is still stored.
-		if *lastFilter < 0 {
+		if lastFilter.Load() < 0 {
 			if wm := resumeFilterIndexWatermark(filters, j); wm >= 0 {
-				*lastFilter = wm
+				lastFilter.Store(wm)
 				SetFilterIndexThrough(wm)
 				applog.Line("index", "filter catch-up resumes after height "+strconv.FormatInt(wm, 10))
 			}
@@ -141,7 +143,7 @@ func startBlockFilterCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *st
 				if cont < 0 {
 					continue
 				}
-				last := *lastFilter
+				last := lastFilter.Load()
 				from := last + 1
 				if last < 0 {
 					from = 0
@@ -162,7 +164,7 @@ func startBlockFilterCatchUpWorker(ctx context.Context, bs *BlockStoreCtx, j *st
 					continue
 				}
 				indexBlockFiltersRange(from, to, j, raw, filters, txIx)
-				*lastFilter = to
+				lastFilter.Store(to)
 				SetFilterIndexThrough(to)
 				_ = filters.SetIndexedThrough(to)
 				if to-from+1 >= indexCatchUpBatchSize || to%256 == 0 {
