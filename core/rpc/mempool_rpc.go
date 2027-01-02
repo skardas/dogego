@@ -7,6 +7,7 @@ package rpc
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +17,42 @@ import (
 	"dogego/wire"
 )
 
+// entryPriority holds Core CTxMemPoolEntry::GetPriority at the entry height
+// (startingpriority) and at the chain tip (currentpriority).
+type entryPriority struct {
+	starting, current float64
+}
+
+// coreDoubleJSON writes v the way Core UniValue::setFloat does
+// (std::setprecision(16), the %.16g format).
+func coreDoubleJSON(v float64) json.Number {
+	return json.Number(strconv.FormatFloat(v, 'g', 16, 64))
+}
+
+// mempoolEntryPriority is Core entryToJSON startingpriority and
+// currentpriority (rpc/blockchain.cpp): GetPriority(entry height) and
+// GetPriority(chainActive.Height()), with the entry priority and the
+// in-chain input value taken from the coins confirmed at the entry height
+// (coins.cpp CCoinsViewCache::GetPriority) and nModSize from the mempool
+// size (txmempool.cpp).
+func mempoolEntryPriority(tx *wire.Tx, view consensus.PrevOutView, entryHeight, tipHeight int64) entryPriority {
+	if tx == nil || view == nil {
+		return entryPriority{}
+	}
+	size := consensus.MempoolTxSize(tx, view)
+	pr := entryPriority{starting: consensus.TxPriorityAt(tx, view, entryHeight, entryHeight, size)}
+	pr.current = pr.starting
+	if tipHeight >= 0 {
+		pr.current = consensus.TxPriorityAt(tx, view, entryHeight, tipHeight, size)
+	}
+	return pr
+}
+
 func mempoolEntryJSON(e mempool.MemPoolVerboseEntry, report consensus.PackageFeeReport, pkg mempool.PackageStats, bip125 bool, feeDeltaKoinu int64) map[string]interface{} {
+	return mempoolEntryJSONPriority(e, report, pkg, bip125, feeDeltaKoinu, entryPriority{})
+}
+
+func mempoolEntryJSONPriority(e mempool.MemPoolVerboseEntry, report consensus.PackageFeeReport, pkg mempool.PackageStats, bip125 bool, feeDeltaKoinu int64, pri entryPriority) map[string]interface{} {
 	deps := make([]interface{}, len(e.Depends))
 	for i, d := range e.Depends {
 		deps[i] = d
@@ -61,8 +97,8 @@ func mempoolEntryJSON(e mempool.MemPoolVerboseEntry, report consensus.PackageFee
 		"fee_rate":                   effRate,
 		"time":                       entryTime,
 		"height":                     e.Height,
-		"startingpriority":           0,
-		"currentpriority":            0,
+		"startingpriority":           coreDoubleJSON(pri.starting),
+		"currentpriority":            coreDoubleJSON(pri.current),
 		"descendantcount":            pkg.DescendantCount,
 		"descendantsize":             pkg.DescendantSize,
 		"descendantfees":             pkg.DescendantFeesKoinu,
@@ -78,7 +114,7 @@ func mempoolEntryJSON(e mempool.MemPoolVerboseEntry, report consensus.PackageFee
 	}
 }
 
-func mempoolEntryWithFees(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, e mempool.MemPoolVerboseEntry) map[string]interface{} {
+func mempoolEntryWithFees(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, paths *DataPaths, e mempool.MemPoolVerboseEntry) map[string]interface{} {
 	view := mempoolAdmissionView(pool, txIndex, blocks)
 	var pkg mempool.PackageStats
 	var report consensus.PackageFeeReport
@@ -98,12 +134,22 @@ func mempoolEntryWithFees(pool *mempool.Pool, txIndex *store.TxIndex, blocks *st
 	if err != nil {
 		return mempoolEntryJSON(e, report, pkg, false, feeDelta)
 	}
+	var pri entryPriority
 	if view != nil {
 		if r, err := consensus.PackageFeeReportForTx(tx, pool, view); err == nil {
 			report = r
 		}
 	}
-	return mempoolEntryJSON(e, report, pkg, mempoolTxReplaceable(pool, tx), feeDelta)
+	// Priority needs the confirmation height of every input: read it from
+	// the UTXO set when there is one (the block template view).
+	if pview := bumpFeePrevOutView(pool, paths, txIndex, blocks); pview != nil {
+		tip := int64(-1)
+		if paths != nil && paths.Utxo != nil {
+			tip = paths.Utxo.TipHeight()
+		}
+		pri = mempoolEntryPriority(tx, pview, e.Height, tip)
+	}
+	return mempoolEntryJSONPriority(e, report, pkg, mempoolTxReplaceable(pool, tx), feeDelta, pri)
 }
 
 // mempoolTxReplaceable mirrors Core IsRBFOptIn for a pooled tx: it is BIP125
@@ -148,6 +194,10 @@ func mempoolTxReplaceable(pool *mempool.Pool, tx *wire.Tx) bool {
 }
 
 func execGetRawMempool(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, params []json.RawMessage) (result interface{}, errCode int, errMsg string) {
+	return execGetRawMempoolPaths(pool, txIndex, blocks, nil, params)
+}
+
+func execGetRawMempoolPaths(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, paths *DataPaths, params []json.RawMessage) (result interface{}, errCode int, errMsg string) {
 	if pool == nil {
 		return nil, -18, "getrawmempool: mempool not available"
 	}
@@ -180,7 +230,7 @@ func execGetRawMempool(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store
 	// Core getrawmempool verbose=true returns a JSON object keyed by txid (not an array).
 	out := make(map[string]interface{}, len(entries))
 	for _, e := range entries {
-		out[e.TxID] = mempoolEntryWithFees(pool, txIndex, blocks, e)
+		out[e.TxID] = mempoolEntryWithFees(pool, txIndex, blocks, paths, e)
 	}
 	return out, 0, ""
 }
@@ -200,13 +250,15 @@ func execGetMempoolInfo(pool *mempool.Pool, txIndex *store.TxIndex, blocks *stor
 	_ = txIndex
 	_ = blocks
 	totalFee := 0.0
+	// mempoolminfee is Core mempool.GetMinFee(maxmempool): the rolling floor
+	// only, 0 until the pool has evicted (rpc/blockchain.cpp:1405).
 	res := map[string]interface{}{
 		"loaded":              true,
 		"size":                n,
 		"bytes":               b,
 		"usage":               b,
 		"maxmempool":          maxMempool,
-		"mempoolminfee":       effectiveMin,
+		"mempoolminfee":       float64(rollingMinKoinu) / 1e8,
 		"minrelaytxfee":       configuredMin,
 		"incrementalrelayfee": float64(consensus.IncrementalRelayFeePerKB()) / 1e8,
 		"mempoolexpiry":       pool.ExpiryHours(),
@@ -216,6 +268,8 @@ func execGetMempoolInfo(pool *mempool.Pool, txIndex *store.TxIndex, blocks *stor
 		"total_fee":           totalFee,
 		"mempool_sequence":    int64(pool.ChangeSequence()),
 		"dogego_orphans":      orphanCount,
+		// The floor this node applies: max(minrelaytxfee, rolling floor).
+		"dogego_effective_minfee": effectiveMin,
 	}
 	if maxOrphan > 0 {
 		res["dogego_max_orphan_tx"] = maxOrphan
@@ -300,6 +354,10 @@ func mempoolTxNotFoundCode(err error) (int, string) {
 }
 
 func execGetMempoolEntry(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, params []json.RawMessage) (interface{}, int, string) {
+	return execGetMempoolEntryPaths(pool, txIndex, blocks, nil, params)
+}
+
+func execGetMempoolEntryPaths(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, paths *DataPaths, params []json.RawMessage) (interface{}, int, string) {
 	if pool == nil {
 		return nil, -18, "getmempoolentry: mempool not available"
 	}
@@ -315,10 +373,14 @@ func execGetMempoolEntry(pool *mempool.Pool, txIndex *store.TxIndex, blocks *sto
 		code, msg := mempoolTxNotFoundCode(err)
 		return nil, code, msg
 	}
-	return mempoolEntryWithFees(pool, txIndex, blocks, e), 0, ""
+	return mempoolEntryWithFees(pool, txIndex, blocks, paths, e), 0, ""
 }
 
 func execGetMempoolAncestors(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, params []json.RawMessage) (interface{}, int, string) {
+	return execGetMempoolAncestorsPaths(pool, txIndex, blocks, nil, params)
+}
+
+func execGetMempoolAncestorsPaths(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, paths *DataPaths, params []json.RawMessage) (interface{}, int, string) {
 	if pool == nil {
 		return nil, -18, "getmempoolancestors: mempool not available"
 	}
@@ -362,12 +424,16 @@ func execGetMempoolAncestors(pool *mempool.Pool, txIndex *store.TxIndex, blocks 
 		if err != nil {
 			continue
 		}
-		out[id] = mempoolEntryWithFees(pool, txIndex, blocks, e)
+		out[id] = mempoolEntryWithFees(pool, txIndex, blocks, paths, e)
 	}
 	return out, 0, ""
 }
 
 func execGetMempoolDescendants(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, params []json.RawMessage) (interface{}, int, string) {
+	return execGetMempoolDescendantsPaths(pool, txIndex, blocks, nil, params)
+}
+
+func execGetMempoolDescendantsPaths(pool *mempool.Pool, txIndex *store.TxIndex, blocks *store.RawBlockStore, paths *DataPaths, params []json.RawMessage) (interface{}, int, string) {
 	if pool == nil {
 		return nil, -18, "getmempooldescendants: mempool not available"
 	}
@@ -411,7 +477,7 @@ func execGetMempoolDescendants(pool *mempool.Pool, txIndex *store.TxIndex, block
 		if err != nil {
 			continue
 		}
-		out[id] = mempoolEntryWithFees(pool, txIndex, blocks, e)
+		out[id] = mempoolEntryWithFees(pool, txIndex, blocks, paths, e)
 	}
 	return out, 0, ""
 }

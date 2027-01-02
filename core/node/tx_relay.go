@@ -714,26 +714,31 @@ func (pm *PeerMgr) processOrphanWork(parents []string, e txMsgEnv, tip string) {
 	}
 }
 
-// afterBlockTxRelay runs after a block is stored: tracked announcements of
-// its txs are forgotten (net_processing.cpp:855) and orphans that spend its
-// txs are tried again; accepted ones are relayed.
+// afterBlockTxRelay runs after a block is stored. It is Core
+// PeerLogicValidation::SyncTransaction for each tx of a connected block
+// (net_processing.cpp:833-859): orphans included in the block or in
+// conflict with it are erased, and tracked announcements of its txs are
+// forgotten. Core does not retry the orphans whose parents the block
+// confirmed; they wait in the orphan pool like any other orphan.
 func (pm *PeerMgr) afterBlockTxRelay(blockRaw []byte, e txMsgEnv) {
 	if len(blockRaw) < 80 {
 		return
 	}
-	var ids []string
+	var txs []*wire.Tx
 	_ = wire.ForEachBlockTx(blockRaw, func(i uint32, tx *wire.Tx) error {
-		h := tx.TxHash()
-		txRelay.requests.ForgetTxHash(h)
-		if i > 0 {
-			ids = append(ids, mempool.TxIDDisplayHex(h))
-		}
+		txRelay.requests.ForgetTxHash(tx.TxHash())
+		txs = append(txs, tx)
 		return nil
 	})
-	if e.Deps.Pool == nil {
+	if e.Deps.Orphans == nil {
 		return
 	}
-	pm.processOrphanWork(ids, e, e.tip())
+	if gone := e.Deps.Orphans.EraseForBlock(txs); len(gone) > 0 {
+		for _, id := range gone {
+			txRelay.forgetOrphan(id)
+		}
+		applog.Debug("mempool", fmt.Sprintf("Erased %d orphan tx included or conflicted by block", len(gone)))
+	}
 }
 
 // invCount reads the entry count of an inv/getdata/notfound payload.

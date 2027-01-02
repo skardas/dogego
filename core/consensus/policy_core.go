@@ -182,8 +182,11 @@ func TxPriorityAt(tx *wire.Tx, view PrevOutView, entryHeight, atHeight int64, vs
 	if mod := CalculateModifiedSize(tx, 0); mod > 0 {
 		entry = inputs / float64(mod)
 	}
-	if mod := CalculateModifiedSize(tx, vsize); mod > 0 && atHeight > entryHeight {
-		entry += float64(atHeight-entryHeight) * float64(inChainValue) / float64(mod)
+	// Core GetPriority takes (currentHeight - entryHeight) on unsigned ints
+	// (txmempool.cpp CTxMemPoolEntry::GetPriority), so a height below the
+	// entry height wraps to a large number instead of going negative.
+	if mod := CalculateModifiedSize(tx, vsize); mod > 0 && atHeight != entryHeight {
+		entry += float64(uint32(atHeight)-uint32(entryHeight)) * float64(inChainValue) / float64(mod)
 	}
 	if entry < 0 {
 		return 0

@@ -109,17 +109,19 @@ func evalCheckSig(tx *wire.Tx, idx int, subscript []byte, sig, pubKey []byte, fl
 		}
 		return false, ScriptErrOK
 	}
-	pub, err := secp256k1.ParsePubKey(pubKey)
-	if err != nil {
-		return false, ScriptErrOK
-	}
 	digest, err := wire.CalcSignatureHashLegacy(subscript, hashType, tx, idx)
 	if err != nil {
 		return false, ScriptErrEvalFalse
 	}
 	strictDER := flags&(ScriptVerifyDERSig|ScriptVerifyLowS|ScriptVerifyStrictEnc) != 0
 	var valid bool
-	if strictDER {
+	// Core CPubKey::Verify fails for a key that does not parse, and EvalScript
+	// then applies NULLFAIL to the non-empty signature (interpreter.cpp
+	// OP_CHECKSIG). So a bad key is a failed check, not a silent false.
+	pub, perr := secp256k1.ParsePubKey(pubKey)
+	if perr != nil {
+		valid = false
+	} else if strictDER {
 		valid = verifyECDSASignatureStrict(sigBytes, digest[:], pub)
 	} else {
 		valid = verifyECDSASignatureLax(sigBytes, digest[:], pub)

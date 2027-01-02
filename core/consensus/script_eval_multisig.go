@@ -54,13 +54,18 @@ func evalCheckMultiSig(stack [][]byte, flags ScriptVerifyFlags, checker ScriptSi
 	for ok && sigsLeft > 0 {
 		sig := stack[len(stack)-isig]
 		pub := stack[len(stack)-ikey]
-		if err := checkPubKeyEncoding(pub, flags); err != ScriptErrOK {
-			return stack, err
-		}
+		// Core checks the signature encoding first, then the pubkey
+		// encoding (interpreter.cpp OP_CHECKMULTISIG).
 		if err := checkSignatureEncoding(sig, flags); err != nil {
 			return stack, scriptErrFromSigEncoding(err)
 		}
-		valid, serr := checker.CheckSig(sig, pub, flags)
+		if err := checkPubKeyEncoding(pub, flags); err != ScriptErrOK {
+			return stack, err
+		}
+		// A signature that does not match this key is not an error here: Core
+		// moves on to the next key and applies NULLFAIL only after the loop,
+		// to the signatures left when the whole check fails.
+		valid, serr := checker.CheckSig(sig, pub, flags&^ScriptVerifyNullFail)
 		if serr != ScriptErrOK {
 			return stack, serr
 		}

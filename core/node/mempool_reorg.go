@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"dogego/applog"
+	"dogego/chain"
 	"dogego/consensus"
 	"dogego/mempool"
 	"dogego/pow"
@@ -26,17 +27,24 @@ const (
 // CollectDisconnectedTxRaws gathers non-coinbase transaction raw bytes from stored
 // bodies at heights (fromHeight+1)..tipHeight inclusive (keepThrough+1 .. tip).
 //
-// Order matches Core DisconnectTipBlock: tip-down by height, then reverse non-coinbase
-// order within each block (children before parents; orphan promote resolves).
-// Missing or unreadable bodies are skipped. Collection stops at maxDisconnectedResurrectTxs
-// or maxDisconnectedResurrectBytes.
+// Bodies are read tip-down, so the caps keep the txs of the highest blocks.
+// The result lists parents before children: lower blocks first, and each
+// block in its own order. Core DisconnectTip re-adds a block's txs in block
+// order while the blocks below it are still connected (validation.cpp:2292),
+// so a child finds its parent either confirmed or already in the mempool;
+// DogeGo re-adds all txs after the rewind, so the same parents-first order
+// gives the same result without the orphan pool (Core passes no
+// pfMissingInputs there). Missing or unreadable bodies are skipped.
+// Collection stops at maxDisconnectedResurrectTxs or
+// maxDisconnectedResurrectBytes.
 func CollectDisconnectedTxRaws(j *store.HeaderJournal, raw *store.RawBlockStore, fromHeight, tipHeight int64) [][]byte {
 	if j == nil || raw == nil || tipHeight <= fromHeight {
 		return nil
 	}
-	var out [][]byte
-	var totalBytes int
-	for h := tipHeight; h > fromHeight; h-- {
+	var blocks [][][]byte // tip-down
+	var total, totalBytes int
+	full := false
+	for h := tipHeight; h > fromHeight && !full; h-- {
 		h80, err := j.ReadHeaderAt(h)
 		if err != nil || len(h80) < 80 {
 			continue
@@ -58,24 +66,31 @@ func CollectDisconnectedTxRaws(j *store.HeaderJournal, raw *store.RawBlockStore,
 			nonCB = append(nonCB, ser)
 			return nil
 		})
-		for i := len(nonCB) - 1; i >= 0; i-- {
-			ser := nonCB[i]
-			if len(out) >= maxDisconnectedResurrectTxs {
-				return out
+		// Under the caps a block keeps its last txs, so that what is kept
+		// still has its in-block parents whenever they fit.
+		start := len(nonCB)
+		for start > 0 {
+			ser := nonCB[start-1]
+			if total >= maxDisconnectedResurrectTxs || totalBytes+len(ser) > maxDisconnectedResurrectBytes {
+				full = true
+				break
 			}
-			if totalBytes+len(ser) > maxDisconnectedResurrectBytes {
-				return out
-			}
-			out = append(out, ser)
+			total++
 			totalBytes += len(ser)
+			start--
 		}
+		blocks = append(blocks, nonCB[start:])
+	}
+	var out [][]byte
+	for i := len(blocks) - 1; i >= 0; i-- {
+		out = append(out, blocks[i]...)
 	}
 	return out
 }
 
 // ResurrectDisconnectedMempoolTxs re-admits disconnected transaction raws into the mempool
 // (Core-style resurrection after reorg / truncate). Callers should pass raws from
-// CollectDisconnectedTxRaws (tip-down, reverse within block).
+// CollectDisconnectedTxRaws (parents first).
 //
 // For each raw: skip if already in pool; otherwise call admit. ErrOrphanTx counts as
 // accepted (stored pending parents). Other admit errors count as skipped.
@@ -136,4 +151,12 @@ func resurrectDisconnectedAndLimit(pool *mempool.Pool, orphans *mempool.OrphanPo
 		applog.Line("mempool", fmt.Sprintf("reorg resurrect: mempool limit removed %d transaction(s)", len(gone)))
 	}
 	return accepted, skipped
+}
+
+// reorgAdmitTx re-adds one tx of a disconnected block. Core DisconnectTip
+// calls AcceptToMemoryPool with pfMissingInputs = NULL (validation.cpp:
+// 2292-2301), so the tx never enters the orphan pool and no orphan is
+// retried: no orphan pool is passed here.
+func reorgAdmitTx(raw []byte, pool *mempool.Pool, utxo consensus.UtxoOutpointSource, txIx *store.TxIndex, rb *store.RawBlockStore, j consensus.HeaderChain, net chain.Network, peerFeeFilter uint64, fullRBF bool, standard consensus.StandardPolicy, limits consensus.MempoolRelayLimits) error {
+	return AdmitInboundTx(raw, consensus.ReorgPeerAddr, nil, nil, pool, nil, utxo, txIx, rb, j, net, peerFeeFilter, fullRBF, standard, limits)
 }

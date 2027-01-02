@@ -2213,7 +2213,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		setResult(blockHeaderJSON(j, h80, height, cw, auxJ, chainTip))
 		return out
 	case "getrawmempool":
-		res, code, msg := execGetRawMempool(pool, txIndex, raw, params)
+		res, code, msg := execGetRawMempoolPaths(pool, txIndex, raw, paths, params)
 		if code != 0 {
 			setErr(code, msg)
 			return out
@@ -2221,7 +2221,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		setResult(res)
 		return out
 	case "getmempoolancestors":
-		res, code, msg := execGetMempoolAncestors(pool, txIndex, raw, params)
+		res, code, msg := execGetMempoolAncestorsPaths(pool, txIndex, raw, paths, params)
 		if code != 0 {
 			setErr(code, msg)
 			return out
@@ -2229,7 +2229,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		setResult(res)
 		return out
 	case "getmempooldescendants":
-		res, code, msg := execGetMempoolDescendants(pool, txIndex, raw, params)
+		res, code, msg := execGetMempoolDescendantsPaths(pool, txIndex, raw, paths, params)
 		if code != 0 {
 			setErr(code, msg)
 			return out
@@ -2237,7 +2237,7 @@ func dispatchRequest(chainName string, j HeaderJournal, pool *mempool.Pool, path
 		setResult(res)
 		return out
 	case "getmempoolentry":
-		res, code, msg := execGetMempoolEntry(pool, txIndex, raw, params)
+		res, code, msg := execGetMempoolEntryPaths(pool, txIndex, raw, paths, params)
 		if code != 0 {
 			setErr(code, msg)
 			return out
