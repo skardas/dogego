@@ -69,6 +69,11 @@ type RawBlockStore struct {
 	// blkSeenAt caches a successful Stat of blkNNNNN.dat (guarded by mu). Has
 	// was one Stat per height, so a genesis walk of 6M heights held mu for an hour.
 	blkSeenAt map[uint32]time.Time
+	// writeMu is held shared by every Put while it writes a body (to RAM or disk)
+	// and held alone by RemoveIfUnreadable. So a body that is being written is
+	// never judged unreadable and removed halfway (Core writes the block before
+	// it marks it as stored, and never deletes one on a short read).
+	writeMu sync.RWMutex
 	// removeGen changes on every Remove; contigMemo is only reused while it matches.
 	removeGen  atomic.Uint64
 	contigMemo atomic.Pointer[rawContigMemo]
@@ -276,6 +281,7 @@ func (s *RawBlockStore) putInternal(hashLE [32]byte, raw []byte, revalidate bool
 			return fmt.Errorf("block validate: %w", err)
 		}
 	}
+	s.writeMu.RLock()
 	s.mu.Lock()
 	had := s.hasLocked(hashLE)
 	if s.writeBehind != nil && s.writeBehind.has(hashLE) {
@@ -283,6 +289,7 @@ func (s *RawBlockStore) putInternal(hashLE [32]byte, raw []byte, revalidate bool
 	}
 	if err := s.ensureManifestLocked(); err != nil {
 		s.mu.Unlock()
+		s.writeMu.RUnlock()
 		return err
 	}
 	layout := s.opts.Layout
@@ -296,6 +303,7 @@ func (s *RawBlockStore) putInternal(hashLE [32]byte, raw []byte, revalidate bool
 	if useBehind {
 		s.mu.Unlock()
 		if had {
+			s.writeMu.RUnlock()
 			return nil
 		}
 		putErr = s.writeBehind.stage(hashLE, raw)
@@ -319,6 +327,7 @@ func (s *RawBlockStore) putInternal(hashLE [32]byte, raw []byte, revalidate bool
 		s.mu.Unlock()
 		putErr = s.putPerFile(hashLE, raw)
 	}
+	s.writeMu.RUnlock()
 	if putErr != nil {
 		return putErr
 	}

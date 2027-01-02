@@ -1534,8 +1534,12 @@ func (c *BlockStoreCtx) tryConnectContiguousFrontierSteps(maxSteps int) {
 				if shouldLogConnectFailure(next) {
 					applog.Line("block", fmt.Sprintf("connect height %d: load raw block: %v", next, err))
 				}
-				if strings.Contains(err.Error(), "hash mismatch") || strings.Contains(err.Error(), "block not in store") {
+				if strings.Contains(err.Error(), "hash mismatch") {
 					_ = c.Raw.Remove(id)
+				} else if strings.Contains(err.Error(), "block not in store") {
+					// Nothing readable was there. Clear only what is left of it:
+					// a body stored since the failed Get is kept.
+					_, _ = c.Raw.RemoveIfUnreadable(id, store.MinRawBlockBytes(c.chainNet(), next))
 				}
 				c.recoverBodiesOnConnectGap(next)
 				return

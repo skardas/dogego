@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"dogego/chain"
 	"dogego/pow"
@@ -175,5 +176,85 @@ func TestConnectBodyGapHeight(t *testing.T) {
 	bs := NewBlockStoreCtx(j, nil, params, rs, nil, store.NewUtxoCache())
 	if got := ConnectBodyGapHeight(bs); got != 0 {
 		t.Fatalf("gap=%d want 0 without genesis body", got)
+	}
+}
+
+// The connect frontier can see the tip connected before submitblock stores its
+// body (submitblock connects, then calls Put). The gap purge at that height must
+// not remove the body that Put stores while the purge runs. Before the fix the
+// purge found no full body, the Put landed, then "Has" saw the new body and the
+// purge deleted it; the next block failed with "missing ancestor raw blocks".
+func TestPurgeUnreadableBodyAtHeightKeepsBodyStoredMeanwhile(t *testing.T) {
+	for _, behind := range []bool{false, true} {
+		name := "direct"
+		if behind {
+			name = "writebehind"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			g80, err := pow.Header80()
+			if err != nil {
+				t.Fatal(err)
+			}
+			genesisRaw := store.MakeTestBlockRaw(t, g80[:])
+			j, err := store.OpenHeaderJournal(filepath.Join(dir, "headers.bin"), genesisRaw[:80])
+			if err != nil {
+				t.Fatal(err)
+			}
+			h1 := append([]byte(nil), genesisRaw[:80]...)
+			gHash := pow.BlockHashLE(genesisRaw[:80])
+			copy(h1[4:36], gHash[:])
+			body1 := store.MakeTestBlockRaw(t, h1)
+			if err := j.AppendHeaders([][]byte{body1[:80]}); err != nil {
+				t.Fatal(err)
+			}
+			rs, err := store.OpenRawBlockStoreWithOpts(dir, store.BlockStorageOpts{Layout: store.BlockLayoutPerFile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if behind {
+				rs.EnableWriteBehind()
+			}
+			defer rs.Close()
+			if err := rs.Put(gHash, genesisRaw); err != nil {
+				t.Fatal(err)
+			}
+			params, err := chain.ParamsFor(chain.Regtest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bs := NewBlockStoreCtx(j, nil, params, rs, nil, store.NewUtxoCache())
+			hash1 := pow.BlockHashLE(body1[:80])
+
+			putDone := make(chan error, 1)
+			store.SetRemoveUnreadableHookForTest(func() {
+				// submitblock: ConnectSubmittedBlock returned, now Put.
+				go func() { putDone <- rs.Put(hash1, body1) }()
+				select {
+				case err := <-putDone:
+					putDone <- err
+				case <-time.After(300 * time.Millisecond):
+				}
+			})
+			defer store.SetRemoveUnreadableHookForTest(nil)
+
+			removed, err := bs.purgeUnreadableBodyAtHeight(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-putDone; err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			if removed {
+				t.Fatal("gap purge removed the body stored while it ran")
+			}
+			_ = rs.Flush()
+			if !store.HasStoredBodyAtHeight(j, rs, 1, params.Net) {
+				t.Fatal("height 1 body stored during the purge is gone")
+			}
+			if !bs.hasAncestorBlockBodies(2) {
+				t.Fatal("next block would fail: missing ancestor raw blocks through height 1")
+			}
+		})
 	}
 }

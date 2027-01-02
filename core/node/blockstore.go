@@ -632,21 +632,14 @@ func (c *BlockStoreCtx) purgeUnreadableBodyAtHeight(height int64) (bool, error) 
 	if c == nil || c.Journal == nil || c.Raw == nil || height < 0 {
 		return false, nil
 	}
-	if store.HasStoredBodyAtHeight(c.Journal, c.Raw, height, c.chainNet()) {
-		return false, nil
-	}
 	h80, err := c.Journal.ReadHeaderAt(height)
 	if err != nil {
 		return false, err
 	}
-	hashLE := pow.BlockHashLE(h80)
-	if !c.Raw.Has(hashLE) {
-		return false, nil
-	}
-	if err := c.Raw.Remove(hashLE); err != nil {
-		return false, err
-	}
-	return true, nil
+	// Check and remove in one step. A separate "no full body" check and then
+	// "Has" check let a submitblock Put land in between, and the fresh body
+	// was removed as unreadable.
+	return c.Raw.RemoveIfUnreadable(pow.BlockHashLE(h80), store.MinRawBlockBytes(c.chainNet(), height))
 }
 
 // rawBodyPresent reports whether a full block payload is already durable on disk.

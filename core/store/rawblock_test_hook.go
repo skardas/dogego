@@ -7,6 +7,7 @@ package store
 
 import (
 	"errors"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,3 +25,17 @@ func SetAbortBeforeRawPutRenameForTest(v bool) { abortBeforeRawPutRename = v }
 
 // StallAfterRawPutTmpWriteForTest blocks Put after .tmp write until the process is killed.
 func StallAfterRawPutTmpWriteForTest(d time.Duration) { stallAfterRawPutTmpWrite = d }
+
+// removeUnreadableCheckedHook runs inside RemoveIfUnreadable after it found no
+// full body and before it looks for anything to remove (tests only).
+var removeUnreadableCheckedHook atomic.Pointer[func()]
+
+// SetRemoveUnreadableHookForTest sets removeUnreadableCheckedHook (store + node tests).
+// Pass nil to clear it.
+func SetRemoveUnreadableHookForTest(fn func()) {
+	if fn == nil {
+		removeUnreadableCheckedHook.Store(nil)
+		return
+	}
+	removeUnreadableCheckedHook.Store(&fn)
+}
