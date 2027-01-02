@@ -140,12 +140,43 @@ func purgeRawBodyIfUnreadable(j *HeaderJournal, raw *RawBlockStore, hashLE [32]b
 			height = h
 		}
 	}
-	min := MinRawBlockBytes(net, height)
-	if raw.HasStoredBody(hashLE, min) {
-		return false, -1, nil
-	}
-	if err := raw.Remove(hashLE); err != nil {
+	removed, err := raw.RemoveIfUnreadable(hashLE, MinRawBlockBytes(net, height))
+	if err != nil {
 		return false, -1, fmt.Errorf("remove %x: %w", hashLE[:4], err)
 	}
+	if !removed {
+		return false, -1, nil
+	}
 	return true, height, nil
+}
+
+// RemoveIfUnreadable removes the body of hashLE only when something is stored for
+// it (a file, a locator or a RAM copy) and it is not a full body of at least
+// minBytes. It reports whether it removed anything.
+//
+// The check and the remove run under writeMu, so no Put can run in between. A
+// check that sees nothing, followed by a Put, followed by a remove, used to
+// delete the body that had just been written (the connect frontier saw the tip
+// block before submitblock stored it).
+func (s *RawBlockStore) RemoveIfUnreadable(hashLE [32]byte, minBytes int) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.HasStoredBody(hashLE, minBytes) {
+		return false, nil
+	}
+	if hook := removeUnreadableCheckedHook.Load(); hook != nil {
+		(*hook)()
+	}
+	if !s.Has(hashLE) {
+		if _, ok, _ := s.lookupBlockLocator(hashLE); !ok {
+			return false, nil
+		}
+	}
+	if err := s.Remove(hashLE); err != nil {
+		return false, err
+	}
+	return true, nil
 }
