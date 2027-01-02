@@ -64,8 +64,10 @@ func SelectBlockTemplateTxs(pool *mempool.Pool, view PrevOutView, maxBlockWeight
 // checks them again for this height, so a tx admitted under other rules
 // (an activation edge, a reorg) cannot make the block invalid.
 type TemplateTarget struct {
-	Height int64
-	Net    chain.Network
+	// ExcludeWitness is a miner preference, independent of activation.
+	ExcludeWitness bool
+	Height         int64
+	Net            chain.Network
 	// Journal is retained for callers building a template.
 	Journal HeaderChain
 	// lockTimeCutoff is Core nLockTimeCutoff: the median time past of the
@@ -103,7 +105,7 @@ func templateTxAllowed(tx *wire.Tx, spent []PrevOut, t *TemplateTarget) bool {
 	if err := CheckTransactionFlags(tx, true, flags); err != nil {
 		return false
 	}
-	if tx.HasWitness() && flags&ScriptVerifyP2MR == 0 {
+	if tx.HasWitness() && (t.ExcludeWitness || flags&ScriptVerifyP2MR == 0) {
 		return false
 	}
 	// A pre-activation pool may contain witness programs spent as legacy

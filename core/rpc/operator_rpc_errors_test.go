@@ -1213,13 +1213,21 @@ func TestOperatorRPCErrorCodesGolden(t *testing.T) {
 			t.Fatalf("code=%d msg=%q", code, msg)
 		}
 	})
-	t.Run("getblocktemplate_segwit_rules_rejected", func(t *testing.T) {
-		j := &memJournal{tip: 0, best: "b", gen: "g", count: 1, hdrs: [][]byte{make([]byte, 80)}}
-		_, code, msg := execGetBlockTemplate(j, nil, nil, nil, nil, "testnet", 0, []json.RawMessage{
+	t.Run("getblocktemplate_segwit_before_activation", func(t *testing.T) {
+		h, err := pow.Header80()
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := &memJournal{tip: 0, best: "b", gen: "g", count: 1, hdrs: [][]byte{h[:]}}
+		res, code, msg := execGetBlockTemplate(j, nil, nil, nil, nil, "testnet", 0, []json.RawMessage{
 			json.RawMessage(`{"rules":["segwit"]}`),
 		})
-		if code != -8 || !strings.Contains(msg, "segwit") {
+		if code != 0 || msg != "" {
 			t.Fatalf("code=%d msg=%q", code, msg)
+		}
+		m := res.(map[string]interface{})
+		if _, ok := m["default_witness_commitment"]; ok || strings.Contains(fmt.Sprint(m["rules"]), "segwit") {
+			t.Fatalf("witness enabled before activation: %v", m)
 		}
 	})
 	t.Run("setwalletflag_wrong_arg_count", func(t *testing.T) {

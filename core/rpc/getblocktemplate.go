@@ -64,16 +64,9 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	}
 	next := tip + 1
 	net := networkFromChainName(chainName)
-	// DIP-P2MR activates SegWit: before that height the segwit rule is
-	// refused (Core IsWitnessEnabled false); from it the client must
-	// support segwit, as in Core ("!segwit").
+	// As in Core, "segwit" advertises a client capability. It does not
+	// activate witness rules or require the client to mine witness spends.
 	p2mrActive := consensus.P2MRActive(next, net)
-	if clientSegwit && !p2mrActive {
-		return nil, -8, "getblocktemplate: segwit rules are disabled on Dogecoin until DIP-P2MR activates (matches Core IsWitnessEnabled)"
-	}
-	if p2mrActive && !clientSegwit {
-		return nil, -8, "getblocktemplate: support for 'segwit' rule requires explicit client support (DIP-P2MR is active)"
-	}
 	prevHash := pow.BlockHashHex(h80[:])
 	mtp, err := medianTimePastAfterPrev(j, tip)
 	if err != nil {
@@ -109,7 +102,7 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	if paths != nil && paths.BlockMaxWeight > 0 {
 		assemblerWeight = paths.BlockMaxWeight
 	}
-	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, assemblerWeight, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j)})
+	sel, _ := consensus.SelectBlockTemplateTxsAt(pool, view, assemblerWeight, consensus.TemplateTarget{Height: next, Net: net, Journal: templateJournal(j), ExcludeWitness: !clientSegwit})
 	txEntries := make([]interface{}, 0, len(sel.Txs))
 	for _, tx := range sel.Txs {
 		deps := make([]interface{}, len(tx.Depends))
@@ -161,7 +154,7 @@ func execGetBlockTemplate(j HeaderJournal, pool *mempool.Pool, txIndex *store.Tx
 	if len(vbBits.VBAvailable) > 0 {
 		out["vbavailable"] = vbBits.VBAvailable
 	}
-	if p2mrActive {
+	if p2mrActive && clientSegwit {
 		out["rules"] = append(append([]string(nil), vbBits.Rules...), "!segwit", "p2mr")
 		var wtxs []*wire.Tx
 		for _, t := range sel.Txs {

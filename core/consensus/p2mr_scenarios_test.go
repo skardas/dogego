@@ -1151,3 +1151,31 @@ func TestScnParallelScriptChecksP2MR(t *testing.T) {
 		t.Fatalf("serial %q parallel %q", serial, parallel)
 	}
 }
+
+func TestScnTemplateLegacyMinerExcludesWitnessFamily(t *testing.T) {
+	const H = 30
+	withP2MRHeight(t, H)
+	st := scnSynthetic(t, "stateful", []byte{p2mr.SuiteSHRINCS}, false)
+	view := mapView{}
+	pool := mempool.New(10)
+	spend := func(in wire.TxIn, value int64) *wire.Tx {
+		return &wire.Tx{Version: 1, Vin: []wire.TxIn{in}, Vout: []wire.TxOut{{Value: value, PkScript: []byte{0x51}}}}
+	}
+	input := scnFund(view, 100_000_000, st.spk)
+	input.Witness = st.wit
+	parent := spend(input, 90_000_000)
+	scnPoolAdd(t, pool, parent)
+	scnPoolAdd(t, pool, spend(wire.TxIn{PrevHash: parent.TxHash(), Sequence: 0xffffffff}, 30_000_000))
+	other := scnPoolAdd(t, pool, spend(scnFund(view, 100_000_000, []byte{0x51}), 80_000_000))
+
+	target := TemplateTarget{Height: H, Net: witnessTestNet, ExcludeWitness: true}
+	legacy, err := SelectBlockTemplateTxsAt(pool, view, MaxBlockWeight, target)
+	if err != nil || len(legacy.Txs) != 1 || legacy.Txs[0].TxID != other || legacy.TotalFees != 20_000_000 {
+		t.Fatalf("legacy selection: %+v, %v", legacy, err)
+	}
+	target.ExcludeWitness = false
+	full, err := SelectBlockTemplateTxsAt(pool, view, MaxBlockWeight, target)
+	if err != nil || len(full.Txs) != 3 || full.TotalFees != 90_000_000 {
+		t.Fatalf("witness selection: %+v, %v", full, err)
+	}
+}

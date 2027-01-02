@@ -223,11 +223,13 @@ func TestP2MRActivation(t *testing.T) {
 	}
 	f.SyncMempools(up, up2)
 	var tmpl map[string]any
-	if err := up.RPC.Call(&tmpl, "getblocktemplate", map[string]any{}); err == nil {
-		t.Fatal("getblocktemplate without segwit rule after activation")
+	up.Call(&tmpl, "getblocktemplate", map[string]any{})
+	if _, ok := tmpl["default_witness_commitment"]; ok || len(tmpl["transactions"].([]any)) != 0 {
+		t.Fatalf("legacy template contains witness transactions or commitment: %v", tmpl)
 	}
+	tmpl = nil
 	up.Call(&tmpl, "getblocktemplate", map[string]any{"rules": []string{"segwit"}})
-	if _, ok := tmpl["default_witness_commitment"]; !ok {
+	if _, ok := tmpl["default_witness_commitment"]; !ok || len(tmpl["transactions"].([]any)) != len(txids) {
 		t.Fatalf("no default_witness_commitment: %v", tmpl["rules"])
 	}
 	hashes := up.Generate(1, miner.Address)
