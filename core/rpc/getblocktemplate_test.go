@@ -65,15 +65,19 @@ func TestExecGetBlockTemplateCustomWeight(t *testing.T) {
 	}
 }
 
-func TestExecGetBlockTemplateRejectsSegwitRules(t *testing.T) {
+func TestExecGetBlockTemplateSegwitBeforeActivation(t *testing.T) {
 	g80, err := pow.Header80()
 	if err != nil {
 		t.Fatal(err)
 	}
 	j := &memJournal{tip: 0, best: "x", gen: "y", count: 1, hdrs: [][]byte{append([]byte(nil), g80[:]...)}}
-	_, code, _ := execGetBlockTemplate(j, nil, nil, nil, nil, "main", 0, []json.RawMessage{json.RawMessage(`{"rules":["segwit"]}`)})
-	if code != -8 {
-		t.Fatalf("code %d", code)
+	res, code, msg := execGetBlockTemplate(j, nil, nil, nil, nil, "main", 0, []json.RawMessage{json.RawMessage(`{"rules":["segwit"]}`)})
+	if code != 0 || msg != "" {
+		t.Fatalf("code=%d msg=%q", code, msg)
+	}
+	m := res.(map[string]interface{})
+	if _, ok := m["default_witness_commitment"]; ok || m["height"] != int64(1) || len(m["transactions"].([]interface{})) != 0 {
+		t.Fatalf("unexpected pre-activation template: %v", m)
 	}
 }
 
