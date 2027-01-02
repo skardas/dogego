@@ -7,6 +7,7 @@ package ui
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,9 +64,11 @@ func TestCoreOperatorCertMatrixWithCache(t *testing.T) {
 
 func TestWarmCoreProbeCacheRunsWhenStale(t *testing.T) {
 	ResetCoreProbeCache()
-	calls := 0
+	t.Cleanup(ResetCoreProbeCache)
+	// invoke runs on the warm goroutine while the test reads the count.
+	var calls atomic.Int32
 	invoke := func(method string, _ []json.RawMessage) map[string]interface{} {
-		calls++
+		calls.Add(1)
 		if method == "getblockchaininfo" {
 			return map[string]interface{}{"result": map[string]interface{}{"blocks": int64(1), "headers": int64(1)}}
 		}
@@ -73,12 +76,23 @@ func TestWarmCoreProbeCacheRunsWhenStale(t *testing.T) {
 	}
 	WarmCoreProbeCache("mainnet", "", t.TempDir(), config.File{}, invoke)
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && calls == 0 {
+	for time.Now().Before(deadline) && calls.Load() == 0 {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if calls == 0 {
+	if calls.Load() == 0 {
 		t.Fatal("expected probe invoke when cache empty")
 	}
+	// Wait until the warm goroutine has stored its result. Storing the result is
+	// the last thing it does, so it no longer uses the temp dir or the shared
+	// cache when the next test starts.
+	deadline = time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := coreProbeCache.peek(); ok {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("warm probe did not store a result")
 }
 
 func TestWarmCoreProbeCacheSkipsWhenFresh(t *testing.T) {

@@ -2239,8 +2239,11 @@ func Run(ctx context.Context, cfg Config) error {
 	var mpSync mempoolSyncState
 	var lastInvTxQuietLog time.Time
 	var utxoIBD *utxoIBDSync
-	var lastFilterContiguous int64 = -1
-	var lastTxIndexContiguous int64 = -1
+	// The index watermarks are shared with the catch-up worker goroutines, so
+	// they are atomic.
+	var lastFilterContiguous, lastTxIndexContiguous atomic.Int64
+	lastFilterContiguous.Store(-1)
+	lastTxIndexContiguous.Store(-1)
 	blockPeerScorePath := filepath.Join(chainRoot, "block_peer_scores.json")
 	if cfg.FullNode {
 		assistRegistry = NewAssistPeerRegistry()

@@ -6,6 +6,8 @@
 package node
 
 import (
+	"sync/atomic"
+
 	"dogego/store"
 )
 
@@ -15,7 +17,7 @@ const blockFilterIndexMaxPerContiguousAdvance = indexCatchUpBatchSize
 // onContiguousAdvanceIndexFilters indexes BIP158 filters after contiguous raw advance.
 // During body IBD, skip drip indexing (filter catch-up worker backfills from height 0 at low
 // priority and yields to getdata) so the download path owns IO.
-func onContiguousAdvanceIndexFilters(bs *BlockStoreCtx, lastFilter *int64, cont int64, j *store.HeaderJournal, raw *store.RawBlockStore, filters *store.BlockFilterIndex, txIx *store.TxIndex) {
+func onContiguousAdvanceIndexFilters(bs *BlockStoreCtx, lastFilter *atomic.Int64, cont int64, j *store.HeaderJournal, raw *store.RawBlockStore, filters *store.BlockFilterIndex, txIx *store.TxIndex) {
 	if lastFilter == nil || j == nil || raw == nil || cont < 0 {
 		return
 	}
@@ -31,8 +33,9 @@ func onContiguousAdvanceIndexFilters(bs *BlockStoreCtx, lastFilter *int64, cont 
 	if filters == nil || txIx == nil {
 		return
 	}
-	from := *lastFilter + 1
-	if *lastFilter < 0 {
+	last := lastFilter.Load()
+	from := last + 1
+	if last < 0 {
 		from = 0
 	}
 	if cont >= from {
@@ -41,10 +44,10 @@ func onContiguousAdvanceIndexFilters(bs *BlockStoreCtx, lastFilter *int64, cont 
 			to = from + blockFilterIndexMaxPerContiguousAdvance - 1
 		}
 		indexBlockFiltersRange(from, to, j, raw, filters, txIx)
-		*lastFilter = to
+		lastFilter.Store(to)
 		SetFilterIndexThrough(to)
 		return
 	}
-	*lastFilter = cont
+	lastFilter.Store(cont)
 	SetFilterIndexThrough(cont)
 }

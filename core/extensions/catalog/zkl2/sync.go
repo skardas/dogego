@@ -109,12 +109,12 @@ func (e *Extension) requestMissingFromPeer(peer string, hashes []string, send fu
 	_ = send(CmdGetZKProof, raw)
 }
 
-func (e *Extension) runBackgroundSync() {
+func (e *Extension) runBackgroundSync(stop <-chan struct{}) {
 	ticker := time.NewTicker(90 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-e.syncStop:
+		case <-stop:
 			return
 		case <-ticker.C:
 			e.backgroundSyncTick()

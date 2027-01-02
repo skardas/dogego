@@ -8,6 +8,7 @@ package rpc
 import (
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,14 +133,17 @@ func TestExecGetBlockTemplateBitsMatchNextBlockBits(t *testing.T) {
 }
 
 func TestWaitGBTLongpollWake(t *testing.T) {
-	same := true
+	// The waiter reads the flag on its first check, before the wake goroutine
+	// writes it, so the flag must be atomic.
+	var same atomic.Bool
+	same.Store(true)
 	go func() {
 		time.Sleep(40 * time.Millisecond)
-		same = false
+		same.Store(false)
 		NotifyGBTWake()
 	}()
 	start := time.Now()
-	waitGBTLongpoll(3*time.Second, func() bool { return same })
+	waitGBTLongpoll(3*time.Second, same.Load)
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("longpoll did not wake promptly: %v", elapsed)
 	}

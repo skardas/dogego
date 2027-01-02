@@ -7,6 +7,7 @@ package node
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,19 +47,20 @@ func TestTxIndexCatchUpWorkerIndexesDuringIBD(t *testing.T) {
 	}
 	bs := NewBlockStoreCtx(j, nil, params, raw, txIx, nil)
 	bs.contiguousTip = 10
-	last := int64(-1)
+	var last atomic.Int64
+	last.Store(-1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startTxIndexCatchUpWorker(ctx, bs, j, raw, &last, nil, nil)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if last >= 10 {
+		if last.Load() >= 10 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if last < 10 {
-		t.Fatalf("lastTx=%d want >=10 after catch-up worker", last)
+	if got := last.Load(); got < 10 {
+		t.Fatalf("lastTx=%d want >=10 after catch-up worker", got)
 	}
 	if got := TxIndexThrough(); got < 10 {
 		t.Fatalf("TxIndexThrough=%d want >=10", got)
@@ -116,17 +118,18 @@ func TestSecondaryIndexIgnoresTipRelayInFlight(t *testing.T) {
 func TestTxIndexCatchUpRunsSeveralBatchesPerTick(t *testing.T) {
 	const tip = 8 * indexCatchUpBatchSize
 	bs, j, raw := testOnlyRepeatedBlockChain(t, tip, tip)
-	last := int64(-1)
+	var last atomic.Int64
+	last.Store(-1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startTxIndexCatchUpWorker(ctx, bs, j, raw, &last, nil, nil)
 	// One batch per tick needs 8 ticks (at least 4s); the tick budget needs far fewer.
 	deadline := time.Now().Add(3500 * time.Millisecond)
-	for time.Now().Before(deadline) && last < tip {
+	for time.Now().Before(deadline) && last.Load() < tip {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if last < tip {
-		t.Fatalf("lastTx=%d want %d within one tick budget", last, tip)
+	if got := last.Load(); got < tip {
+		t.Fatalf("lastTx=%d want %d within one tick budget", got, tip)
 	}
 }
 
@@ -153,13 +156,14 @@ func TestTxIndexCatchUpYieldsWhenDownloadBusy(t *testing.T) {
 	params, _ := chain.ParamsFor(chain.RebootTestnet)
 	bs := NewBlockStoreCtx(j, nil, params, raw, txIx, nil)
 	bs.contiguousTip = 0
-	last := int64(-1)
+	var last atomic.Int64
+	last.Store(-1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startTxIndexCatchUpWorker(ctx, bs, j, raw, &last, func() bool { return true }, nil)
 	time.Sleep(800 * time.Millisecond)
-	if last >= 0 {
-		t.Fatalf("expected yield while downloadBusy; last=%d", last)
+	if got := last.Load(); got >= 0 {
+		t.Fatalf("expected yield while downloadBusy; last=%d", got)
 	}
 }
 
@@ -186,12 +190,13 @@ func TestTxIndexCatchUpYieldsUntilWallet(t *testing.T) {
 	params, _ := chain.ParamsFor(chain.RebootTestnet)
 	bs := NewBlockStoreCtx(j, nil, params, raw, txIx, nil)
 	bs.contiguousTip = 0
-	last := int64(-1)
+	var last atomic.Int64
+	last.Store(-1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startTxIndexCatchUpWorker(ctx, bs, j, raw, &last, nil, func() int64 { return -1 })
 	time.Sleep(800 * time.Millisecond)
-	if last >= 0 {
-		t.Fatalf("expected yield while wallet behind contiguous; last=%d", last)
+	if got := last.Load(); got >= 0 {
+		t.Fatalf("expected yield while wallet behind contiguous; last=%d", got)
 	}
 }
